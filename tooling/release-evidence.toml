@@ -5,7 +5,7 @@ workflow = ".github/workflows/ci.yml"
 workflow-name = "CI"
 branch = "main"
 artifact-prefix = "release-evidence"
-guarantee = "signed-source"
+guarantee = "cargo-archive"
 
 [[jobs]]
 name = "prepare (ubuntu-latest)"

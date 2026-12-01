@@ -289,7 +289,7 @@ def test_python_update_uses_the_unified_environment() -> None:
     root = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert not root["tool"]["research-repo-tools"].get("deps", {}).get("python-projects", [])
     result = dry_run(REPO_ROOT, "update-python-dependencies")
-    assert "research-repo-tools deps update-python --all-projects" in result.stderr
+    assert "uv run --isolated --locked --only-group tooling research-repo-tools deps update-python --all-projects --adopt-supplier tooling" in result.stderr
     assert "uv lock --upgrade" not in result.stderr
 
 

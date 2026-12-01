@@ -12,11 +12,8 @@ import pytest
 from research_repo_tools import performance_release
 from research_repo_tools.cli import main
 from research_repo_tools.just_inspect import dry_run
-from research_repo_tools.performance_progress import ProgressReporter
 from research_repo_tools.process import run_command, run_git_command
 from research_repo_tools.releases import PublishedRelease
-
-from tooling import release_candidate as candidate
 
 ROOT = Path(__file__).resolve().parents[2]
 INPUTS = "target/bench-reports/release-inputs.json"
@@ -170,7 +167,9 @@ def test_missing_or_legacy_preparation_stops_before_readme_and_measurement(consu
 
 
 @pytest.mark.parametrize("owner_kind", ["directory", "file"])
-def test_fresh_acquisition_preserves_existing_owner_with_recovery_guidance(consumer: Path, monkeypatch: pytest.MonkeyPatch, owner_kind: str) -> None:
+def test_fresh_acquisition_preserves_existing_owner_with_recovery_guidance(
+    consumer: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], owner_kind: str
+) -> None:
     releases(monkeypatch, "v0.5.3")
     performance_release.prepare_performance(consumer, settings(consumer))
     owner = consumer.parent / "independent owner"
@@ -179,38 +178,31 @@ def test_fresh_acquisition_preserves_existing_owner_with_recovery_guidance(consu
     retained = owner / "preparation.json" if owner_kind == "directory" else owner
     original = b"original owner bytes\r\n\xff"
     retained.write_bytes(original)
-    monkeypatch.setattr(candidate, "check_release_dependencies", lambda _root: None)
-    monkeypatch.setattr(candidate, "freeze", lambda *_args, **_kwargs: pytest.fail("existing owner must be rejected before freezing"))
-    monkeypatch.setattr(candidate, "measure_release", lambda *_args, **_kwargs: pytest.fail("existing owner must not start acquisition"))
-
-    with pytest.raises(ValueError, match="acquisition owner record already exists") as stopped:
-        candidate.acquire(consumer, owner, "target/checkpoint", resume=False, progress=ProgressReporter(mode="none"))
-
-    assert str(owner) in str(stopped.value)
-    assert "new checkpoint/owner directory" in str(stopped.value)
-    assert "performance-resume if the original checkpoint still exists" in str(stopped.value)
+    monkeypatch.setattr(
+        "research_repo_tools.performance_acquisition.measure_and_retain", lambda *_args, **_kwargs: pytest.fail("existing owner started acquisition")
+    )
+    assert main(["performance", "release", "tooling/performance-release.toml", "--owner", str(owner), "--checkpoint", "target/checkpoint"]) == 1
+    diagnostic = capsys.readouterr().err
+    assert ("use performance capture" if owner_kind == "directory" else "not a directory") in diagnostic
     assert retained.read_bytes() == original
     if owner_kind == "directory":
         assert list(owner.iterdir()) == [retained]
     assert not (consumer / "target/checkpoint").exists()
 
 
-def test_fresh_acquisition_preserves_unrelated_directory_creation_error(consumer: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    releases(monkeypatch, "v0.5.3")
-    performance_release.prepare_performance(consumer, settings(consumer))
-    owner = consumer.parent / "independent owner"
-    failure = FileExistsError("unrelated directory creation failure")
-
-    def fail_mkdir(_self: Path, *_args: object, **_kwargs: object) -> None:
-        raise failure
-
-    monkeypatch.setattr(candidate, "check_release_dependencies", lambda _root: None)
-    monkeypatch.setattr(Path, "mkdir", fail_mkdir)
-    with pytest.raises(FileExistsError) as stopped:
-        candidate.acquire(consumer, owner, "target/checkpoint", resume=False, progress=ProgressReporter(mode="none"))
-
-    assert stopped.value is failure
-    assert not owner.exists()
+def test_fresh_recipe_preserves_preparation_when_scratch_is_retained(tmp_path: Path) -> None:
+    reports = tmp_path / "target/bench-reports"
+    (reports / "full").mkdir(parents=True)
+    (reports / "full/run.json").write_bytes(b"retained run")
+    preparation = reports / "release-inputs.json"
+    preparation.write_bytes(b"original preparation")
+    result = run_command(
+        "just", ["--no-deps", "--justfile", str(ROOT / "justfile"), "--working-directory", str(tmp_path), "performance-release"], cwd=tmp_path, check=False
+    )
+    assert result.returncode == 2
+    assert "Use performance-capture" in result.stderr
+    assert (reports / "full/run.json").read_bytes() == b"retained run"
+    assert preparation.read_bytes() == b"original preparation"
 
 
 def test_release_prepares_before_measurement_and_readme_remains_separate() -> None:
@@ -221,13 +213,13 @@ def test_release_prepares_before_measurement_and_readme_remains_separate() -> No
     measurement = dry_run(ROOT, "performance-release").stderr
     assert measurement.count("performance prepare tooling/performance-release.toml --fetch-tags --allow-git-mutations") == 1
     assert measurement.count("--release-intent") == 1
-    assert measurement.count("tooling/release_candidate.py acquire") == 1
-    assert measurement.index("performance prepare") < measurement.index("tooling/release_candidate.py acquire")
+    assert measurement.count("research-repo-tools performance release") == 1
+    assert measurement.index("performance prepare") < measurement.index("research-repo-tools performance release")
     assert "performance readme" not in measurement
     assert "--progress 'human' --progress-cadence '300'" in measurement
     captured = dry_run(ROOT, "performance-release", ["json", "60"]).stderr
     assert "--progress 'json' --progress-cadence '60'" in captured
-    assert captured.count("tooling/release_candidate.py acquire") == 1
+    assert captured.count("research-repo-tools performance release") == 1
     publication = dry_run(ROOT, "performance-readme").stderr
     assert "performance readme tooling/performance-release.toml" in publication
     assert "performance measure" not in publication
@@ -243,6 +235,7 @@ def test_release_recipe_stops_on_failure_without_publishing_readme(tmp_path: Pat
     """Execute the real Bash recipe with a bounded CLI substitute, never fetching or timing."""
     root = tmp_path / "release with spaces"
     root.mkdir()
+    (root / "justfile").write_text("_performance-owner:\n    @echo /fixture-owner\n", encoding="utf-8")
     directory = tmp_path / "fixture bin"
     directory.mkdir()
     launcher = directory / "uv"
@@ -250,7 +243,7 @@ def test_release_recipe_stops_on_failure_without_publishing_readme(tmp_path: Pat
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
         'printf "%s\\n" "$*" >> "$PERFORMANCE_COMMAND_LOG"\n'
-        'if [[ " $* " == *" performance $PERFORMANCE_FAIL_PHASE "* || ( "$PERFORMANCE_FAIL_PHASE" == release && " $* " == *" acquire "* ) ]]; then\n'
+        'if [[ " $* " == *" performance $PERFORMANCE_FAIL_PHASE "* ]]; then\n'
         '    printf "fixture %s failure\\n" "$PERFORMANCE_FAIL_PHASE" >&2\n'
         "    exit 7\n"
         "fi\n",
@@ -275,15 +268,16 @@ def test_release_recipe_stops_on_failure_without_publishing_readme(tmp_path: Pat
     # Preparation and acquisition must observe the same managed Cargo cache.
     for command in commands:
         assert command[:9] == ["run", "--locked", "--no-sync", "--no-python-downloads", "research-repo-tools", "toolchain", "run", "--", "uv"]
-    phases = [
-        command[command.index("performance") + 1 :] if "performance" in command else command[command.index("tooling/release_candidate.py") + 1 :]
-        for command in commands
-    ]
+    phases = [command[command.index("performance") + 1 :] for command in commands]
     expected = [["prepare", "tooling/performance-release.toml", "--fetch-tags", "--allow-git-mutations", "--release-intent"]] if mode == "fresh" else []
     if failed_phase != "prepare":
         expected.append(
             [
-                "acquire",
+                "release",
+                "tooling/performance-release.toml",
+                "--owner",
+                "/fixture-owner",
+                "--allow-git-mutations",
                 "--progress",
                 "human",
                 "--progress-cadence",

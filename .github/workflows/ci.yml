@@ -119,6 +119,12 @@ jobs:
           test "$NATIVE_RESULT" = success
 
   release-package:
+    outputs:
+      eligible: ${{ steps.evidence.outputs.eligible }}
+      package: ${{ steps.evidence.outputs.package }}
+      artifact-id: ${{ steps.handoff.outputs.artifact-id }}
+      artifact-digest: ${{ steps.handoff.outputs.artifact-digest }}
+      validated-attempt: ${{ github.run_attempt }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -133,75 +139,125 @@ jobs:
       - name: Verify default and exact Cargo packages
         run: |
           just ci-dependencies
-          just publish-check
+          just release-package "$RUNNER_TEMP/cargo-promotion"
 
-  release-evidence:
-    needs: [build, release-package]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'acgetchell/la-stack'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      actions: read
-      attestations: write
-      id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-tools # zizmor: ignore[self-repository] actionlint 1.7.12 does not accept $/...
-        with:
-          cache: "false"
-          tool: cargo
-      - name: Prepare native dependency provenance
-        run: just release-dependency-builds
-      - name: Capture successful native validation identities
+      - name: Bind validated package bytes to the main commit
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'acgetchell/la-stack'
         id: evidence
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          uvx --python 3.15 \
-            --from 'research-repo-tools==0.3.0' \
-            python -I - <<'PY'
-          import os
-          import sys
+          set -euo pipefail
+          version=$(cargo metadata --offline --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "la-stack").version')
+          archive="la-stack-$version.crate"
+          jq -n --arg cargo "$(cargo --version)" --arg rustc "$(rustc --version --verbose)" '{cargo: $cargo, rustc: $rustc}' > "$RUNNER_TEMP/tools.json"
+          uv run --isolated --locked --only-group tooling python -I - "$version" "$archive" <<'PY'
+          import os, sys
           from pathlib import Path
           from research_repo_tools.ci import export_environment
           from research_repo_tools.cli import main
           from research_repo_tools.dependency_provenance import check_development_dependency
-          from research_repo_tools.release_metadata import read_package_info
+
           root = Path.cwd()
           if check_development_dependency(root) is not None:
-              print("Verified development tooling pin; release evidence requires a published supplier.")
+              print("Verified development dependency. Signing requires a published supplier.")
               sys.exit(0)
+          version, archive = sys.argv[1:]
+          runner = Path(os.environ["RUNNER_TEMP"])
+          handoff = runner / "cargo-promotion"
           status = main([
               "release", "evidence", "create", "tooling/release-evidence.toml",
-              "--checkout", str(root), "--commit", os.environ["GITHUB_SHA"],
-              "--version", read_package_info(root).version,
+              "--checkout", str(root), "--commit", os.environ["GITHUB_SHA"], "--version", version,
               "--run-id", os.environ["GITHUB_RUN_ID"], "--attempt", os.environ["GITHUB_RUN_ATTEMPT"],
-              "--output", "target/release-evidence/validation.json",
+              "--tools", str(runner / "tools.json"), "--archive", str(handoff / archive),
+              "--output", str(handoff / "validation.json"),
           ])
           if status == 0:
-              export_environment(Path(os.environ["GITHUB_OUTPUT"]), ("eligible",), environment={"eligible": "true"})
+              export_environment(Path(os.environ["GITHUB_OUTPUT"]), ("eligible", "package"), environment={"eligible": "true", "package": archive})
           sys.exit(status)
           PY
-      - name: Sign original main validation evidence
+      - name: Retain original package and validation manifest
         if: steps.evidence.outputs.eligible == 'true'
+        id: handoff
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-producer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cargo-promotion/
+          if-no-files-found: error
+          retention-days: 30
+
+  release-evidence:
+    needs: [build, release-package]
+    if: >-
+      needs.release-package.outputs.eligible == 'true' && github.repository == 'acgetchell/la-stack' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      # No checkout, project environment, or producer code runs with signing rights.
+      - name: Install trusted package runner
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.9"
+          enable-cache: false
+          cache-python: false
+
+      - name: Capture successful native validation identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.release-package.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ needs.release-package.outputs.artifact-digest }}
+          PACKAGE_NAME: ${{ needs.release-package.outputs.package }}
+          VALIDATED_ATTEMPT: ${{ needs.release-package.outputs.validated-attempt }}
+        working-directory: ${{ runner.temp }}
+        shell: uvx --no-config --isolated --managed-python --python 3.15 --from research-repo-tools==0.3.5 python -I "{0}"
+        run: |
+          import os, re
+          from pathlib import Path
+          from research_repo_tools.release_validation import api, artifact_identity, download_artifact
+          repository = "acgetchell/la-stack"
+          run, attempt = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
+          if os.environ["VALIDATED_ATTEMPT"] != str(attempt):
+              raise ValueError("package producer belongs to a different attempt")
+          name = os.environ["PACKAGE_NAME"]
+          if not re.fullmatch(r"la-stack-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.crate", name):
+              raise ValueError("unexpected Cargo package name")
+          identifier = int(os.environ["ARTIFACT_ID"])
+          artifact = api(f"actions/artifacts/{identifier}", repository=repository)
+          current = api(f"actions/runs/{run}", repository=repository)
+          if (current.get("id") != run or current.get("run_attempt") != attempt or current.get("event") != "push"
+              or current.get("path") != ".github/workflows/ci.yml" or current.get("head_branch") != "main"
+              or current.get("head_sha") != os.environ["GITHUB_SHA"] or current["repository"]["full_name"] != repository
+              or current["head_repository"]["full_name"] != repository):
+              raise ValueError("package producer run changed")
+          artifact = artifact_identity(artifact, current, f"cargo-producer-{run}-{attempt}")
+          if artifact["id"] != identifier or artifact["digest"] != "sha256:" + os.environ["ARTIFACT_DIGEST"]:
+              raise ValueError("original package handoff identity changed")
+          download_artifact(repository, artifact, Path("cargo-promotion"), ("validation.json", name))
+          if api(f"actions/runs/{run}", repository=repository).get("run_attempt") != attempt:
+              raise ValueError("package producer attempt changed during retrieval")
+
+      - name: Sign original main validation evidence
         id: validation
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: target/release-evidence/validation.json
+          subject-path: ${{ runner.temp }}/cargo-promotion/validation.json
           create-storage-record: false
-      - name: Retain the signature bundle
-        if: steps.evidence.outputs.eligible == 'true'
+
+      - name: Retain the original signature
         env:
           VALIDATION_BUNDLE: ${{ steps.validation.outputs.bundle-path }}
-        run: cp "$VALIDATION_BUNDLE" target/release-evidence/validation.sigstore.json
+        run: cp "$VALIDATION_BUNDLE" "$RUNNER_TEMP/cargo-promotion/validation.sigstore.json"
+
       - name: Upload signed validation evidence
-        if: steps.evidence.outputs.eligible == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-evidence-${{ github.run_id }}-${{ github.run_attempt }}
-          path: target/release-evidence/
-          if-no-files-found: error
+          path: ${{ runner.temp }}/cargo-promotion/*
           retention-days: 30
+          if-no-files-found: error

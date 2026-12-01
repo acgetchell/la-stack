@@ -47,11 +47,12 @@ Preparation also saves independent release tags and commits for a later
 | Certified dot/linear-form filter | `just bench-linear-form` |
 | Measure and promote a release report | `just performance-release` |
 | Resume the original interrupted campaign | `just performance-resume` |
+| Recover a completed measurement and its report | `just performance-capture "$owner" --promote` |
 | Promote an explicit full scratch run | `just performance-promote` |
 | Render the retained release report offline | `just performance-doc` |
 
-`performance-local*` creates scratch evidence. `performance-promote` selects
-that scratch pair explicitly and requires a distinct release pair.
+`performance-local*` creates scratch evidence. `performance-promote` consumes the selected scratch payload and envelope.
+It accepts a distinct release pair or the inaugural baseline of a declared series.
 `performance-doc` selects archived evidence explicitly. Missing or incomplete
 scratch cannot silently select history. `performance-release` composes fresh
 preparation, full measurement and promotion; a failed phase stops the recipe.
@@ -78,7 +79,7 @@ by the automatic benchmark job.
 | Run `just test-bench-inputs` on Linux | `test-rust-ci` runs the complete all-feature workspace unit and integration suite, including `vs_linalg_inputs`, `exact_bench_config`, `column_basis`, `rational_dot`, `interval_solve`, and `polynomial_bench_inputs`. |
 | Build the exact harness for timing | `bench-compile` builds the workspace benchmark targets and exact-feature targets with warnings denied. |
 | Execute the full exact harness and its fixture checks | `test-bench-exact` runs every exact case in Criterion's `--test` mode without timing samples. |
-| Save or download a main baseline, sample a PR, and report cross-runner regressions | The manual workflow collects one exploratory run. Accepted release evidence is attached through [Releasing](RELEASING.md#6-attach-accepted-benchmarks-and-review-the-draft). |
+| Save or download a main baseline, sample a PR, and report cross-runner regressions | The manual workflow collects one exploratory run. Accepted release evidence is attached through [Releasing](RELEASING.md#step-2-publish-after-the-pr-is-merged). |
 
 The three `build` aggregate status checks require these native jobs to pass.
 The optional [Benchmarks workflow](https://github.com/acgetchell/la-stack/actions/workflows/benchmarks.yml)
@@ -893,36 +894,28 @@ just bench-save-last
 The durable baseline is derived from the accepted Step 1 local acquisition.
 The committed comparison is `docs/performance.md`. Follow
 [Releasing](RELEASING.md#step-2-publish-after-the-pr-is-merged) to verify the
-final clean commit, wait for the tag-triggered draft, stage the independent records
-against its authenticated captured target, and dispatch
-attachment and publication. Both dispatches use the exact tag and owner-generated
-selection JSON; downloaded files cannot authenticate their own assertions.
-Follow the [attachment commands](RELEASING.md#6-attach-accepted-benchmarks-and-review-the-draft)
-to use the pinned uv and the same reviewed selection for staging and dispatch.
+final clean commit, wait for the tag-triggered draft and stage the original archive.
+
+### Starting an approved benchmark series
+
+The existing release history uses paired acquisition. For an approved workload change, put the new declaration in
+`benchmark-series/<id>.toml`. Use schema 5 for its first participating tag, retain every native scientific gate,
+and declare the suite contracts and complete per-suite case IDs in `benchmark-series.workloads`.
+Select this declaration in the release, report and README configurations. Set the release order to `version`.
+Use current-only README series and provenance for the baseline. Report absolute timings and their uncertainty.
+Keep the old archive and use fresh scratch and a distinct owner. Run the normal preparation, acquisition, README and preflight steps.
+
+For a compatible successor, retain the ID, workload inventory, first tag and suite contracts. Switch to schema 6 and the approved paired trial schedule.
+Restore paired provenance, select the README trial and review the selected baseline tag and commit.
+[Series setup](https://github.com/acgetchell/research-repo-tools/blob/v0.3.5/docs/REUSING_BENCHMARKS.md#starting-a-benchmark-series-after-earlier-releases)
 
 ### Hosted Release Verification
 
-`release-benchmarks.yml` performs retrieval, read-only candidate/native
-verification and attachment in separate jobs. Only the no-checkout retrieval and
-attachment jobs have repository write permission. The checkout verifier has
-read permission and uses an isolated pinned supplier runtime. It never repeats
-measurement, discovery, native gates or package builds.
-
-The independent selection fixes the original draft ID, acquisition and
-publication digests, and exact transport asset IDs/hashes. The verifier checks
-the original archive and full frozen final acceptance. Its immutable artifact
-passes by exact ID/digest and current attempt to the attachment job. That job
-rechecks the original draft and input assertions and attaches identical accepted
-bytes as `la-stack-$TAG-criterion-baseline.tar.gz`.
-
-Before publishing, the owner records the canonical attached archive ID/hash in
-a separate publication selection. The crates.io dispatch also requires the
-owner-reviewed full acceptance SHA-256. Verification freezes that exact receipt
-before protected deployment approval and revalidates it afterward. A newer
-complete native attempt requires an explicit new review and dispatch; the
-original immutable archive and release assets remain unchanged. Changed
-transport assets, canonical archives, tags, titles, generated notes or immutable
-release state stop publication.
+Staging attaches the exact crate, policy, frozen acceptance and canonical benchmark archive.
+The checkout-free retrieval job in `release-benchmarks.yml` receives those assets by their original IDs and digests.
+The read-only verification job checks the original acquisition and native acceptance at the exact tag.
+The dispatch receipt supports recovery after a lost response. The published-event workflow then freezes
+the immutable release identity. Crates.io approval checks the original acceptance and the reproduced crate on each side of deployment approval.
 
 There is no hosted measurement budget. Local sampling remains 100 samples,
 100,000 resamples, 95% confidence, 3-second warmup and 5-second measurement.
@@ -960,6 +953,6 @@ dispatch remain separate operational evidence.
 
 Every dispatch uses a real release and authenticated owner assertions. No test
 uploads artifacts or obtains registry credentials. Follow
-[failed-run recovery](RELEASING.md#recovering-a-failed-run): rerun complete
+[failed-run recovery](RECOVERING_RELEASES.md#recover-cratesio-publication): rerun complete
 hosted attempts with the same selection, preserve local checkpoints and owner
 records, and never overwrite conflicting assets or silently select new evidence.

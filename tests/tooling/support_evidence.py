@@ -1,21 +1,72 @@
 """Independent release evidence and provider fixtures shared by consumer tests."""
 
+import hashlib
+import io
 import json
+import os
 import shlex
 import subprocess
+import sys
+import tarfile
 from copy import deepcopy
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 from research_repo_tools import release_assets, release_evidence, release_interfaces, release_validation
 from research_repo_tools.cli import main, parser
 from research_repo_tools.config import load
+from research_repo_tools.process import run_command
 from research_repo_tools.release_interfaces import load_evidence_policy
+
+from tests.tooling.support_toolchain import TOOLING_REQUIREMENT
 
 if TYPE_CHECKING:
     import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def run_bash_fixture(source: str, cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """Run a literal workflow script outside the checkout without inheriting shell startup hooks."""
+    environment = {key: value for key, value in (os.environ | (env or {})).items() if key not in {"BASH_ENV", "SHELLOPTS", "BASHOPTS"}}
+    with TemporaryDirectory() as directory:
+        script = Path(directory) / "workflow step.sh"
+        script.write_text(source, encoding="utf-8", newline="\n")
+        return run_command("bash", ["--noprofile", "--norc", "-eu", "-o", "pipefail", script.as_posix()], cwd=cwd, env=environment, check=False)
+
+
+def run_asset_step(script: str, directory: Path, operation: str, *, expected_arguments: list[str] | None = None) -> int:
+    """Execute the workflow's Bash guards and replay its exact arguments with the installed CLI."""
+    shell = "uv() { printf '%s\\0' \"$@\"; }\n" + script
+    result = run_bash_fixture(shell, directory)
+    if result.returncode:
+        assert not result.stdout, "workflow invoked the release command before rejecting its inputs"
+        sys.stderr.write(result.stderr)
+        return result.returncode
+    arguments = result.stdout.split("\0")
+    assert arguments.pop() == ""
+    prefix = [
+        "run",
+        "--no-config",
+        "--no-project",
+        "--isolated",
+        "--no-cache",
+        "--python",
+        "3.15",
+        "--with",
+        TOOLING_REQUIREMENT,
+        "python",
+        "-I",
+        "-m",
+        "research_repo_tools",
+    ]
+    assert arguments[: len(prefix) + 3] == [*prefix, "release", "assets", operation]
+    if expected_arguments is not None:
+        assert arguments[len(prefix) + 3 :] == expected_arguments
+    return main(["--root", str(directory), *arguments[len(prefix) :]])
+
+
 REPOSITORY = "acgetchell/la-stack"
 COMMIT = "a" * 40
 DIGEST = "sha256:" + "b" * 64
@@ -25,6 +76,8 @@ ARTIFACTS_ENDPOINT = "actions/runs/101/artifacts?per_page=100&page=1"
 ARTIFACT_ENDPOINT = "actions/artifacts/301"
 RUNS_ENDPOINT = f"actions/workflows/9/runs?event=push&branch=main&head_sha={COMMIT}&per_page=100&page=1"
 INVOCATION = f"https://github.com/{REPOSITORY}/actions/runs/101/attempts/2"
+CRATE = "la-stack-0.5.42.crate"
+TOOLS = {"cargo": "cargo 1.100.1 (fixture)", "rustc": "rustc 1.100.1 (fixture)"}
 POLICY = load_evidence_policy(REPO_ROOT / "tooling/release-evidence.toml")
 NATIVE_GATES = (
     ("prepare (ubuntu-latest)", ("Set up declared tools", "Run CI policy checks"), 201),
@@ -77,6 +130,16 @@ class EvidenceProvider:
     def __init__(self, root: Path) -> None:
         """Create independent signed and provider identities for one CI attempt."""
         self.root = root
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            for name, data in {
+                "Cargo.toml": b'[package]\nname="la-stack"\nversion="0.5.42"\n',
+                ".cargo_vcs_info.json": json.dumps({"git": {"sha1": COMMIT}, "path_in_vcs": ""}).encode("utf-8"),
+            }.items():
+                entry = tarfile.TarInfo(f"la-stack-0.5.42/{name}")
+                entry.size = len(data)
+                archive.addfile(entry, io.BytesIO(data))
+        self.crate = buffer.getvalue()
         self.run: dict[str, Any] = {
             "id": 101,
             "run_attempt": 2,
@@ -127,7 +190,7 @@ class EvidenceProvider:
                 "required_steps": {name: list(steps) for name, steps, _ in NATIVE_GATES},
                 "runner_labels": deepcopy(NATIVE_RUNNERS),
                 "artifact_prefix": "release-evidence",
-                "guarantee": "signed-source",
+                "guarantee": "cargo-archive",
                 "signing_job": {"release-evidence": list(SIGNING_STEPS)},
                 "path_in_vcs": "",
             },
@@ -143,7 +206,7 @@ class EvidenceProvider:
                 "repository_id": 11,
                 "head_repository_id": 11,
             },
-            "jobs": {name: identifier for name, _, identifier in NATIVE_GATES},
+            "archive": {"file": CRATE, "sha256": hashlib.sha256(self.crate).hexdigest(), "tools": TOOLS},
             "package": {"name": "la-stack", "version": "0.5.42"},
         }
         self.signature = [{"verificationResult": {"signature": {"certificate": {"runInvocationURI": INVOCATION, "buildTrigger": "push"}}}}]
@@ -180,11 +243,12 @@ class EvidenceProvider:
     def download(self, repository: str, artifact: dict[str, Any], directory: Path, names: tuple[str, ...], **bounds: int) -> None:
         """Write the independently authored evidence and signature fixture."""
         # ZIP authentication and extraction are covered by the shared package.
-        # This boundary supplies only the adapter's two extracted input files.
+        # Supply the manifest, signature bundle and original archived crate.
         self.downloads.append((repository, deepcopy(artifact), directory, names))
-        assert names == ("validation.json", "validation.sigstore.json")
+        assert names == ("validation.json", "validation.sigstore.json", CRATE)
         assert bounds == {"max_bytes": 32 * 1024 * 1024, "max_expanded_bytes": 32 * 1024 * 1024}
         directory.mkdir()
+        (directory / CRATE).write_bytes(self.crate)
         payload = self.document_text if self.document_text is not None else json.dumps(self.document)
         (directory / "validation.json").write_text(payload, encoding="utf-8")
         (directory / "validation.sigstore.json").write_text('{"fixture":"signed bundle"}', encoding="utf-8")
@@ -203,6 +267,8 @@ class EvidenceProvider:
 
     def seal(self, output: Path) -> None:
         """Exercise the installed producer including its environment/output guards."""
+        (self.root / CRATE).write_bytes(self.crate)
+        (self.root / "tools.json").write_text(json.dumps(TOOLS), encoding="utf-8")
         args = parser().parse_args(
             [
                 "release",
@@ -221,6 +287,10 @@ class EvidenceProvider:
                 "2",
                 "--output",
                 str(output),
+                "--archive",
+                str(self.root / CRATE),
+                "--tools",
+                str(self.root / "tools.json"),
             ]
         )
         release_interfaces.run_evidence(args, load(root=self.root))

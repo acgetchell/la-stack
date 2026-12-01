@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -184,38 +183,31 @@ def test_scientific_inventory_detects_a_nonsentinel_omission(tmp_path: Path, dec
 def test_workflow_reuses_original_acquisition_and_isolates_write_credentials() -> None:
     workflow = yaml.safe_load(WORKFLOW.read_bytes())
     assert set(workflow[True]) == {"workflow_dispatch"}
-    assert set(workflow[True]["workflow_dispatch"]["inputs"]) == {"tag", "candidate"}
+    assert set(workflow[True]["workflow_dispatch"]["inputs"]) == {"tag", "transfer", "digest"}
     assert workflow["concurrency"]["cancel-in-progress"] is False
     jobs = workflow["jobs"]
-    assert set(jobs) == {"fetch", "verify", "attach"}
-    assert jobs["verify"]["needs"] == "fetch"
-    assert jobs["attach"]["needs"] == "verify"
-    assert jobs["verify"]["permissions"] == {"contents": "read", "checks": "read", "actions": "read"}
-    assert "github.triggering_actor == 'acgetchell'" in jobs["fetch"]["if"]
-    for name in ("fetch", "attach"):
-        job = jobs[name]
-        assert job["permissions"]["contents"] == "write"
-        assert not any("checkout@" in step.get("uses", "") or step.get("uses", "").startswith("./") for step in job["steps"])
-        assert job["steps"][0]["with"]["enable-cache"] is False
-        assert job["steps"][0]["with"]["cache-python"] is False
-    verifier = jobs["verify"]["steps"]
-    assert verifier[0]["with"] == {"ref": "${{ github.sha }}", "fetch-depth": 0, "persist-credentials": False}
-    assert verifier[1]["with"] == {"cache": False, "tool": "cargo"}
-    assert jobs["verify"]["timeout-minutes"] == 60
-    assert verifier[3]["with"]["artifact-ids"] == "${{ needs.fetch.outputs.artifact-id }}"
-    assert verifier[4]["run"] == "just release-dependency-builds"
-    assert verifier[5]["env"]["CANDIDATE_TRANSFER"] == "${{ inputs.candidate }}"
-    assert verifier[5]["run"] == 'just release-receive "$RUNNER_TEMP/accepted-candidate" --incoming "$RUNNER_TEMP/incoming-candidate"'
-    attach = jobs["attach"]["steps"]
-    assert attach[2]["with"]["artifact-ids"] == "${{ needs.verify.outputs.artifact-id }}"
-    assert attach[1]["env"]["ARTIFACT_DIGEST"] == "${{ needs.verify.outputs.artifact-digest }}"
-    text = WORKFLOW.read_text(encoding="utf-8")
-    runtime_requirements = [shlex.split(line.removesuffix("\\").strip()) for line in text.splitlines() if line.lstrip().startswith("--from ")]
-    assert runtime_requirements == [["--from", TOOLING_REQUIREMENT]] * 2
-    for forbidden in ("bench-save-baseline", "measure-baseline", "cargo bench", "performance measure", "--clobber", "continue-on-error"):
-        assert forbidden not in text
-    assert "publish_release_asset(root, target.repository, target.tag, artifact, target=target)" in text
-    assert "publish=True" not in text
+    assert set(jobs) == {"fetch", "verify"}
+    fetch, verify = jobs["fetch"], jobs["verify"]
+    assert fetch["permissions"] == {"contents": "write"}
+    assert verify["needs"] == "fetch"
+    assert verify["permissions"] == {"contents": "read", "checks": "read", "actions": "read"}
+    assert "github.triggering_actor == 'acgetchell'" in fetch["if"]
+    assert all("checkout@" not in step.get("uses", "") and not step.get("uses", "").startswith("./") for step in fetch["steps"])
+    assert fetch["steps"][0]["with"]["enable-cache"] is False
+    steps = verify["steps"]
+    assert steps[0]["with"] == {"ref": "${{ github.sha }}", "fetch-depth": 0, "persist-credentials": False}
+    assert steps[1]["with"] == {"cache": False, "tool": "cargo"}
+    assert steps[3]["with"]["artifact-ids"] == "${{ needs.fetch.outputs.artifact-id }}"
+    assert steps[4]["run"] == "just release-dependency-builds"
+    assert steps[5]["env"]["TRANSFER_DIGEST"] == "${{ inputs.digest }}"
+    assert steps[5]["env"]["CANDIDATE_TRANSFER"] == "${{ inputs.transfer }}"
+    assert steps[5]["run"] == 'just _release-candidate check-staged "$RUNNER_TEMP/incoming-candidate"'
+    fetch_text = yaml.safe_dump(fetch)
+    assert "benchmark-dispatch.json" in fetch_text
+    assert any("release assets receive --target target.json --transfer transfer.json" in step.get("run", "") for step in fetch["steps"])
+    assert TOOLING_REQUIREMENT in fetch_text
+    for forbidden in ("cargo bench", "performance measure", "publish_release_asset", "--clobber", "continue-on-error"):
+        assert forbidden not in WORKFLOW.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("validated_attempt", ["", "1", "2"])

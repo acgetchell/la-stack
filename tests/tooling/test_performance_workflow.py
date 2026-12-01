@@ -3,6 +3,7 @@
 import csv
 import fnmatch
 import hashlib
+import html
 import io
 import json
 import os
@@ -16,26 +17,31 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+import tomli_w
 import yaml
+from research_repo_tools import release_workflow
+from research_repo_tools.benchmark_series import SeriesBaseline, SeriesPair
 from research_repo_tools.candidate_reuse import parse_candidate_policy
 from research_repo_tools.cli import main
 from research_repo_tools.common_measurement import CompleteMeasurementPlan, DiscoveryPolicy, validate_run_policy
+from research_repo_tools.config import load as load_config
 from research_repo_tools.evidence import deterministic_json, load_evidence, publish_evidence
 from research_repo_tools.just_inspect import dry_run, inspect_justfile
 from research_repo_tools.measurement import load_measurement, measure_pair
 from research_repo_tools.performance_progress import ProgressReporter
-from research_repo_tools.performance_release import Preparation, serialize_preparation
-from research_repo_tools.performance_reports import load_report_plan
+from research_repo_tools.performance_release import Preparation, load_performance_release, prepare_performance, serialize_preparation
 from research_repo_tools.process import run_command, run_command_live
-from research_repo_tools.publication import publish_publication
-from research_repo_tools.release_assets import GitHubRelease, ReleaseTarget, serialize_release_target
+from research_repo_tools.release_assets import ReleaseTarget, serialize_release_target
+from research_repo_tools.release_backup import evidence_directory, handoff_directory
+from research_repo_tools.release_metadata import read_package_info
 from research_repo_tools.release_pairs import ReleasePair
 from research_repo_tools.scheduled_runs import select_trial
 from research_repo_tools.suite_measurement import SuiteMeasurementPlan
 from research_repo_tools.suite_runs import comparison_incompatibilities, parse_suite_run
 from research_repo_tools.worktrees import capture_snapshot
 
-from tooling.release_candidate import ReviewedAcceptance, archive, capture, freeze, receive, remember_owner, selected_owner, verify
+from tooling import release_candidate
+from tooling.release_candidate import verify_staged
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -43,10 +49,13 @@ if TYPE_CHECKING:
     from research_repo_tools.evidence import Evidence
 
 ROOT = Path(__file__).resolve().parents[2]
+RELEASE_SETTINGS = "tooling/performance-release.toml"
 PAIR = ReleasePair("v0.5.3", "v0.5.2")
 DRIVER = """import json, os, sys
 from pathlib import Path
 phase, suite, action = sys.argv[1:]
+with Path(NATIVE_CALLS).open("a", encoding="utf-8", newline="\\n") as stream:
+    stream.write(f"{phase} {suite} {action}\\n")
 if phase == "source":
     phase = Path("src/lib.rs").read_text(encoding="utf-8").strip().removeprefix("// ").split()[0]
 assert suite in IDS[phase], "unsupported API was compiled/invoked"
@@ -229,6 +238,9 @@ def test_routine_ci_validates_benchmarks_without_acquiring_timings() -> None:
 
     commands = dry_run(ROOT, "ci").stderr.splitlines()
     assert any("cargo nextest run --workspace --release --profile ci --all-features --lib --tests" in line for line in commands)
+    assert not any("--ignore-default-filter" in line for line in commands)
+    slow = dry_run(ROOT, "test-slow").stderr
+    assert "--ignore-default-filter -E 'not default()' --no-tests fail" in slow
     bench_commands = [line.split(" cargo bench ", 1)[1] for line in commands if " cargo bench " in line]
     compile_commands = [line for line in bench_commands if "--no-run" in line.split()]
     assert any("--workspace --no-run --features bench" in line for line in compile_commands)
@@ -402,10 +414,17 @@ def test_checkpoint_resume_preserves_completed_scientific_pairs(tmp_path: Path, 
 
 def recipe(root: Path, name: str, *arguments: str) -> subprocess.CompletedProcess[str]:
     """Invoke the actual recipe with the already-installed locked consumer environment."""
+    environment = os.environ.copy()
+    if name == "release-preflight":
+        # This gate intentionally provisions an independent locked runtime.
+        environment.pop("UV_NO_SYNC", None)
+        environment.pop("UV_PROJECT_ENVIRONMENT", None)
+    else:
+        environment.update(UV_NO_SYNC="1", UV_PROJECT_ENVIRONMENT=sys.prefix)
     return run_command(
         "just",
         ["--no-deps", "--justfile", str(ROOT / "justfile"), "--working-directory", str(root), name, *arguments],
-        env={**os.environ, "UV_NO_SYNC": "1", "UV_PROJECT_ENVIRONMENT": sys.prefix},
+        env=environment,
         # Full-inventory publication exceeded the shared 300-second command
         # budget on macOS and Windows CI; allow 3x for these workflow tests.
         timeout=900,
@@ -449,7 +468,7 @@ def test_native_recipes_preserve_scientific_gates_and_peer_reuse() -> None:
         assert "research-repo-tools performance measure" in command
         assert "--mode current-vs-latest" in command
     command = dry_run(ROOT, "performance-release").stderr
-    assert command.count("tooling/release_candidate.py acquire") == 1
+    assert command.count("research-repo-tools performance release tooling/performance-release.toml --owner") == 1
     assert command.count("--release-intent") == 1
 
 
@@ -489,7 +508,9 @@ def prepared(tmp_path: Path, pair: ReleasePair = PAIR) -> tuple[Path, Path]:
             encoding="utf-8",
             newline="\n",
         )
-        (root / "tooling/fixture.py").write_text(f"IDS = {ids!r}\nTIMINGS = {synthetic_timings()!r}\n" + DRIVER, encoding="utf-8", newline="\n")
+        # Every exported/copy checkout writes to the same external observation log.
+        constants = f"NATIVE_CALLS = {str(tmp_path / 'native-calls.log')!r}\nIDS = {ids!r}\nTIMINGS = {synthetic_timings()!r}\n"
+        (root / "tooling/fixture.py").write_text(constants + DRIVER, encoding="utf-8", newline="\n")
         driver = f"{shlex.quote(sys.executable)} -X utf8 tooling/fixture.py"
         native = 'export CRITERION_HOME := absolute_path(env("CRITERION_HOME", "target/criterion"))\n'
         plan = declaration(ROOT)
@@ -689,11 +710,70 @@ def identities(root: Path) -> list[str]:
 @pytest.mark.release_candidate
 def test_local_candidate_capture_and_final_acceptance_reuse_original_bytes(
     complete_run: tuple[Path, Evidence],
-    tmp_path: Path,
+    measured_run: tuple[Path, Evidence],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Stub only the separately tested native CI provider; preserve real candidate binding."""
     root, _evidence = complete_run
+    current_tag, current_revision, _, _ = identities(root)
+    record = save_paired_preparation(root)
+    native_calls = measured_run[0].parent / "native-calls.log"
+    before = native_calls.read_bytes()
+    assert b" measure\n" in before
+    monkeypatch.delenv("RRT_RELEASE_ACQUISITION", raising=False)
+    owner = handoff_directory(root, release_candidate.REPOSITORY, current_tag) / "acquisition"
+
+    acquired = recipe(root, "performance-capture")
+    assert acquired.returncode == 0, acquired.stderr
+    assert json.loads(acquired.stdout)["owner_directory"] == str(owner)
+    assert (owner / "preparation.json").read_bytes() == record
+    assert (owner / "run.json").read_bytes() == (root / "target/bench-reports/full/run.json").read_bytes()
+    assert (owner / "evidence.json").read_bytes() == (root / "target/bench-reports/full/evidence.json").read_bytes()
+    original = {path.name: path.read_bytes() for path in owner.iterdir()}
+    retry = recipe(root, "performance-capture", "--promote")
+    assert retry.returncode == 0, retry.stderr
+    assert json.loads(retry.stdout) == json.loads(acquired.stdout)
+    assert {path.name: path.read_bytes() for path in owner.iterdir()} == original
+    result = recipe(root, "performance-readme", *identities(root))
+    assert result.returncode == 0, result.stdout + result.stderr
+    for args in (
+        ["add", "."],
+        ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "final outputs"],
+    ):
+        run_command("git", args, cwd=root)
+    commit = run_command("git", ["--no-pager", "rev-parse", "HEAD"], cwd=root).stdout.strip()
+    assert_preflight(root, owner, commit)
+    native = fixture_native(current_tag, commit)
+    expected_selections: list[bytes | None] = []
+
+    def native_evidence(*_args: object, expected: bytes | None = None, **_kwargs: object) -> bytes:
+        expected_selections.append(expected)
+        return native
+
+    monkeypatch.setattr("research_repo_tools.candidate_reuse.verify_release_evidence", native_evidence)
+    monkeypatch.setattr("research_repo_tools.dependency_provenance.check_release_dependencies", lambda *_args, **_kwargs: None)
+    accepted = accept_fixture(root, owner, commit, native, monkeypatch)
+    original_acceptance = accepted.read_bytes()
+    assert accept_fixture(root, owner, commit, native, monkeypatch).read_bytes() == original_acceptance
+    assert expected_selections == [None, native]
+    artifact = fixture_archive(root, accepted)
+    original_archive = artifact.read_bytes()
+    assert fixture_archive(root, accepted).read_bytes() == original_archive
+    assert {name: (owner / name).read_bytes() for name in original} == original
+    assert json.loads(original_acceptance)["binding"]["candidate"]["revision"] == current_revision
+    assert json.loads(original_acceptance)["binding"]["final"]["revision"] == commit
+    assert_hosted_reuse(root, owner, accepted, artifact, monkeypatch)
+    assert expected_selections == [None, native, native]
+    # Changed receipt bytes fail against the separately frozen digest.
+    (owner / "publication.json").write_bytes(original["publication.json"] + b" ")
+    with pytest.raises(ValueError, match="publication"):
+        accept_fixture(root, owner, commit, native, monkeypatch)
+    assert accepted.read_bytes() == original_acceptance
+    assert artifact.read_bytes() == original_archive
+    assert native_calls.read_bytes() == before
+
+
+def save_paired_preparation(root: Path) -> bytes:
     current_tag, current_revision, baseline_tag, baseline_revision = identities(root)
     record = serialize_preparation(
         Preparation(
@@ -708,209 +788,332 @@ def test_local_candidate_capture_and_final_acceptance_reuse_original_bytes(
         )
     )
     (root / "target/bench-reports/release-inputs.json").write_bytes(record)
-    owner = tmp_path / "independent owner"
-    owner.mkdir()
-    freeze(owner, {"preparation.json": record})
+    return record
 
-    def no_acquisition(*_args: object, **_kwargs: object) -> None:
-        pytest.fail("retained candidate consumers must never acquire or preflight")
 
-    monkeypatch.setattr("research_repo_tools.common_measurement.run_command_live", no_acquisition)
-    with pytest.raises(FileNotFoundError, match=r"run\.json"):
-        capture(root, owner)
-    assertions = capture(root, owner, retained_scratch=True)
-    assert (owner / "run.json").read_bytes() == (root / "target/bench-reports/full/run.json").read_bytes()
-    assert (owner / "evidence.json").read_bytes() == (root / "target/bench-reports/full/evidence.json").read_bytes()
-    original = {path.name: path.read_bytes() for path in owner.iterdir()}
-    assert_owner_capture(root, owner, assertions, original, monkeypatch)
-    publish_publication(
-        load_report_plan(
-            root,
-            "tooling/performance-report.toml",
-            payload="target/bench-reports/full/run.json",
-            manifest="target/bench-reports/full/evidence.json",
-        )
-    )
-    result = recipe(root, "performance-readme", *identities(root))
-    assert result.returncode == 0, result.stdout + result.stderr
-    for args in (
-        ["add", "."],
-        ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "final outputs"],
-    ):
-        run_command("git", args, cwd=root)
-    commit = run_command("git", ["--no-pager", "rev-parse", "HEAD"], cwd=root).stdout.strip()
-    native = deterministic_json(
+def fixture_native(tag: str, commit: str) -> bytes:
+    return deterministic_json(
         {
-            "package": {"name": "la-stack", "version": current_tag.removeprefix("v")},
-            "policy": {"repository": "acgetchell/la-stack", "guarantee": "signed-source", "event": "push", "ref": "refs/heads/main", "signing_job": "sign"},
+            "package": {"name": "la-stack", "version": tag.removeprefix("v")},
+            "policy": {"repository": "acgetchell/la-stack", "guarantee": "cargo-archive", "event": "push", "ref": "refs/heads/main", "signing_job": "sign"},
             "run": {"head_sha": commit, "id": 123, "run_attempt": 1, "path": ".github/workflows/ci.yml"},
             "artifact": {"id": 456, "digest": "sha256:" + "a" * 64},
         }
     )
-    expected_selections: list[bytes | None] = []
-
-    def native_evidence(*_args: object, expected: bytes | None = None, **_kwargs: object) -> bytes:
-        expected_selections.append(expected)
-        if expected is not None:
-            assert expected == native
-        return native
-
-    monkeypatch.setattr("research_repo_tools.candidate_reuse.verify_release_evidence", native_evidence)
-    monkeypatch.setattr("research_repo_tools.dependency_provenance.check_release_dependencies", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("tooling.release_candidate.check_release_dependencies", lambda *_args, **_kwargs: None)
-    accepted = verify(root, owner)
-    original_acceptance = accepted.read_bytes()
-    assert verify(root, owner).read_bytes() == original_acceptance
-    assert expected_selections == [None, native]
-    artifact = archive(owner, commit)
-    original_archive = artifact.read_bytes()
-    assert archive(owner, commit).read_bytes() == original_archive
-    assert {name: (owner / name).read_bytes() for name in original} == original
-    assert json.loads(original_acceptance)["binding"]["candidate"]["revision"] == current_revision
-    assert json.loads(original_acceptance)["binding"]["final"]["revision"] == commit
-    assert_hosted_reuse(root, owner, accepted, artifact, monkeypatch)
-    assert expected_selections == [None, native, native]
-    # Changed receipt bytes fail against the separately frozen digest.
-    (owner / "publication.json").write_bytes(original["publication.json"] + b" ")
-    with pytest.raises(RuntimeError, match="candidate verification failed"):
-        verify(root, owner)
-    assert accepted.read_bytes() == original_acceptance
-    assert artifact.read_bytes() == original_archive
 
 
-def assert_owner_capture(root: Path, owner: Path, assertions: dict[str, str], original: dict[str, bytes], monkeypatch: pytest.MonkeyPatch) -> None:
-    """Retain the actual captured assertions while registering automatic lookup."""
-    assert capture(root, owner) == assertions
-    assert {path.name: path.read_bytes() for path in owner.iterdir()} == original
-    with monkeypatch.context() as context:
-        context.setattr(Path, "home", lambda: owner.parent / "state home")
-        remember_owner(root, owner)
-        assert selected_owner(root) == owner.resolve()
+def accept_fixture(root: Path, owner: Path, commit: str, native: bytes, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Accept the fixture acquisition through the supplier's actual tag and staging handoff."""
+    settings = load_config(root=root)
+    assert settings.publishing is not None
+    checks = [
+        {"id": index, "name": check.name, "head_sha": commit, "app": {"id": check.app_id}, "status": "completed", "conclusion": "success"}
+        for index, check in enumerate(settings.publishing.required_checks, 1)
+    ]
+
+    def provider(_root: Path, _repo: str, endpoint: str, *, paginate: bool) -> object:
+        assert paginate
+        assert endpoint == f"commits/{commit}/check-runs?filter=latest&per_page=100"
+        return [{"total_count": len(checks), "check_runs": checks}]
+
+    monkeypatch.setenv("RRT_RELEASE_ACQUISITION", str(owner))
+    monkeypatch.setattr("research_repo_tools.release_publishing._api", provider)
+    tag = "v" + read_package_info(root).version
+    state = evidence_directory(root, release_candidate.REPOSITORY, tag, commit).parent
+    release_workflow.accept_benchmarks(settings, tag, commit, native, require_saved=(state / "acceptance.json").exists())
+    return state / "acceptance.json"
+
+
+def fixture_archive(root: Path, acceptance: Path) -> Path:
+    settings = load_config(root=root)
+    tag = "v" + read_package_info(root).version
+    name = release_candidate.archive_name(tag)
+    state = acceptance.parent
+    files = release_workflow._benchmark_files(settings, state, name, tag)
+    artifact = state / "benchmark.tar.gz"
+    assert files[name] == artifact.read_bytes()
+    return artifact
+
+
+def assert_preflight(root: Path, owner: Path, commit: str) -> None:
+    preflight = recipe(root, "release-preflight")
+    assert preflight.returncode == 0, preflight.stderr
+    verified = json.loads(preflight.stdout)
+    assert verified["commit"] == commit
+    raw = root / "docs/performance-runs/runs" / verified["identity"] / "run.json"
+    assert raw.read_bytes() == (owner / "run.json").read_bytes()
 
 
 def assert_hosted_reuse(root: Path, owner: Path, accepted: Path, artifact: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify the real archive and final binding through the hosted consumer."""
-    tmp_path = owner.parent
-    original_acceptance, original_archive = accepted.read_bytes(), artifact.read_bytes()
     policy = parse_candidate_policy((accepted.parent / "policy.json").read_bytes())
-    current_tag, commit = policy.tag, policy.commit
+    tag = policy.tag
+    commit = policy.commit
     assert commit is not None
-    native = deterministic_json(json.loads(original_acceptance)["native"])
-    assertions = {
-        "acquisition_sha256": (owner / "acquisition.sha256").read_text(encoding="utf-8").strip(),
-        "publication_sha256": (owner / "publication.sha256").read_text(encoding="utf-8").strip(),
+    target = ReleaseTarget("acgetchell/la-stack", tag, 42, commit, tag)
+    directory = owner.parent / "incoming"
+    directory.mkdir()
+    shutil.copyfile(artifact, directory / release_candidate.archive_name(tag))
+    for path in (accepted, accepted.parent / "policy.json"):
+        shutil.copyfile(path, directory / path.name)
+    crate = directory / f"la-stack-{tag[1:]}.crate"
+    crate_bytes = b"staged native package"
+    crate.write_bytes(crate_bytes)
+    record = {
+        "target": json.loads(serialize_release_target(target)),
+        "assets": {path.name: {"sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in directory.iterdir()},
     }
-    incoming = tmp_path / "transport with spaces"
-    incoming.mkdir()
-    files = {
-        "policy": accepted.parent / "policy.json",
-        "publication": owner / "publication.json",
-        "acceptance": accepted,
-        "archive": artifact,
-    }
-    assets = {}
-    for identifier, (role, source) in enumerate(files.items(), 1):
-        name = "archive.tar.gz" if role == "archive" else f"{role}.json"
-        data = source.read_bytes()
-        (incoming / name).write_bytes(data)
-        assets[role] = {"name": name, "id": identifier, "sha256": hashlib.sha256(data).hexdigest()}
-    transfer = json.dumps(
-        {
-            "schema": 1,
-            "target": json.loads(serialize_release_target(ReleaseTarget("acgetchell/la-stack", current_tag, 42, commit, current_tag))),
-            "acquisition": assertions["acquisition_sha256"],
-            "publication": assertions["publication_sha256"],
-            "assets": assets,
-        }
-    ).encode()
-    for key, value in {
-        "GITHUB_EVENT_NAME": "workflow_dispatch",
-        "GITHUB_REPOSITORY": "acgetchell/la-stack",
-        "GITHUB_REF": f"refs/tags/{current_tag}",
-        "GITHUB_SHA": commit,
-        "RELEASE_TAG": current_tag,
-        "GITHUB_WORKFLOW_REF": f"acgetchell/la-stack/.github/workflows/release-benchmarks.yml@refs/tags/{current_tag}",
-        "GITHUB_ACTOR": "acgetchell",
-        "GITHUB_TRIGGERING_ACTOR": "acgetchell",
-    }.items():
-        monkeypatch.setenv(key, value)
-    received = tmp_path / "hosted acceptance"
-    assert receive(root, received, transfer, source=incoming).read_bytes() == original_archive
-    assert (received / "acceptance.json").read_bytes() == original_acceptance
-    (incoming / "acceptance.json").write_bytes(original_acceptance + b" ")
-    with pytest.raises(ValueError, match="transported candidate bytes differ"):
-        receive(root, received, transfer, source=incoming)
-    assert (received / "acceptance.json").read_bytes() == original_acceptance
-    (incoming / "acceptance.json").write_bytes(original_acceptance)
+    transfer = deterministic_json(record)
+    monkeypatch.setenv("CANDIDATE_TRANSFER", transfer.decode())
+    monkeypatch.setenv("TRANSFER_DIGEST", hashlib.sha256(transfer).hexdigest())
+    monkeypatch.setenv("GITHUB_SHA", commit)
+    monkeypatch.setenv("GITHUB_REF", f"refs/tags/{tag}")
+    monkeypatch.setenv("RELEASE_TAG", tag)
+    verify_staged(root, directory)
+    original = accepted.read_bytes()
+    with monkeypatch.context() as changed:
 
-    def changed_native(*_args: object, expected: bytes | None = None, **_kwargs: object) -> bytes:
-        assert expected == native
-        message = "selected run or attempt changed"
-        raise ValueError(message)
+        def changed_native(*_args: object, expected: bytes, reproduced_archive: Path, reproduced_tools: dict[str, str], **_kwargs: object) -> bytes:
+            assert expected == deterministic_json(json.loads(original)["native"])
+            assert reproduced_archive == crate
+            assert reproduced_archive.read_bytes() == crate_bytes
+            assert reproduced_tools == {
+                "cargo": run_command("cargo", ["--version"], cwd=root).stdout.strip(),
+                "rustc": run_command("rustc", ["--version", "--verbose"], cwd=root).stdout.strip(),
+            }
+            message = "approved native attempt changed"
+            raise ValueError(message)
 
-    with pytest.MonkeyPatch.context() as changed:
         changed.setattr("research_repo_tools.candidate_reuse.verify_release_evidence", changed_native)
-        with pytest.raises(ValueError, match="selected run or attempt changed"):
-            receive(root, received, transfer, source=incoming)
-    assert (received / "acceptance.json").read_bytes() == original_acceptance
-    assert_published_renewal(root, files, transfer, monkeypatch)
+        with pytest.raises(ValueError, match="approved native attempt changed"):
+            verify_staged(root, directory)
+    (directory / "acceptance.json").write_bytes(original + b" ")
+    with pytest.raises(ValueError, match="staged asset differs"):
+        verify_staged(root, directory)
+    assert accepted.read_bytes() == original
 
 
-def assert_published_renewal(root: Path, files: dict[str, Path], transfer: bytes, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Renew real candidate acceptance while retaining every original release asset."""
-    owner = files["publication"].parent
-    original = {role: path.read_bytes() for role, path in files.items()}
-    data = json.loads(transfer)
-    tag = data["target"]["tag"]
-    data["assets"]["attached"] = {"name": f"la-stack-{tag}-criterion-baseline.tar.gz", "id": 9, "sha256": data["assets"]["archive"]["sha256"]}
-    original["attached"] = original["archive"]
-    native = json.loads(original["acceptance"])["native"]
-    native["run"]["run_attempt"] = 2
-    native["artifact"] = {"id": 789, "digest": "sha256:" + "b" * 64}
-    renewed_native = deterministic_json(native)
-    selections: list[bytes | None] = []
-
-    def native_evidence(*_args: object, expected: bytes | None = None, **_kwargs: object) -> bytes:
-        selections.append(expected)
-        if expected is not None:
-            assert expected == renewed_native
-        return renewed_native
-
-    def published(*_args: object, **_kwargs: object) -> GitHubRelease:
-        return GitHubRelease(
-            repository="acgetchell/la-stack",
-            tag=tag,
-            identifier=42,
-            draft=False,
-            immutable=True,
-            prerelease=False,
-            title=tag,
-            assets=tuple((item["name"], item["id"], len(original[role]), item["sha256"]) for role, item in data["assets"].items()),
+def configure_polynomial_baseline(root: Path) -> tuple[str, dict[str, Any], list[str]]:
+    source = tomllib.loads((root / "tooling/measurements/full.toml").read_text(encoding="utf-8"))
+    suite = next(item for item in source["suites"] if item["name"] == "polynomial")
+    cases = suite["measurement"]["phases"]["current"]["discovery"]["required"]
+    file = "benchmark-series/polynomial.toml"
+    declaration = {
+        "schema": 5,
+        "outputs": ["README.md"],
+        "suites": [suite],
+        "benchmark-series": {"id": "polynomial", "first-release": PAIR.current, "workloads": {"polynomial": cases}},
+    }
+    (root / file).parent.mkdir()
+    (root / file).write_text(tomli_w.dumps(declaration), encoding="utf-8")
+    for name in ("release", "report"):
+        path = root / f"tooling/performance-{name}.toml"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace("tooling/measurements/full.toml", file).replace('order = "published"', 'order = "version"'),
+            encoding="utf-8",
         )
+    readme = {
+        "schema": 2,
+        "document": "README.md",
+        "begin": "<!-- BENCHMARKS:BEGIN -->",
+        "end": "<!-- BENCHMARKS:END -->",
+        "archive": "docs/performance-runs",
+        "measurement": file,
+        "unit": "ns",
+        "statistic": "median",
+        "rows": [{"key": "order4", "label": "Order four"}],
+        "series": [{"name": "polynomial/la-stack current", "label": "Current", "rows": {"order4": cases[0]}}],
+        "references": [
+            {"path": "Cargo.toml", "pattern": '^version = "(?P<value>[^"]+)"$', "source": "version"},
+            {"path": "series-tag.txt", "pattern": "^(?P<value>v.*)$", "source": "tag"},
+        ],
+        "provenance": {"current": {}},
+    }
+    (root / "tooling/performance-readme.toml").write_text(tomli_w.dumps(readme), encoding="utf-8")
+    (root / "series-tag.txt").write_text(PAIR.current + "\n", encoding="utf-8")
+    return file, declaration, cases
 
-    def download(_root: Path, _repository: str, _tag: str, name: str, destination: Path, *, expected_sha256: str, **_kwargs: object) -> None:
-        role = next(role for role, item in data["assets"].items() if item["name"] == name)
-        assert hashlib.sha256(original[role]).hexdigest() == expected_sha256
-        destination.write_bytes(original[role])
 
-    with monkeypatch.context() as renewed:
-        renewed.setattr("research_repo_tools.candidate_reuse.verify_release_evidence", native_evidence)
-        renewed.setattr("tooling.release_candidate.check_reviewed_release", published)
-        renewed.setattr("tooling.release_candidate.download_release_asset", download)
-        renewed.setenv("GITHUB_WORKFLOW_REF", f"acgetchell/la-stack/.github/workflows/publish-crates.yml@refs/tags/{tag}")
-        reviewed = verify(root, owner, "renewed-ci").read_bytes()
-        assert reviewed != original["acceptance"]
-        assert json.loads(reviewed)["binding"] == json.loads(original["acceptance"])["binding"]
-        digest = hashlib.sha256(reviewed).hexdigest()
-        assertions = json.dumps(data).encode()
-        before, after = owner.parent / "before approval", owner.parent / "after approval"
-        assert receive(root, before, assertions, source=ReviewedAcceptance(digest)).read_bytes() == original["archive"]
-        frozen = (before / "acceptance.json").read_bytes()
-        assert frozen == reviewed
-        assert receive(root, after, assertions, source=ReviewedAcceptance(digest, frozen)).read_bytes() == original["archive"]
-        assert (after / "acceptance.json").read_bytes() == reviewed
-    assert selections == [None, None, renewed_native]
-    assert {role: path.read_bytes() for role, path in files.items()} == {role: original[role] for role in files}
+def fixture_git(root: Path, *args: str) -> str:
+    return run_command(
+        "git",
+        [
+            "--no-pager",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "tag.gpgsign=false",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            *args,
+        ],
+        cwd=root,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def series_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, dict[str, str]]:
+    """Isolate release history and dependency proofs for the shared series workflow."""
+    _, root = prepared(tmp_path)
+    published = {PAIR.baseline: fixture_git(root, "rev-parse", PAIR.baseline)}
+
+    def provider(endpoint: str, **_kwargs: object) -> object:
+        if endpoint == "releases?per_page=100&page=1":
+            return [
+                {"id": i, "tag_name": tag, "draft": False, "prerelease": False, "published_at": "2026-01-01T00:00:00Z"} for i, tag in enumerate(published, 1)
+            ]
+        tag = endpoint.removeprefix("git/ref/tags/")
+        return {"ref": f"refs/tags/{tag}", "object": {"type": "commit", "sha": published[tag]}}
+
+    monkeypatch.setattr("research_repo_tools.release_validation.api", provider)
+    monkeypatch.setattr("research_repo_tools.release_interfaces.api", provider)
+    monkeypatch.setattr(release_candidate, "api", provider)
+    monkeypatch.setattr("research_repo_tools.dependency_provenance.check_release_dependencies", lambda *_args, **_kwargs: ())
+    return root, published
+
+
+def series_release(root: Path, owner: Path, checkpoint: str) -> list[str]:
+    return ["--root", str(root), "performance", "release", RELEASE_SETTINGS, "--owner", str(owner), "--checkpoint", checkpoint, "--allow-git-mutations"]
+
+
+@pytest.mark.release_candidate
+def test_interrupted_series_capture_keeps_report_promotion_separate(
+    series_checkout: tuple[Path, dict[str, str]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, _ = series_checkout
+    configure_polynomial_baseline(root)
+    settings = load_performance_release(root, RELEASE_SETTINGS)
+    prepare_performance(root, settings, release_intent=True)
+    owner = tmp_path / "series-owner"
+    report = root / "docs/performance.md"
+    scratch = root / settings.payload
+    scratch.parent.mkdir(parents=True, exist_ok=True)
+    scratch.write_bytes(b"previous run")
+    release = series_release(root, owner, "target/checkpoint")
+    assert main(release) == 1
+    assert "retained scratch" in capsys.readouterr().err
+    assert scratch.read_bytes() == b"previous run"
+    assert not owner.exists()
+    scratch.rename(tmp_path / "previous-run.json")
+
+    def interrupt(*_args: object) -> None:
+        message = "interrupted handoff"
+        raise OSError(message)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr("research_repo_tools.candidate_handoff.capture_candidate_handoff", interrupt)
+        assert main(release) == 1
+        assert "interrupted handoff" in capsys.readouterr().err
+
+    raw = (root / settings.payload).read_bytes()
+    assert not report.exists()
+    monkeypatch.setattr("research_repo_tools.common_measurement.run_command_live", lambda *_args, **_kwargs: pytest.fail("recovery started acquisition"))
+    assert main(["--root", str(root), "performance", "capture", RELEASE_SETTINGS, "--owner", str(owner)]) == 0
+    assert (owner / "run.json").read_bytes() == raw
+    assert not report.exists()
+    promotion = recipe(root, "performance-promote")
+    assert promotion.returncode == 0, promotion.stderr
+    assert "| Workload | Current |" in report.read_text(encoding="utf-8")
+
+
+def publish_series_readme(root: Path, cases: list[str], revision: str) -> None:
+    """Preview and publish the captured series using the maintainer's default commands."""
+    readme = root / "README.md"
+    previous_readme = readme.read_bytes()
+    preview = recipe(root, "performance-readme", "--preview")
+    assert preview.returncode == 0, preview.stderr
+    assert "README.md" in preview.stdout
+    explicit = recipe(root, "performance-readme", PAIR.current, revision, "--preview")
+    assert explicit.returncode == 0, explicit.stderr
+    assert explicit.stdout == preview.stdout
+    assert readme.read_bytes() == previous_readme
+    result = recipe(root, "performance-readme")
+    assert result.returncode == 0, result.stderr
+    report = (root / "docs/performance.md").read_text(encoding="utf-8")
+    assert all(case in html.unescape(report) for case in cases)
+    assert report.count("(0.95 confidence)") == 2 * len(cases)
+    assert "| Workload | Current |" in report
+    assert "| Case | Current |" in (root / "README.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.release_candidate
+def test_new_polynomial_series_then_paired_successor(
+    series_checkout: tuple[Path, dict[str, str]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Acquire and approve a baseline, then compare with its first published release."""
+    root, published = series_checkout
+    file, declaration, cases = configure_polynomial_baseline(root)
+    settings = load_performance_release(root, RELEASE_SETTINGS)
+    preparation = prepare_performance(root, settings, release_intent=True)
+    assert isinstance(preparation.pair, SeriesBaseline)
+    owner = tmp_path / "series-owner"
+    assert main(series_release(root, owner, "target/checkpoint")) == 0
+    original = (owner / "run.json").read_bytes()
+    publish_series_readme(root, cases, preparation.current_revision)
+    fixture_git(root, "add", ".")
+    fixture_git(root, "commit", "-m", "Retain inaugural series")
+    commit = fixture_git(root, "rev-parse", "HEAD")
+    native = fixture_native(PAIR.current, commit)
+    with monkeypatch.context() as approval:
+        approval.setattr("research_repo_tools.common_measurement.run_command_live", lambda *_args, **_kwargs: pytest.fail("approval started acquisition"))
+        approval.setattr("research_repo_tools.candidate_reuse.verify_release_evidence", lambda *_args, **_kwargs: native)
+        accepted = accept_fixture(root, owner, commit, native, approval)
+        artifact = fixture_archive(root, accepted)
+        original_archive = artifact.read_bytes()
+        assert_hosted_reuse(root, owner, accepted, artifact, approval)
+        assert fixture_archive(root, accepted).read_bytes() == original_archive
+    fixture_git(root, "tag", PAIR.current)
+    published[PAIR.current] = commit
+    manifest = root / "Cargo.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace('version = "0.5.3"', 'version = "0.5.4"', 1), encoding="utf-8")
+    full = tomllib.loads((root / "tooling/measurements/full.toml").read_text(encoding="utf-8"))
+    declaration.update({"schema": 6, "schedule": full["schedule"]})
+    (root / file).write_text(tomli_w.dumps(declaration), encoding="utf-8")
+    # A successor always uses fresh scratch and retains the original owner.
+    path = root / RELEASE_SETTINGS
+    path.write_text(path.read_text(encoding="utf-8").replace("target/bench-reports", "target/successor"), encoding="utf-8")
+    fixture_git(root, "add", "--", "Cargo.toml", file, RELEASE_SETTINGS)
+    fixture_git(root, "commit", "-m", "Prepare the paired successor")
+    paired = prepare_performance(root, load_performance_release(root, RELEASE_SETTINGS))
+    assert isinstance(paired.pair, SeriesPair)
+    assert paired.current_revision != commit
+    assert paired.pair.baseline == PAIR.current
+    assert paired.baseline_revision == commit
+    successor = tmp_path / "successor-owner"
+    resume_completed_successor(root, successor, monkeypatch, capsys)
+    trial = select_trial(load_evidence(successor / "run.json", successor / "evidence.json"), 1)
+    assert {phase: source.revision for phase, source in trial.sources} == {"baseline": commit, "current": paired.current_revision}
+    assert {phase for _, phase, _, _ in parse_suite_run(trial).observations} == {"baseline", "current"}
+    assert (owner / "run.json").read_bytes() == original
+
+
+def resume_completed_successor(root: Path, successor: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Interrupt before retention and verify RRT reuses every completed scheduled measurement."""
+    release = series_release(root, successor, "target/next-checkpoint")
+    call_log = root.parent / "native-calls.log"
+
+    def polynomial_measurements() -> int:
+        return sum(line.endswith(b" polynomial measure") for line in call_log.read_bytes().splitlines())
+
+    before_acquisition = polynomial_measurements()
+
+    def interrupt_retention(*_args: object, **_kwargs: object) -> None:
+        message = "fixture interrupted raw retention"
+        raise OSError(message)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr("research_repo_tools.performance_acquisition.publish_evidence", interrupt_retention)
+        assert main(release) == 1
+        assert "fixture interrupted raw retention" in capsys.readouterr().err
+    assert not successor.exists()
+    assert not (root / "target/successor/full/run.json").exists()
+
+    completed = polynomial_measurements()
+    assert completed > before_acquisition
+    assert main([*release, "--resume"]) == 0
+    assert polynomial_measurements() == completed
 
 
 def test_working_tree_inputs_include_nonignored_untracked_consumer_sources(complete_run: tuple[Path, Evidence]) -> None:

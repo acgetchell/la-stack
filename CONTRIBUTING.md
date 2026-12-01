@@ -1,7 +1,6 @@
 # Contributing
 
 <!-- Group badges by validation, security, and maintainer workflows. -->
-<!-- markdownlint-disable MD033 -->
 [![CI][ci-badge]][ci-workflow]
 [![Clippy][clippy-badge]][clippy-workflow]
 [![Coverage workflow][coverage-badge]][coverage-workflow]
@@ -12,7 +11,6 @@
 [![Repository Rule SARIF][semgrep-badge]][semgrep-workflow]<br>
 [![Release Benchmarks][release-benchmarks-badge]][release-benchmarks-workflow]
 [![Dependabot approval and auto-merge][dependabot-badge]][dependabot-workflow]
-<!-- markdownlint-enable MD033 -->
 
 Thanks for helping improve `la-stack`. This crate is intentionally small and
 invariant-heavy, so changes should preserve mathematical correctness, API
@@ -52,7 +50,7 @@ change files. Run bare `just` for the complete generated command list, including
 arguments and descriptions. The [command policy](docs/dev/docs.md#command-discovery-and-placement)
 owns recipe naming and documentation placement.
 
-Setup, tool checks, updates, changelog, and opt-in CodeRabbit review use the published `research-repo-tools==0.2.9` package,
+Setup, tool checks, updates, changelog, and opt-in CodeRabbit review use the published `research-repo-tools==0.3.5` package,
 locked in the `tooling` dependency group and included by `dev`. Its `python-tools`
 extra owns the pytest, Ruff and Ty versions.
 `toolchain.inherit-python-tools` checks those versions against the lock and
@@ -60,8 +58,8 @@ selected executables. Keep repository lint policy local and omit duplicate
 version pins for these tools from `dev`.
 
 Normal setup and CI install it from PyPI through `uv sync --locked --group dev`; a sibling
-checkout is unnecessary. To upgrade it deliberately, use the published target's
-adoption command and reconcile isolated pins as described in
+checkout is unnecessary. To upgrade it, run `just update-python-dependencies`
+and reconcile independent workflow pins as described in
 [Shared capability adoption](tooling/README.md#shared-capability-adoption), then
 run the consumer integration tests and `just ci`.
 
@@ -82,7 +80,9 @@ this workflow.
 Then `just update-dependencies` upgrades Cargo requirements and refreshes Cargo's
 lock, resolves exact direct Python `dev` pins, refreshes the complete `uv.lock`,
 and explicitly synchronizes `dev` with managed Rust available for native builds.
-Included groups retain their constraints, including the exact shared-package pin.
+The updater selects a compatible published tooling supplier and continues ordinary dependency updates when the pin stays current.
+With RRT 0.3.5 a newer selection hits the archived benchmark file size limit. The
+[tooling guide](tooling/README.md#shared-capability-adoption) covers the explicit adoption procedure.
 Semgrep scans and fixture checks share the root Python 3.15 environment and lockfile. Preserve its platform
 constraints, native-wheel requirement and compatibility overrides for MCP, PyJWT,
 OpenTelemetry and Python 3.15 Windows wheels. Scanner commands retain the Linux
@@ -174,6 +174,17 @@ live CodeRabbit only on an explicit maintainer request. Consumer integration
 tests use local stubs and never contact CodeRabbit. This local workflow is
 separate from hosted GitHub review and Dependabot auto-merge.
 
+For release preparation, `just release-preflight`
+verifies the clean commit against the original external acquisition, envelope and
+publication receipt. Only the exact `docs/performance-runs/runs/<identity>/run.json`
+bound by that successful preflight may be omitted from local CodeRabbit review.
+Use the disposable review worktree and both staged-tree comparisons in the
+[RRT archived payload procedure](https://github.com/acgetchell/research-repo-tools/blob/v0.3.5/docs/REUSING_BENCHMARKS.md#reviewing-a-large-archived-payload).
+Review all other changes, including benchmark code, declarations, envelopes,
+indexes, plots, rendered reports and scientific interpretation. Save the base and
+preparation SHAs, path, preflight result and terminal review record. A skipped
+sibling blocks the push. Run security and CI on the full preparation commit.
+
 ### Dependabot approvals
 
 Hosted dependency updates use the same pinned research-repo-tools approval
@@ -214,7 +225,7 @@ Any future approximate or fast-math API requires a separate design issue, an
 explicit public contract, independent correctness analysis, and representative
 benchmarks. It must remain opt-in and must not change existing APIs.
 
-The current MSRV and contributor toolchain are Rust 1.100.0. Both workspace
+The current MSRV and contributor toolchain are Rust 1.100.1. Both workspace
 manifests and `clippy.toml` match `rust-toolchain.toml`; CI, coverage, and release
 setup consume that declaration. Run `just setup-tools` after changing it:
 managed Cargo tools are installed separately for each compiler version.

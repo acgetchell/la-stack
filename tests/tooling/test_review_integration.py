@@ -44,7 +44,7 @@ def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     directory.mkdir()
     script = directory / "stub.py"
     script.write_text(
-        "import json, os, sys\n"
+        "import json, os, subprocess, sys\n"
         "if sys.argv[1:] == ['--version']:\n"
         "    print('0.7.7')\n"
         "    sys.exit(0)\n"
@@ -52,7 +52,12 @@ def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "print('fixture diagnostic', file=sys.stderr)\n"
         "status = int(os.environ.get('REVIEW_STUB_STATUS', '0'))\n"
         "if status == 0 and os.environ.get('REVIEW_STUB_COMPLETE', '1') == '1':\n"
-        "    print(json.dumps({'type': 'complete', 'status': 'review_completed', 'findings': 0, 'reviewedFiles': ['AGENTS.md']}))\n"
+        "    result = {'type': 'complete', 'status': 'review_completed', 'findings': 0, 'reviewedFiles': ['AGENTS.md']}\n"
+        "    if os.environ.get('REVIEW_STAGED_FIXTURE'):\n"
+        "        result['reviewedFiles'] = subprocess.check_output(['git', 'diff', '--cached', '--name-only'], text=True).splitlines()\n"
+        "    if skipped := os.environ.get('REVIEW_SKIPPED_FIXTURE'):\n"
+        "        result['unreviewedFiles'] = [{'path': skipped, 'reason': 'diff_too_large'}]\n"
+        "    print(json.dumps(result))\n"
         "sys.exit(status)\n",
         encoding="utf-8",
     )
@@ -134,6 +139,46 @@ def test_successful_exit_without_completion_is_rejected(consumer: Path, stub: Pa
         "reason": "CodeRabbit exited without a completion event",
     }
     assert outcome["reason"] in result.stderr
+
+
+def test_projected_branch_review_keeps_siblings_and_blocks_a_provider_skip(consumer: Path, stub: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the documented projection on disposable history with a real multi-megabyte run."""
+
+    def git(*args: str) -> str:
+        return run_command("git", ["--no-pager", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args], cwd=consumer).stdout.strip()
+
+    git("add", ".")
+    git("commit", "--quiet", "-m", "consumer configuration")
+    base = git("rev-parse", "HEAD")
+    large_runs = [path for path in (REPO_ROOT / "docs/performance-runs/runs").glob("*/run.json") if path.stat().st_size > 1024 * 1024]
+    assert large_runs, "review projection needs a retained run larger than 1 MiB"
+    source = min(large_runs, key=lambda path: path.stat().st_size)
+    raw = source.relative_to(REPO_ROOT)
+    report = raw.with_name("report.md")
+    assert "docs/performance" not in (consumer / ".coderabbit.yaml").read_text(encoding="utf-8")
+    (consumer / raw).parent.mkdir(parents=True)
+    shutil.copyfile(source, consumer / raw)
+    shutil.copyfile(REPO_ROOT / report, consumer / report)
+    note = Path("docs/performance.md")
+    (consumer / note).write_text("Retained scientific interpretation.\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "--quiet", "-m", "release preparation")
+    preparation = git("rev-parse", "HEAD")
+    git("switch", "--quiet", "--detach", base)
+    git("restore", f"--source={preparation}", "--staged", "--worktree", "--", ":/")
+    git("--literal-pathspecs", "restore", f"--source={base}", "--staged", "--worktree", "--", raw.as_posix())
+    git("diff", "--cached", "--quiet", preparation, "--", ".", f":(top,exclude,literal){raw.as_posix()}")
+    git("--literal-pathspecs", "diff", "--cached", "--quiet", base, "--", raw.as_posix())
+    git("diff", "--quiet")
+    assert git("ls-files", "--others", "--exclude-standard") == ""
+    monkeypatch.setenv("REVIEW_STAGED_FIXTURE", "1")
+    result = recipe(consumer, "review", base)
+    assert result.returncode == 0, result.stderr
+    assert set(json.loads(result.stdout.splitlines()[-1])["reviewed_files"]) == {note.as_posix(), report.as_posix()}
+    monkeypatch.setenv("REVIEW_SKIPPED_FIXTURE", report.as_posix())
+    incomplete = recipe(consumer, "review", base)
+    assert incomplete.returncode != 0
+    assert report.as_posix() in incomplete.stderr
 
 
 def test_shell_metacharacters_are_passed_as_one_rejected_base(consumer: Path, stub: Path) -> None:

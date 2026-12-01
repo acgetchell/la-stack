@@ -1,7 +1,5 @@
 # la-stack
 
-<!-- Keep the three compact badge rows; allow their explicit line breaks. -->
-<!-- markdownlint-disable MD033 -->
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.18158926.svg)](https://doi.org/10.5281/zenodo.18158926)
 [![Crates.io](https://badgen.net/crates/v/la-stack)](https://crates.io/crates/la-stack)
 [![Downloads](https://badgen.net/crates/d/la-stack)](https://crates.io/crates/la-stack)
@@ -14,7 +12,6 @@
 [![Audit dependencies][audit-badge]][audit-workflow]
 [![zizmor][zizmor-badge]][zizmor-workflow]
 [![Repository Rule SARIF][semgrep-badge]][semgrep-workflow]
-<!-- markdownlint-enable MD033 -->
 
 ![la-stack](https://raw.githubusercontent.com/acgetchell/la-stack/main/docs/assets/la-stack.jpg)
 
@@ -113,7 +110,7 @@ values and sparse polynomials use heap allocation.
 
 ## 🚀 Quickstart
 
-The minimum supported Rust version (MSRV) is 1.100.0.
+The minimum supported Rust version (MSRV) is 1.100.1.
 
 Add this to your `Cargo.toml`:
 

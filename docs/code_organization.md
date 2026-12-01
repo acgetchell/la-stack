@@ -282,20 +282,16 @@ All views require explicit input ownership.
 `tooling/performance-release.toml` declares independent preparation storage and
 the measurement, report and README policies. Installed `performance prepare`,
 `release` and `readme` commands own those separately retriable phases.
-Shared public APIs own acquisition, validation and publication transactions.
-`tooling/release_candidate.py` owns repository orchestration: immutable
-owner selection outside the checkout, recovery, named review slots and the
-repository transfer protocol. RRT owns pre-promotion capture, atomic final
-policy/acceptance retention, archive derivation and journaled asset staging.
-The adapter does not implement a comparison engine, archive parser or CI verifier.
+RRT's `performance release --owner` and `performance capture` commands own acquisition,
+checkpoint recovery and pre-promotion capture. RRT also owns final acceptance, archive derivation and staging.
+`tooling/release_candidate.py` verifies the staged benchmark and signed Cargo assets against the dispatched target.
 `tests/tooling/test_candidate_transfer.py` exercises actual privileged workflow
 blocks and exact selection/credential boundaries.
 `tests/tooling/test_release_flow.py` exercises canonical dispatch and automated
 draft preparation through the installed shared API. `tests/tooling/test_validation_graph.py`
 checks parallel/serial validator ownership, shared setup, failure propagation
 and the managed compilation-cache boundary.
-`tests/tooling/test_release_context.py` owns automatic external owner selection,
-authenticated original draft-receipt retrieval and reviewed publication dispatch.
+`tests/tooling/test_release_context.py` checks that acquisition selects the same external directory as the release workflow.
 Working-tree measurements include nonignored untracked regular files.
 `tests/tooling/test_performance_workflow.py` exercises actual recipes and
 scientific policy. Shared failure matrices remain upstream.
@@ -322,8 +318,8 @@ native/Cargo and signer policy to the installed verifier;
 `tooling/release-assets.toml` declares the draft-target identity for the installed
 `release-assets` recipe. Privileged benchmark jobs continue to use installed
 asset commands from `RUNNER_TEMP`, without executing checkout code.
-`.github/workflows/release-benchmarks.yml` separates no-checkout draft retrieval,
-read-only candidate verification and no-checkout attachment. It does not measure.
+`.github/workflows/release-benchmarks.yml` retrieves the draft assets without a checkout,
+then verifies the original archive in a read-only job.
 `.github/workflows/prepare-release.yml` owns tag-triggered read-only native
 evidence inspection and isolated draft creation. Its authenticated inert handoff
 and durable journal use the installed draft API; no local creation engine exists.
@@ -331,11 +327,9 @@ and durable journal use the installed draft API; no local creation engine exists
 receipt-producing jobs/steps for the installed retrieval API.
 The [integration reference](dev/release-flow-integration.md) maps command/validation
 ownership, cache boundaries, and release handoffs.
-`.github/workflows/publish-crates.yml` consumes a second maintainer dispatch with
-independent canonical-asset and full acceptance assertions. It owns approval,
-the immutable approval receipt, explicit native-evidence renewal, revalidation
-and OIDC upload. The publishing declaration
-in `pyproject.toml` selects `la-stack`, native checks and the Criterion asset;
+`.github/workflows/publish-crates.yml` reproduces the signed crate and checks the immutable event receipt before and after deployment approval.
+`.github/workflows/verify-release.yml` records the original published event. The publishing declaration
+in `pyproject.toml` selects `la-stack`, native checks, the crate and the Criterion archive;
 shared release gates own generic identity, ancestry and registry checks.
 `tests/tooling/test_release_publishing.py` owns installed-package consumer checks
 and upload-barrier tests. The [release guide](RELEASING.md) owns account setup,

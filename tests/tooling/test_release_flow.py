@@ -4,8 +4,10 @@ import base64
 import hashlib
 import json
 import os
+import re
 import runpy
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -16,13 +18,13 @@ from typing import Any
 import pytest
 import yaml
 from research_repo_tools import draft_workflow, release_assets, release_drafts, release_evidence, release_publishing, release_validation
-from research_repo_tools.cli import main as shared_main
+from research_repo_tools.cli import main as shared_main, parser
 from research_repo_tools.evidence import deterministic_json
 from research_repo_tools.just_inspect import dry_run
 from research_repo_tools.process import run_command
+from research_repo_tools.release_backup import evidence_directory
 
-from tests.tooling.support_evidence import COMMIT, POLICY, REPOSITORY, EvidenceProvider
-from tests.tooling.support_toolchain import TOOLING_REQUIREMENT
+from tests.tooling.support_evidence import COMMIT, POLICY, REPOSITORY, EvidenceProvider, run_asset_step, run_bash_fixture
 
 ROOT = Path(__file__).resolve().parents[2]
 TAG = "v0.5.42"
@@ -61,12 +63,10 @@ def test_draft_verification_handoff_uses_the_installed_cli_path_contract(tmp_pat
     )
     output = runner / "github-output"
     output.touch()
-    result = run_command(
-        "bash",
-        ["--noprofile", "--norc", "-euc", shell],
-        cwd=checkout,
+    result = run_bash_fixture(
+        shell,
+        checkout,
         env={
-            **{key: value for key, value in os.environ.items() if key not in {"BASH_ENV", "SHELLOPTS", "BASHOPTS"}},
             "GITHUB_WORKSPACE": checkout.as_posix(),
             "RUNNER_TEMP": runner.as_posix(),
             "RELEASE_TAG": TAG,
@@ -77,7 +77,6 @@ def test_draft_verification_handoff_uses_the_installed_cli_path_contract(tmp_pat
             "GITHUB_OUTPUT": output.as_posix(),
             "FIXTURE_CALLS": calls.as_posix(),
         },
-        check=False,
     )
     assert result.returncode == 0, result.stderr
     invocations = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
@@ -107,80 +106,63 @@ def test_draft_verification_handoff_uses_the_installed_cli_path_contract(tmp_pat
     assert selected["run"]["head_sha"] == COMMIT
 
 
-@pytest.mark.parametrize("outcome", ["success", "automatic", "renewed", "dispatch-failure", "missing", "wrong-tag", "malformed"])
-def test_benchmark_recipe_forwards_one_tag_and_independent_transfer(tmp_path: Path, outcome: str) -> None:
-    transfer = tmp_path / "owner's transfer $literal.json"
-    data = {"schema": 1, "target": {"repository": REPOSITORY, "tag": TAG, "expected_title": TAG}}
-    if outcome == "wrong-tag":
-        data["target"]["tag"] = "v9.9.9"
-    transfer.write_text("invalid" if outcome == "malformed" else json.dumps(data), encoding="utf-8", newline="\n")
-    calls = tmp_path / "calls.json"
-    provider = tmp_path / "provider.py"
-    provider.write_text(
-        "import json, os, pathlib, sys\n"
-        'pathlib.Path(os.environ["FIXTURE_CALLS"]).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")\n'
-        'sys.exit(int(os.environ["FIXTURE_STATUS"]))\n',
-        encoding="utf-8",
-        newline="\n",
+@pytest.mark.parametrize(
+    ("recipe", "args", "command"),
+    [
+        ("release-evidence", [], ["release", "evidence", "accept"]),
+        ("release-stage", [], ["release", "workflow", "stage", "--approve"]),
+        ("release-benchmarks", [TAG], ["release", "workflow", "benchmarks", TAG]),
+        ("release-benchmarks", [TAG, "--recover-run", "42"], ["release", "workflow", "benchmarks", TAG, "--recover-run", "42"]),
+        ("release-inspect", [TAG], ["release", "workflow", "inspect", TAG]),
+        ("release-review", [TAG], ["release", "workflow", "review", TAG]),
+        ("release-publish", [TAG], ["release", "workflow", "publish", TAG, "--approve"]),
+        ("release-upload", [TAG, "41"], ["release", "workflow", "upload", TAG, "41", "--approve"]),
+        ("release-verify", [TAG], ["release", "workflow", "verify", TAG]),
+        ("tag", [TAG], ["changelog", "tag", TAG]),
+        ("tag-preview", [TAG, "--commit", COMMIT], ["changelog", "tag", TAG, "--commit", COMMIT, "--dry-run"]),
+    ],
+)
+def test_shared_release_recipes_preserve_order_and_approvals(tmp_path: Path, recipe: str, args: list[str], command: list[str]) -> None:
+    source = (ROOT / "justfile").read_text(encoding="utf-8")
+    recorder = tmp_path / "record arguments.py"
+    recorder.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8", newline="\n")
+    python = shlex.quote(Path(sys.executable).as_posix())
+    shim = f'\n[positional-arguments]\nrelease-run +args:\n    {python} {shlex.quote(recorder.name)} "$@"\n'
+    (tmp_path / "justfile").write_text("set allow-duplicate-recipes\n" + source + shim, encoding="utf-8")
+    result = run_command("just", [recipe, *args], cwd=tmp_path)
+    assert json.loads(result.stdout) == ["_release-controller", *command]
+    parser().parse_args(command)
+
+
+def test_release_status_reopens_original_commit_handoff_in_a_fresh_process(tmp_path: Path) -> None:
+    checkout = tmp_path / "release checkout"
+    checkout.mkdir()
+    for name in ("justfile", "pyproject.toml", "uv.lock", "rust-toolchain.toml", ".python-version", "dependency-sources.toml"):
+        shutil.copyfile(ROOT / name, checkout / name)
+    (checkout / "Cargo.toml").write_text('[package]\nname = "la-stack"\nversion = "0.5.42"\n', encoding="utf-8")
+    run_command("git", ["init", "--quiet"], cwd=checkout)
+    run_command("git", ["add", "."], cwd=checkout)
+    run_command(
+        "git", ["-c", "commit.gpgsign=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "release"], cwd=checkout
     )
-    script = tmp_path / "dispatch.sh"
-    owner, selection = ((tmp_path / "original owner's $literal").as_posix(), "renewed-ci") if outcome == "renewed" else ("", "reviewed")
-    script.write_text(
-        f'gh() {{ {shlex.quote(Path(sys.executable).as_posix())} {shlex.quote(provider.as_posix())} "$@"; }}\n'
-        'just() { [[ "$#" == 7 && "$1 $2 $3 $4" == "--quiet _release-candidate record transfer" '
-        '&& "$5" == "$FIXTURE_OWNER" && "$6" == --selection && "$7" == "$FIXTURE_SELECTION" ]] || return 90; '
-        '[[ "$FIXTURE_AUTOMATIC" == true ]] || { echo "no original Step 1 owner selection" >&2; return 2; }; printf "%s\\n" "$FIXTURE_TRANSFER"; }\n'
-        + dry_run(ROOT, "release-benchmarks", [TAG, *([owner, selection] if outcome == "renewed" else [])]).stderr,
-        encoding="utf-8",
-        newline="\n",
-    )
-    env = {key: value for key, value in os.environ.items() if key not in {"BASH_ENV", "SHELLOPTS", "BASHOPTS", "CANDIDATE_TRANSFER_FILE"}}
-    env.update(FIXTURE_CALLS=calls.as_posix(), FIXTURE_STATUS="17" if outcome == "dispatch-failure" else "0")
-    env.update(
-        FIXTURE_AUTOMATIC=str(outcome in {"automatic", "renewed"}).lower(),
-        FIXTURE_TRANSFER=transfer.as_posix(),
-        FIXTURE_OWNER=owner,
-        FIXTURE_SELECTION=selection,
-    )
-    if outcome not in {"missing", "automatic", "renewed"}:
-        env["CANDIDATE_TRANSFER_FILE"] = transfer.as_posix()
-    result = run_command("bash", ["--noprofile", "--norc", "-eu", script.as_posix()], cwd=tmp_path, env=env, check=False)
-    if outcome in {"success", "automatic", "renewed", "dispatch-failure"}:
-        assert result.returncode == (17 if outcome == "dispatch-failure" else 0), result.stderr
-        assert json.loads(calls.read_text(encoding="utf-8")) == [
-            "workflow",
-            "run",
-            "release-benchmarks.yml",
-            "--repo",
-            REPOSITORY,
-            "--ref",
-            TAG,
-            "-f",
-            f"tag={TAG}",
-            "-F",
-            f"candidate=@{transfer.as_posix()}",
-        ]
-    else:
-        assert result.returncode != 0
-        assert not calls.exists()
-        if outcome == "missing":
-            assert "no original Step 1 owner selection" in result.stderr
+    commit = run_command("git", ["--no-pager", "rev-parse", "HEAD"], cwd=checkout).stdout.strip()
+    evidence = evidence_directory(checkout, REPOSITORY, TAG, commit)
+    environment = {
+        key: value for key, value in os.environ.items() if key not in {"RRT_RELEASE_ACQUISITION", "UV_NO_SYNC", "UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV"}
+    }
 
+    def status() -> str:
+        return run_command("just", ["release-status"], cwd=checkout, env=environment, timeout=180).stdout
 
-def test_benchmark_dispatch_requires_an_argument() -> None:
-    result = run_command("just", ["release-benchmarks"], cwd=ROOT, check=False)
-    assert result.returncode == 1
-    assert "got 0 positional arguments but takes at least 1" in result.stderr
-
-
-@pytest.mark.parametrize("tag", ["", "main", "v01.2.3", "v1.2.3; touch injected"])
-def test_benchmark_dispatch_rejects_noncanonical_or_shell_tags(tmp_path: Path, tag: str) -> None:
-    script = tmp_path / "invalid-tag.sh"
-    script.write_text("gh() { exit 91; }\n" + dry_run(ROOT, "release-benchmarks", [tag]).stderr, encoding="utf-8", newline="\n")
-    result = run_command("bash", ["--noprofile", "--norc", "-eu", script.as_posix()], cwd=tmp_path, check=False)
-    assert result.returncode == 2
-    assert "A canonical stable tag is required" in result.stderr
-    assert not (tmp_path / "injected").exists()
+    empty = status()
+    assert commit in empty
+    assert "missing   evidence/acceptance.json" in empty
+    evidence.mkdir(parents=True)
+    (evidence / "acceptance.json").write_bytes(b"original")
+    resumed = status()
+    assert str(evidence.parent) in resumed
+    assert "retained  evidence/acceptance.json" in resumed
+    assert (evidence / "acceptance.json").read_bytes() == b"original"
 
 
 def draft_provider(state: dict[str, Any], args: list[str]) -> bytes:
@@ -338,13 +320,13 @@ def draft_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
     monkeypatch.setattr(release_publishing, "_remote_commit", lambda *_args: COMMIT)
     monkeypatch.setattr(release_assets, "_gh", gh)
     monkeypatch.setattr(release_drafts, "_gh", gh)
-    # Step 2 must never launch builds, tests or acquisition, even on retries.
-    monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: pytest.fail("draft inspection must launch no build/test/acquisition command"))
+    monkeypatch.setattr(
+        "research_repo_tools.common_measurement.run_command_live", lambda *_args, **_kwargs: pytest.fail("draft preparation started acquisition")
+    )
     workflow = yaml.safe_load(WORKFLOW.read_bytes())
-    source = next(step["run"] for step in workflow["jobs"]["prepare"]["steps"] if "run" in step)
-    script = tmp_path / "writer.py"
-    script.write_text(source, encoding="utf-8", newline="\n")
-    return {**state, "state": state, "provider": provider, "script": script}
+    step = next(step for step in workflow["jobs"]["prepare"]["steps"] if "run" in step)
+    monkeypatch.setenv("HANDOFF_POLICY", step["env"]["HANDOFF_POLICY"])
+    return {**state, "state": state, "provider": provider, "script": step["run"]}
 
 
 @pytest.mark.parametrize("suffix", ["", "@refs/tags/" + TAG, "@" + TAG])
@@ -361,11 +343,11 @@ def test_actual_writer_creates_once_and_retains_exact_draft(
         observed.append(receipt.read_bytes())
 
     monkeypatch.setattr(release_drafts.time, "sleep", observe_receipt)
-    runpy.run_path(str(script), run_name="__main__")
+    assert run_asset_step(script, tmp_path, "prepare-authenticated") == 0
     original = receipt.read_bytes()
     assert observed == [original]
     assert json.loads(original)["state"] == "captured"
-    runpy.run_path(str(script), run_name="__main__")
+    assert run_asset_step(script, tmp_path, "prepare-authenticated") == 0
     assert len(draft_handoff["posts"]) == 1
     assert receipt.read_bytes() == original
     assert {path.name for path in (tmp_path / "draft-state").iterdir()} == {"producer.json", "handoff.json", "draft-receipt.json", "target.json"}
@@ -381,14 +363,12 @@ def test_release_launcher_selects_the_manifest_uv_and_preserves_arguments(tmp_pa
     monkeypatch.setattr(sys, "argv", [str(script), *arguments])
     pin = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"]["required-version"]
 
-    def launch(command: str, args: list[str], *, timeout: float | None, check: bool) -> subprocess.CompletedProcess[None]:
-        assert command == "uvx"
-        assert args == ["--no-config", "--isolated", "--from", f"uv{pin}", "just", *arguments]
-        assert timeout is None
+    def launch(args: list[str], *, check: bool) -> subprocess.CompletedProcess[None]:
+        assert args == ["uvx", "--no-config", "--isolated", "--from", f"uv{pin}", "just", *arguments]
         assert not check
         return subprocess.CompletedProcess(args, 17)
 
-    monkeypatch.setattr("research_repo_tools.process.run_command_live", launch)
+    monkeypatch.setattr(subprocess, "run", launch)
     with pytest.raises(SystemExit) as failure:
         runpy.run_path(str(script), run_name="__main__")
     assert failure.value.code == 17
@@ -398,7 +378,7 @@ def test_release_launcher_selects_the_manifest_uv_and_preserves_arguments(tmp_pa
     "failure", ["ref", "commit", "attempt", "attempt-spelling", "validated-attempt", "artifact", "digest", "expired", "history", "workflow", "native"]
 )
 def test_writer_rejects_changed_handoff_without_creating_a_draft(
-    draft_handoff: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+    draft_handoff: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failure: str
 ) -> None:
     if failure in {"attempt-spelling", "validated-attempt"}:
         monkeypatch.setenv("GITHUB_RUN_ATTEMPT" if failure == "attempt-spelling" else "VALIDATED_ATTEMPT", "01")
@@ -420,8 +400,8 @@ def test_writer_rejects_changed_handoff_without_creating_a_draft(
         if failure in {"ref", "commit", "attempt", "attempt-spelling", "validated-attempt"}
         else "handoff|original tag-push|artifact|workflow|did not succeed"
     )
-    with pytest.raises(ValueError, match=diagnostic):
-        runpy.run_path(str(draft_handoff["script"]), run_name="__main__")
+    assert run_asset_step(draft_handoff["script"], tmp_path, "prepare-authenticated") != 0
+    assert re.search(diagnostic, capsys.readouterr().err)
     assert draft_handoff["posts"] == []
     assert not (tmp_path / "draft-state").exists()
 
@@ -435,12 +415,7 @@ def test_draft_workflow_keeps_the_writer_isolated_and_recovery_explicit() -> Non
     assert writer["permissions"] == {"actions": "read", "contents": "write"}
     assert all(not step.get("uses", "").startswith("./") and "checkout@" not in step.get("uses", "") for step in writer["steps"])
     step = writer["steps"][1]
-    # Custom shells use .NET argument parsing; single quotes are not delimiters.
-    command = shlex.split(step["shell"], posix=False)
-    assert command[:9] == ["uv", "run", "--no-config", "--no-project", "--isolated", "--no-cache", "--python", "3.15", "--with"]
-    assert command[9] == f'"{TOOLING_REQUIREMENT}"'
-    assert command[9].endswith('"')
-    assert command[10:] == ["python", "-I", '"{0}"']
+    assert step["shell"] == "bash"
     assert step["working-directory"] == "${{ runner.temp }}"
     assert writer["steps"][-1]["if"] == "always()"
     assert "draft-state/*" in writer["steps"][-1]["with"]["path"]

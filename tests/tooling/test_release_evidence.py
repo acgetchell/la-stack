@@ -12,6 +12,7 @@ from tests.tooling.support_evidence import (
     ARTIFACT_ENDPOINT,
     ARTIFACTS_ENDPOINT,
     COMMIT,
+    CRATE,
     DIGEST,
     INVOCATION,
     JOBS_ENDPOINT,
@@ -57,7 +58,7 @@ def test_verify_consumes_exact_main_attempt_with_bound_attestation_flags(provide
     repository, artifact, directory, names = provider.downloads[0]
     assert repository == REPOSITORY
     assert artifact == {"id": 301, "name": "release-evidence-101-2", "digest": DIGEST, "size_in_bytes": 512}
-    assert names == ("validation.json", "validation.sigstore.json")
+    assert names == ("validation.json", "validation.sigstore.json", CRATE)
     assert provider.gh_calls == [
         (
             "attestation",
@@ -85,13 +86,13 @@ def test_verify_consumes_exact_main_attempt_with_bound_attestation_flags(provide
     assert not directory.exists()
 
 
-def test_seal_captures_successful_native_jobs_while_its_signing_job_is_pending(provider: EvidenceProvider) -> None:
+def test_producer_binds_crate_bytes_and_tools_before_signing(provider: EvidenceProvider) -> None:
     provider.run.update(status="in_progress", conclusion=None)
     provider.jobs.pop()  # The sealing job cannot have completed its own upload.
     output = provider.root / "evidence" / "validation.json"
     provider.seal(output)
     assert json.loads(output.read_text(encoding="utf-8")) == provider.document
-    assert provider.api_calls == [RUN_ENDPOINT, "actions/workflows/ci.yml", JOBS_ENDPOINT, RUN_ENDPOINT, "actions/workflows/ci.yml"]
+    assert provider.api_calls == [RUN_ENDPOINT, "actions/workflows/ci.yml", RUN_ENDPOINT, "actions/workflows/ci.yml"]
     assert provider.downloads == []
     assert provider.gh_calls == []
     original = output.read_bytes()
@@ -114,16 +115,15 @@ def test_seal_rechecks_the_attempt_before_publishing_the_document(provider: Evid
     with pytest.raises(ValueError, match="selected run or attempt changed"):
         provider.seal(output)
     assert not output.parent.exists()
-    assert JOBS_ENDPOINT in provider.api_calls
+    assert provider.api_calls.count(RUN_ENDPOINT) == 2
 
 
 @pytest.mark.parametrize("job_index", [0, 3], ids=["native", "package"])
-def test_seal_never_writes_a_manifest_for_failed_required_validation(provider: EvidenceProvider, job_index: int) -> None:
+def test_signed_crate_cannot_be_accepted_for_failed_required_validation(provider: EvidenceProvider, job_index: int) -> None:
     provider.jobs[job_index]["steps"][0]["conclusion"] = "failure"
-    output = provider.root / "evidence" / "validation.json"
     with pytest.raises(ValueError, match="did not validate required step"):
-        provider.seal(output)
-    assert not output.parent.exists()
+        provider.verify()
+    assert not provider.downloads
 
 
 def test_pinned_recheck_uses_only_the_approved_run_attempt_and_artifact(provider: EvidenceProvider) -> None:
@@ -299,7 +299,7 @@ def test_pinned_digest_cannot_be_replaced_by_another_valid_digest(provider: Evid
         (("run", "run_attempt"), 1),
         (("run", "repository_id"), 12),
         (("package", "version"), "0.5.41"),
-        (("jobs", "prepare (ubuntu-latest)"), 999),
+        (("archive", "sha256"), "c" * 64),
     ],
 )
 def test_signed_manifest_must_equal_current_package_and_native_identities(provider: EvidenceProvider, path: tuple[str, ...], value: Any) -> None:
