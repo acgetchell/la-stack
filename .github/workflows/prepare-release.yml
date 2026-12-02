@@ -52,7 +52,7 @@ jobs:
           git --no-pager merge-base --is-ancestor "$commit" origin/main
           mkdir "$RUNNER_TEMP/handoff"
           runtime=(uv run --no-config --no-project --isolated --no-cache --python 3.15
-            --with 'research-repo-tools==0.3.0'
+            --with 'research-repo-tools==0.3.5'
             python -I -m research_repo_tools)
           "${runtime[@]}" --root "$GITHUB_WORKSPACE" release assets plan \
             tooling/release-evidence.toml --repository "$GITHUB_REPOSITORY" \
@@ -90,40 +90,33 @@ jobs:
           HANDOFF_ID: ${{ needs.verify.outputs.artifact-id }}
           HANDOFF_SHA256: ${{ needs.verify.outputs.artifact-digest }}
           VALIDATED_ATTEMPT: ${{ needs.verify.outputs.validated-attempt }}
+          HANDOFF_POLICY: |
+            schema = 1
+            repository = "acgetchell/la-stack"
+            workflow = ".github/workflows/prepare-release.yml"
+            workflow-name = "Prepare GitHub release"
+            artifact-prefix = "draft-handoff"
+            [[jobs]]
+            name = "verify"
+            steps = ["Verify tagged source and freeze native evidence and notes"]
+            runner-labels = ["ubuntu-latest"]
         working-directory: ${{ runner.temp }}
-        # Run Python from the runner's script file, avoiding actionlint #651's stdin deadlock.
-        shell: >-
-          uv run --no-config --no-project --isolated --no-cache --python 3.15
-          --with "research-repo-tools==0.3.0"
-          python -I "{0}"
+        shell: bash
         run: |
-          import os
-          from pathlib import Path
-          from research_repo_tools.draft_workflow import DraftHandoffArtifact, prepare_authenticated_draft
-          from research_repo_tools.release_receipts import TagPushPolicy, TagSource
-
-          root = Path.cwd()
-          repository = os.environ["GITHUB_REPOSITORY"]
-          run = int(os.environ["GITHUB_RUN_ID"])
-          attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
-          if (repository != "acgetchell/la-stack" or attempt != 1
-              or os.environ["GITHUB_RUN_ATTEMPT"] != "1"
-              or os.environ["VALIDATED_ATTEMPT"] != str(attempt)
-              or os.environ["GITHUB_EVENT_NAME"] != "push"
-              or os.environ["GITHUB_REF"] != "refs/tags/" + os.environ["RELEASE_TAG"]
-              or os.environ["GITHUB_SHA"] != os.environ["RELEASE_COMMIT"]):
-              raise ValueError("draft preparation requires the original exact tag push")
-          policy = TagPushPolicy(
-              repository, ".github/workflows/prepare-release.yml", "Prepare GitHub release",
-              (("verify", ("Verify tagged source and freeze native evidence and notes",)),),
-              artifact_prefix="draft-handoff",
-              runner_labels=(("verify", ("ubuntu-latest",)),),
-          )
-          prepare_authenticated_draft(
-              root, policy, TagSource(os.environ["GITHUB_REF"], os.environ["RELEASE_COMMIT"]),
-              DraftHandoffArtifact(run, 1, int(os.environ["HANDOFF_ID"]), os.environ["HANDOFF_SHA256"]),
-              output=root / "draft-state", executing_run_id=run, executing_attempt=attempt, approve=True,
-          )
+          set -euo pipefail
+          if [[ "$GITHUB_REPOSITORY" != acgetchell/la-stack || "$GITHUB_EVENT_NAME" != push ||
+                "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" || "$GITHUB_SHA" != "$RELEASE_COMMIT" ||
+                "$GITHUB_RUN_ATTEMPT" != 1 || "$VALIDATED_ATTEMPT" != 1 ]]; then
+            echo "draft preparation requires the original exact tag push" >&2
+            exit 1
+          fi
+          printf '%s' "$HANDOFF_POLICY" > handoff-policy.toml
+          uv run --no-config --no-project --isolated --no-cache --python 3.15 \
+            --with 'research-repo-tools==0.3.5' python -I -m research_repo_tools \
+            release assets prepare-authenticated handoff-policy.toml \
+            --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT" \
+            --run-id "$GITHUB_RUN_ID" --attempt 1 --artifact-id "$HANDOFF_ID" --artifact-sha256 "$HANDOFF_SHA256" \
+            --executing-run-id "$GITHUB_RUN_ID" --executing-attempt "$GITHUB_RUN_ATTEMPT" --output draft-state --approve
       - name: Retain journal even after an unconfirmed creation
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -5,7 +5,7 @@ workflow = ".github/workflows/ci.yml"
 workflow-name = "CI"
 branch = "main"
 artifact-prefix = "release-evidence"
-guarantee = "signed-source"
+guarantee = "cargo-archive"
 
 [[jobs]]
 name = "prepare (ubuntu-latest)"
@@ -24,7 +24,7 @@ runner-labels = [ "windows-latest" ]
 
 [[jobs]]
 name = "release-package"
-steps = [ "Verify default and exact Cargo packages" ]
+steps = [ "Verify default and exact Cargo packages", "Verify the uploaded package handoff" ]
 
 [[jobs]]
 name = "native-rust (ubuntu-latest)"
@@ -88,4 +88,10 @@ runner-labels = [ "windows-latest" ]
 
 [signing-job]
 name = "release-evidence"
-steps = [ "Capture successful native validation identities", "Sign original main validation evidence", "Upload signed validation evidence" ]
+steps = [
+    "Require the verified package producer",
+    "Download the verified package artifact",
+    "Capture successful native validation identities",
+    "Sign original main validation evidence",
+    "Upload signed validation evidence",
+]

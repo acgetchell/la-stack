@@ -22,6 +22,7 @@ overrides = [
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15.1,<3" },
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = "==312" },
     { name = "tomli", specifier = "==2.5.0" },
+    { name = "wcmatch", specifier = "==11.2" },
 ]
 
 [[package]]
@@ -485,19 +486,19 @@ build = [
     { name = "cython", specifier = "==3.3.1" },
     { name = "hatchling", specifier = "==1.32.4" },
     { name = "requests", specifier = "==2.34.2" },
-    { name = "semver", specifier = "==3.1.1" },
+    { name = "semver", specifier = "==3.1.3" },
     { name = "setuptools", specifier = "==84.2.1" },
     { name = "wheel", specifier = "==0.48.0" },
 ]
 dev = [
     { name = "actionlint-py", specifier = "==1.7.12.25" },
     { name = "pytest-xdist", specifier = "==3.8.0" },
-    { name = "research-repo-tools", extras = ["python-tools", "semgrep"], marker = "python_full_version >= '3.15'", specifier = "==0.3.0" },
+    { name = "research-repo-tools", extras = ["python-tools", "semgrep"], marker = "python_full_version >= '3.15'", specifier = "==0.3.5" },
     { name = "shellcheck-py", specifier = "==0.11.0.1" },
     { name = "shfmt-py", specifier = "==4.2.0" },
     { name = "yamllint", specifier = "==1.38.0" },
 ]
-tooling = [{ name = "research-repo-tools", extras = ["python-tools", "semgrep"], marker = "python_full_version >= '3.15'", specifier = "==0.3.0" }]
+tooling = [{ name = "research-repo-tools", extras = ["python-tools", "semgrep"], marker = "python_full_version >= '3.15'", specifier = "==0.3.5" }]
 
 [[package]]
 name = "markdown-it-py"
@@ -958,16 +959,18 @@ wheels = [
 
 [[package]]
 name = "research-repo-tools"
-version = "0.3.0"
+version = "0.3.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "markdown-it-py" },
     { name = "packaging" },
     { name = "pyyaml" },
     { name = "rust-just" },
+    { name = "tomli-w" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/6d/fb/c94323c20809eec0cd945c07deb19eea0d59fda804de548ac9ee6b677fa6/research_repo_tools-0.3.0.tar.gz", hash = "sha256:43c64bc1b3c727914a98f0d86361805502d801bb15f63b9aec31a31c49ca565e", size = 1610073, upload-time = "2026-11-19T04:26:13.128Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3f/07/c5451fabfc815e6a39709a7d756b1cc7c9712e4fc6066908b79a0aef490c/research_repo_tools-0.3.5.tar.gz", hash = "sha256:1fdddce380224ff09debe92b3bfaaf75cfaaad4aee15c8b9356e8782ffdbf21f", size = 1823821, upload-time = "2026-12-01T05:13:59.112Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/42/47/23198b9d0feed97902fea7fdc51bc19b5dd6e2d12222c0a8c3749c01709c/research_repo_tools-0.3.0-py3-none-any.whl", hash = "sha256:ef0691e0eb8009da2c0fc23990532ac9c8f16fd7451725011495b4d096663be3", size = 680413, upload-time = "2026-11-19T04:26:11.709Z" },
+    { url = "https://files.pythonhosted.org/packages/f6/f1/e96bbef26aa8c3816cbb54d0b441f869b2279ce7909e395511844429ab42/research_repo_tools-0.3.5-py3-none-any.whl", hash = "sha256:10ef3d44f97bc56ff2584eaf29fc7c938d95dfb60b5afdcf570ee7f1a7a4deda", size = 781057, upload-time = "2026-12-01T05:13:57.12Z" },
 ]
 
 [package.optional-dependencies]
@@ -1195,11 +1198,11 @@ wheels = [
 
 [[package]]
 name = "semver"
-version = "3.1.1"
+version = "3.1.3"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/0e/50/2932d6434608c7d954d0d4f4b71b697260e3b40c802425fc84c1eed12440/semver-3.1.1.tar.gz", hash = "sha256:149b26cabada6f63212f97e94505d21578cb1d280cf714827f328d5e70765fea", size = 292174, upload-time = "2026-11-09T11:38:46.145Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/15/53/9a5ad827127982b7d8e4a5b9d95fcc50c9eb5dec06a4990a9455c77236c8/semver-3.1.3.tar.gz", hash = "sha256:87c113ec65f76e40fa471cce41041382cecf8516240d97e0d8b29d866a0557d1", size = 294258, upload-time = "2026-11-26T09:59:26.013Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/57/1d/793b054cbd0a2e0b4694dacc22bad066d6635ce85dd6cdd1f98d95169e9b/semver-3.1.1-py3-none-any.whl", hash = "sha256:c00cf7dac88a352bc6a4a997d6ac0bf95ba835c589bc0c54f7b76f9e2a45123a", size = 18905, upload-time = "2026-11-09T11:38:44.556Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/9b/62a54478970a9a56b08cef0fb95d8fd1ae22f4859565bcb3fea0395ed92d/semver-3.1.3-py3-none-any.whl", hash = "sha256:3d0612c1d1e7fd52371329f466b0de4a84ffb57fc082b546b9d90657ce77b835", size = 19835, upload-time = "2026-11-26T09:59:24.707Z" },
 ]
 
 [[package]]
@@ -1298,6 +1301,15 @@ wheels = [
 ]
 
 [[package]]
+name = "tomli-w"
+version = "1.2.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/19/75/241269d1da26b624c0d5e110e8149093c759b7a286138f4efd61a60e75fe/tomli_w-1.2.0.tar.gz", hash = "sha256:2dd14fac5a47c27be9cd4c976af5a12d87fb1f0b4512f81d69cce3b35ae25021", size = 7184, upload-time = "2025-01-15T12:07:24.262Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c7/18/c86eb8e0202e32dd3df50d43d7ff9854f8e0603945ff398974c1d91ac1ef/tomli_w-1.2.0-py3-none-any.whl", hash = "sha256:188306098d013b691fcadc011abd66727d3c414c571bb01b1a174ba8c983cf90", size = 6675, upload-time = "2025-01-15T12:07:22.074Z" },
+]
+
+[[package]]
 name = "tomlkit"
 version = "0.15.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1385,14 +1397,14 @@ wheels = [
 
 [[package]]
 name = "wcmatch"
-version = "8.5.2"
+version = "11.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bracex" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ea/c4/55e0d36da61d7b8b2a49fd273e6b296fd5e8471c72ebbe438635d1af3968/wcmatch-8.5.2.tar.gz", hash = "sha256:a70222b86dea82fb382dd87b73278c10756c138bd6f8f714e2183128887b9eb2", size = 114983, upload-time = "2024-05-15T12:51:08.054Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bd/07/b7a9162a804bc0f7d03fe84c93e374d3e1c4d828043d5f9b797f7d4e30e0/wcmatch-11.2.tar.gz", hash = "sha256:1605bde546fbde4c063628c7d89eda486909fd4337e51d73a873987fbcb2554c", size = 134939, upload-time = "2026-10-22T00:37:57.622Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/09/78/533ef890536e5ba0fd4f7df37482b5800ecaaceae9afc30978a1a7f88ff1/wcmatch-8.5.2-py3-none-any.whl", hash = "sha256:17d3ad3758f9d0b5b4dedc770b65420d4dac62e680229c287bf24c9db856a478", size = 39397, upload-time = "2024-05-15T12:51:06.2Z" },
+    { url = "https://files.pythonhosted.org/packages/34/96/b6cebd4bd75320743a291fed494c79f07c01b58fa9b187d12aeb5110f002/wcmatch-11.2-py3-none-any.whl", hash = "sha256:952bab83c75c233836007a69550a3a8753cf06964c1eb3b84ff11ad5bff1c272", size = 44361, upload-time = "2026-10-22T00:37:56.293Z" },
 ]
 
 [[package]]

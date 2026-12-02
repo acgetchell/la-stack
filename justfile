@@ -71,10 +71,36 @@ _ensure-uv:
 _ensure-yamllint: _ensure-uv
     uv run --locked yamllint --version >/dev/null
 
+# Select the same external acquisition directory as RRT's release workflow.
+[positional-arguments]
+[private]
+[script("uv", "run", "--locked", "--group", "tooling", "python", "-I")]
+_performance-owner mode="reuse":
+    import sys
+    from os import environ
+    from pathlib import Path
+    from research_repo_tools.performance_release import load_performance_release
+    from research_repo_tools.release_backup import handoff_directory
+    from research_repo_tools.release_metadata import read_package_info
+
+    root = Path.cwd()
+    if "RRT_RELEASE_ACQUISITION" in environ:
+        owner = Path(environ["RRT_RELEASE_ACQUISITION"])
+        if not owner.is_absolute():
+            raise SystemExit("RRT_RELEASE_ACQUISITION must be an absolute directory")
+    else:
+        owner = handoff_directory(root, "acgetchell/la-stack", "v" + read_package_info(root).version) / "acquisition"
+    if sys.argv[1] == "fresh":
+        settings = load_performance_release(root, "tooling/performance-release.toml")
+        if any(path.exists() for path in (owner, root / settings.payload, root / settings.manifest)):
+            print("Acquisition owner or retained scratch exists. Use performance-capture to preserve the original preparation.", file=sys.stderr)
+            raise SystemExit(2)
+    print(owner, end="")
+
 # Isolate the supplier runtime from the observed candidate checkout.
 [positional-arguments]
 [private]
-[script("uvx", "--no-config", "--isolated", "--managed-python", "--python", "3.15", "--from", "research-repo-tools==0.3.0", "python", "-I")]
+[script("uv", "run", "--locked", "--isolated", "--managed-python", "--only-group", "tooling", "python", "-I")]
 _release-candidate *args:
     import runpy
     from pathlib import Path
@@ -84,11 +110,11 @@ _release-candidate *args:
     with isolated_release_runtime(load(root=root)):
         runpy.run_path(str(root / "tooling/release_candidate.py"), run_name="__main__")
 
-# Fetch locked sources for the same managed Cargo that generates the tag notes.
+# Run the locked release controller outside the observed checkout, with managed Cargo.
+[positional-arguments]
 [private]
-_tag-release version force:
-    {{ _release_cargo }} cargo fetch --locked
-    {{ _release_cargo }} research-repo-tools changelog tag {{ quote(version) }}{{ if force == "force" { " --force" } else { "" } }}
+_release-controller +args:
+    uv run --locked --isolated --only-group tooling --no-python-downloads python -I -m research_repo_tools toolchain run --tool cargo -- research-repo-tools "$@"
 
 # Ordinary checks accept unreleased history; final release validation is stricter.
 [private]
@@ -400,10 +426,18 @@ markdown-ci: markdown-check spell-check
 markdown-fix: tools-check
     {{ _run }} research-repo-tools files run {{ _markdown_inputs }} -- rumdl check --fix
 
-# Retry original local receipt retention without measuring or publishing reports.
+# Capture retained scratch evidence. Pass --promote to publish its report in the same operation.
 [positional-arguments]
-performance-capture owner *args:
-    uv run --locked --no-sync python -I tooling/release_candidate.py capture "$@"
+performance-capture *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ $# -gt 0 && $1 != --* ]]; then
+        owner=$1
+        shift
+    else
+        owner=$(just _performance-owner)
+    fi
+    {{ _run }} uv run --locked --no-sync research-repo-tools performance capture tooling/performance-release.toml --owner "$owner" "$@"
 
 # Render the retained release report offline, with independent eligibility checks.
 performance-doc: python-sync
@@ -432,9 +466,24 @@ performance-prepare *args: _ensure-gh python-sync
 performance-promote: python-sync
     {{ _run }} uv run --locked research-repo-tools performance promote tooling/performance-report.toml --payload target/bench-reports/full/run.json --manifest target/bench-reports/full/evidence.json
 
-# Publish the README using prepared source assertions, or four explicit assertions.
-performance-readme current_tag="" current_revision="" baseline_tag="" baseline_revision="": python-sync
-    {{ _run }} uv run --locked --no-sync research-repo-tools performance readme tooling/performance-release.toml {{ if current_tag + current_revision + baseline_tag + baseline_revision == "" { "" } else { "--current-release " + quote(current_tag) + " --current-revision " + quote(current_revision) + " --baseline-release " + quote(baseline_tag) + " --baseline-revision " + quote(baseline_revision) } }}
+# Publish the README using preparation, an explicit current series baseline, or a pair.
+[positional-arguments]
+performance-readme *args: python-sync
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ $# -gt 0 && $1 != -* ]]; then
+        sources=()
+        while [[ $# -gt 0 && $1 != -* ]]; do
+            sources+=("$1")
+            shift
+        done
+        case ${#sources[@]} in
+            2) set -- --current-release "${sources[0]}" --current-revision "${sources[1]}" "$@" ;;
+            4) set -- --current-release "${sources[0]}" --current-revision "${sources[1]}" --baseline-release "${sources[2]}" --baseline-revision "${sources[3]}" "$@" ;;
+            *) echo "Expected a release and revision for each selected benchmark source." >&2; exit 2 ;;
+        esac
+    fi
+    {{ _run }} uv run --locked --no-sync research-repo-tools performance readme tooling/performance-release.toml "$@"
 
 # Fetch tags, prepare source assertions, measure, retain, and promote the release report.
 performance-release progress="human" cadence="300" checkpoint="target/bench-reports/full/checkpoint" mode="fresh": _ensure-gh python-sync
@@ -444,6 +493,7 @@ performance-release progress="human" cadence="300" checkpoint="target/bench-repo
     started=$(date +%s)
     trap 'status=$?; elapsed=$(($(date +%s) - started)); printf "performance-release: %s seconds; exit %s\\n" "$elapsed" "$status" | tee target/bench-reports/full/runtime.txt' EXIT
     args=(--checkpoint {{ quote(checkpoint) }})
+    owner=$(just _performance-owner {{ quote(mode) }})
     case {{ quote(mode) }} in
         fresh)
             if [[ -e {{ quote(checkpoint) }} ]]; then
@@ -455,7 +505,8 @@ performance-release progress="human" cadence="300" checkpoint="target/bench-repo
         resume) args+=(--resume) ;;
         *) echo "mode must be fresh or resume" >&2; exit 2 ;;
     esac
-    {{ _run }} uv run --locked --no-sync python -I tooling/release_candidate.py acquire --progress {{ quote(progress) }} --progress-cadence {{ quote(cadence) }} "${args[@]}"
+    printf 'Independent acquisition record: %s\n' "$owner" >&2
+    {{ _run }} uv run --locked --no-sync research-repo-tools performance release tooling/performance-release.toml --owner "$owner" --allow-git-mutations --progress {{ quote(progress) }} --progress-cadence {{ quote(cadence) }} "${args[@]}"
 
 # Revalidate a checkpoint and acquire only eligible missing work, reusing saved preparation.
 performance-resume checkpoint="target/bench-reports/full/checkpoint" progress="human" cadence="300": (performance-release progress cadence checkpoint "resume")
@@ -501,27 +552,15 @@ python-sync: _ensure-uv
 python-typecheck: python-sync
     uv run --locked research-repo-tools python typecheck
 
-# Derive the already accepted original acquisition without measuring or building.
-release-archive owner="" selection="reviewed": (_release-candidate "archive" owner "--selection" selection)
-
 # Use explicit shared asset/recovery operations with an isolated trusted runtime.
 [positional-arguments]
-[script("uvx", "--no-config", "--isolated", "--managed-python", "--python", "3.15", "--from", "research-repo-tools==0.3.0", "python", "-I")]
 release-assets +args:
-    import sys
-    from research_repo_tools.cli import main
-    sys.exit(main(["release", "--isolated-runtime", "assets", *sys.argv[1:]]))
+    uv run --locked --isolated --managed-python --only-group tooling python -I -m research_repo_tools release --isolated-runtime assets "$@"
 
-# Dispatch retained benchmark attachment using the original Step 1 owner selection.
-release-benchmarks tag owner="" selection="reviewed": _ensure-gh _ensure-jq
-    #!/usr/bin/env bash
-    set -euo pipefail
-    tag={{ quote(tag) }}
-    [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "A canonical stable tag is required." >&2; exit 2; }
-    transfer="${CANDIDATE_TRANSFER_FILE-$(just --quiet _release-candidate record transfer {{ quote(owner) }} --selection {{ quote(selection) }})}"
-    [[ -f "$transfer" && -r "$transfer" ]] || { echo "The selected transfer must be a readable file." >&2; exit 2; }
-    jq -e --arg tag "$tag" '.schema == 1 and .target.repository == "acgetchell/la-stack" and .target.tag == $tag and .target.expected_title == $tag' -- "$transfer" >/dev/null
-    gh workflow run release-benchmarks.yml --repo acgetchell/la-stack --ref "$tag" -f "tag=$tag" -F "candidate=@$transfer"
+# Verify the staged benchmark attachment. Complete --recover-run for a lost receipt before any rerun.
+[positional-arguments]
+release-benchmarks tag *args:
+    just release-run _release-controller release workflow benchmarks "$@"
 
 # Verify upstream tooling publication before release preparation or acquisition.
 release-dependencies:
@@ -532,49 +571,89 @@ release-dependency-builds: python-sync
     {{ _release_cargo }} cargo fetch --locked
     {{ _release_cargo }} uv run --locked --no-sync research-repo-tools release dependency-builds
 
-# Bind the original local acquisition to clean HEAD and signed native CI.
-release-evidence owner="" selection="reviewed": (_release-candidate "verify" owner "--selection" selection)
+# Freeze the original native and benchmark evidence for the clean main commit.
+[positional-arguments]
+release-evidence *args:
+    just release-run _release-controller release evidence accept "$@"
+
+# Compare the staged draft and generated notes with their original identities.
+[positional-arguments]
+release-inspect tag:
+    just release-run _release-controller release workflow inspect "$1"
 
 # Print release notes from the root changelog or a completed minor archive.
 release-notes tag: python-sync
     uv run --locked --group dev research-repo-tools changelog notes {{ quote(tag) }}
 
-# Freeze the canonical attached archive ID and bytes before publishing the draft.
-release-publication owner="" selection="reviewed": (_release-candidate "seal" owner "--selection" selection)
-
-# Approve the benchmark-equipped draft as the authenticated maintainer.
-release-publish tag owner="" selection="reviewed": (_release-candidate "publish" tag owner "--selection" selection)
-
-# Verify the maintainer's dispatch input; never acquire timings or build packages.
+# Verify default and all-feature archive identity and the exact-feature dry run.
 [positional-arguments]
-release-receive destination *args:
-    just _release-candidate receive "$@"
+release-package directory:
+    {{ _release_cargo }} cargo publish --locked --package la-stack --registry crates-io --dry-run --features exact
+    {{ _release_cargo }} research-repo-tools validation cargo-package --package la-stack --output "$1"
 
-# Run a recipe with the exact uv declared in this checkout, independent of system updates.
+# Verify the clean release commit against the original, independently retained acquisition.
 [positional-arguments]
-[script("uvx", "--no-config", "--isolated", "--managed-python", "--python", "3.15", "--from", "research-repo-tools==0.3.0", "python", "-I")]
+release-preflight commit="" owner="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    commit=${1:-$(git rev-parse HEAD)}
+    owner=${2:-$(just _performance-owner)}
+    acquisition=$(cat -- "$owner/acquisition.sha256")
+    publication=$(cat -- "$owner/publication.sha256")
+    uv run --locked --isolated --only-group tooling python -I -m research_repo_tools release evidence candidate-preflight \
+        --checkout . --commit "$commit" --policy "$owner/policy.json" --payload "$owner/run.json" --manifest "$owner/evidence.json" \
+        --acquisition-sha256 "$acquisition" --publication-receipt "$owner/publication.json" --publication-sha256 "$publication"
+
+# Publish the reviewed immutable inventory to GitHub.
+[positional-arguments]
+release-publish tag:
+    just release-run _release-controller release workflow publish "$1" --approve
+
+# Check whether the registry version is present or absent. Use release-verify for its checksum.
+[positional-arguments]
+release-registry tag +args:
+    just release-run _release-controller release registry "$@"
+
+# Recheck the complete draft and record its reviewed digest.
+[positional-arguments]
+release-review tag:
+    just release-run _release-controller release workflow review "$1"
+
+# Run a recipe with the exact uv declared in this checkout.
+[positional-arguments]
+[script("uv", "run", "--no-config", "--no-project", "--isolated", "--managed-python", "--python", "3.15", "python", "-I")]
 release-run +args:
+    import re
+    import subprocess
     import sys
-    from research_repo_tools.config import load
-    from research_repo_tools.process import run_command_live
-    from research_repo_tools.toolchain_config import load as load_toolchain
+    import tomllib
+    from pathlib import Path
 
-    uv = load_toolchain(load()).uv
-    result = run_command_live(
-        "uvx", ["--no-config", "--isolated", "--from", f"uv=={uv}", "just", *sys.argv[1:]],
-        timeout=None, check=False,
-    )
-    sys.exit(result.returncode)
+    with Path("pyproject.toml").open("rb") as manifest:
+        pin = tomllib.load(manifest)["tool"]["uv"]["required-version"]
+    if not re.fullmatch(r"==[0-9]+\.[0-9]+\.[0-9]+", pin):
+        sys.exit("release-run requires an exact uv version")
+    sys.exit(subprocess.run(["uvx", "--no-config", "--isolated", "--from", "uv" + pin, "just", *sys.argv[1:]], check=False).returncode)
 
-# Stage accepted inert assets and print the independently retained dispatch record.
-release-stage owner="" target="" selection="reviewed": (_release-candidate "stage" owner "--selection" selection "--target" target)
+# Stage the verified files or resume the journal on the same draft.
+[positional-arguments]
+release-stage *args:
+    just release-run _release-controller release workflow stage "$@" --approve
 
-# Dispatch Cargo publication using the existing reviewed acceptance and immutable assets.
-release-upload tag owner="" selection="reviewed": (_release-candidate "upload" tag owner "--selection" selection)
+# Show the retained state for this release commit.
+[positional-arguments]
+release-status *args:
+    just release-run _release-controller release workflow status "$@"
 
-# Check remote visibility of the immutable release, required assets, and exact crates.io version.
-release-verify tag target="":
-    uvx --no-config --isolated --managed-python --python 3.15 --from research-repo-tools==0.3.0 research-repo-tools release visibility --registry crates-io --package la-stack --repository acgetchell/la-stack --required-asset {{ quote("la-stack-" + tag + "-criterion-baseline.tar.gz") }} --attempts 7{{ if target == "" { "" } else { " --target " + quote(target) } }} -- {{ quote(tag) }}
+# Open or recover the protected crates.io deployment.
+[positional-arguments]
+release-upload tag *args:
+    just release-run _release-controller release workflow upload "$@" --approve
+
+# Verify the immutable release inventory and the published crate checksum.
+[positional-arguments]
+release-verify tag *args:
+    just release-run _release-controller release workflow verify "$@"
 
 # Require final changelog, citation date and package metadata agreement.
 release-version-check: python-sync
@@ -629,11 +708,20 @@ shell-fix: _ensure-shfmt
 spell-check: tools-check
     {{ _run }} research-repo-tools files run --exclude typos.toml -- typos --config typos.toml --force-exclude --
 
-# Create an annotated git tag from the CHANGELOG.md section for the given version
-tag version owner="" selection="reviewed": release-version-check (_release-candidate "reviewed" owner "--selection" selection) (_tag-release version "")
+# Recheck final evidence and create the annotated tag with managed Cargo.
+[positional-arguments]
+tag version *args:
+    just release-run _release-controller changelog tag "$@"
 
-# Replace an existing local tag only after validating the release notes.
-tag-force version owner="" selection="reviewed": release-version-check (_release-candidate "reviewed" owner "--selection" selection) (_tag-release version "force")
+# Replace an existing local tag only after rechecking saved release evidence.
+[positional-arguments]
+tag-force version *args:
+    just tag "$@" --force
+
+# Preview the annotation after verifying the selected tag target.
+[positional-arguments]
+tag-preview version *args:
+    just tag "$@" --dry-run
 
 # Run library unit tests and default-feature doctests.
 test: test-unit test-doc
@@ -678,9 +766,13 @@ test-python *args: tools-check python-sync
 test-rust: test-rust-ci test-doc test-doc-exact
     @echo "✅ Rust tests passed"
 
-# Run all unit and integration targets, including benchmark input tests, in one CI pass.
+# Run the ordinary unit and integration suite, including benchmark input tests.
 test-rust-ci: tools-check
     {{ _run }} cargo nextest run --workspace --release --profile ci --all-features --lib --tests --verbose
+
+# Run the release-only complement of CI's test selection with an expanded property sample.
+test-slow: tools-check
+    PROPTEST_CASES=256 {{ _run }} cargo nextest run --locked --workspace --release --profile ci --all-features --lib --tests --ignore-default-filter -E 'not default()' --no-tests fail
 
 # Run library unit tests with nextest.
 test-unit: tools-check
@@ -755,9 +847,9 @@ update-cargo-tools:
 # Dependency-only updates leave uv and managed Cargo tool pins unchanged.
 update-dependencies: update-cargo-dependencies update-python-dependencies
 
-# Advance dev pins, then refresh and sync the root Python environment.
+# Adopt the eligible supplier, advance dev pins, and sync the root environment.
 update-python-dependencies:
-    uv run --locked --only-group tooling --inexact research-repo-tools deps update-python --all-projects
+    uv run --isolated --locked --only-group tooling research-repo-tools deps update-python --all-projects --adopt-supplier tooling
 
 # Upgrade uv through its owner, then declared Cargo tools, then synchronize setup.
 update-tools: update-uv update-cargo-tools setup-tools

@@ -150,7 +150,12 @@ def test_dependabot_shared_caller_covers_dependencies_with_explicit_manual_revie
         if path.suffix in {".yml", ".yaml"}
     }
     # Publication and signed evidence production retain maintainer review.
-    manual_review = {".github/workflows/publish-crates.yml", ".github/workflows/ci.yml", ".github/workflows/prepare-release.yml"}
+    manual_review = {
+        ".github/workflows/publish-crates.yml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/prepare-release.yml",
+        ".github/workflows/verify-release.yml",
+    }
     assert manual_review <= actions
     assert set(policy["github_actions"]["files"]) == actions - manual_review
 

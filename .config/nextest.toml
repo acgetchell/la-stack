@@ -2,6 +2,8 @@
 # See: https://nexte.st/book/configuration.html
 
 [profile.default]
+# The two suites generate their property cases with a dimension suffix. Their fixed regressions stay in ordinary CI.
+default-filter = 'not ((binary(=proptest_exact) | binary(=proptest_factorizations)) & test(/_[0-9]+d$/))'
 test-threads = "num-cpus"
 failure-output = "immediate-final"
 success-output = "never"

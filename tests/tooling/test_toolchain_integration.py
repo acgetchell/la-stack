@@ -23,7 +23,7 @@ from research_repo_tools.python_tools import TOOLS, versions as shared_tool_vers
 from research_repo_tools.toml_source import remove_value, set_value
 
 from tests.tooling import support_toolchain
-from tests.tooling.support_toolchain import TOOLING_REQUIREMENT, tooling_requirement
+from tests.tooling.support_toolchain import tooling_requirement
 
 if TYPE_CHECKING:
     import subprocess
@@ -42,7 +42,19 @@ CARGO_UPDATE = [
     [*UPDATER, "toolchain", "run", "--", "cargo", "update"],
 ]
 PYTHON_UPDATE = [
-    [*UPDATER, "deps", "update-python", "--all-projects"],
+    [
+        "run",
+        "--isolated",
+        "--locked",
+        "--only-group",
+        "tooling",
+        "research-repo-tools",
+        "deps",
+        "update-python",
+        "--all-projects",
+        "--adopt-supplier",
+        "tooling",
+    ],
 ]
 WORKFLOWS = {
     "update": [UV_UPDATE, TOOL_UPDATE, SETUP, *CARGO_UPDATE, *PYTHON_UPDATE],
@@ -231,10 +243,7 @@ def test_isolated_release_runtime_uses_the_same_selection_outside_checkout(tmp_p
     """Exercise the actual trusted runtime on each native CI platform."""
     expected = TOOLING_VERSION
     source = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
-    assert (
-        source.count(f'[script("uvx", "--no-config", "--isolated", "--managed-python", "--python", "3.15", "--from", "{TOOLING_REQUIREMENT}", "python", "-I")]')
-        == 3
-    )
+    assert "research-repo-tools==" not in source
     (tmp_path / "research_repo_tools.py").write_text('raise RuntimeError("untrusted checkout import")\n', encoding="utf-8")
     (tmp_path / "tooling").mkdir()
     for name in ("pyproject.toml", "uv.lock", ".python-version", "rust-toolchain.toml"):
@@ -262,9 +271,8 @@ def test_isolated_release_runtime_uses_the_same_selection_outside_checkout(tmp_p
             str(REPO_ROOT / "justfile"),
             "--working-directory",
             str(tmp_path),
-            "release-receive",
-            str(tmp_path / "output with spaces"),
-            "--incoming",
+            "_release-candidate",
+            "check-staged",
             str(tmp_path / "input with spaces"),
         ],
         timeout=180,
@@ -282,7 +290,7 @@ def test_isolated_release_runtime_uses_the_same_selection_outside_checkout(tmp_p
         }
     assert not Path(location).resolve().is_relative_to(REPO_ROOT)
     assert not Path(location).resolve().is_relative_to(tmp_path)
-    assert arguments == ["receive", str(tmp_path / "output with spaces"), "--incoming", str(tmp_path / "input with spaces")]
+    assert arguments == ["check-staged", str(tmp_path / "input with spaces")]
     assert isolated == 1
     paths = search_path.split(os.pathsep)
     assert str(outside.resolve()) in paths

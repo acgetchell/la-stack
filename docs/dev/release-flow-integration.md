@@ -39,8 +39,8 @@ all preparation jobs succeed, independent native jobs run on each OS.
 | `native-candidate (OS)` | `just ci-candidate`: candidate capture/acceptance tests, using one worker |
 | `native-dependencies (OS)` | `just ci-dependencies`: locked Cargo fetch, native build receipts and dependency-provenance verification |
 | `build (OS)` | Aggregate required-check gate; rejects failed, skipped, cancelled or missing preparation/native results |
-| `release-package` | Uncached `just ci-dependencies` and `just publish-check` |
-| `release-evidence` | Protected main-push signer, requiring aggregate gates and packaging and verifying actual native jobs, steps and OS labels |
+| `release-package` | Run uncached `just ci-dependencies` and `just release-package`. Use locked RRT to verify the uploaded crate and manifest with read-only permissions. |
+| `release-evidence` | After the native gates pass, download the verified producer artifact by ID, recheck its digest and attempt, and attest the manifest in a checkout-free job. |
 
 The hosted Python selections form a disjoint, complete partition of the local
 suite. Required `build (OS)` names are Linux-hosted aggregate gates; native
@@ -64,24 +64,23 @@ of a measured speedup.
 
 ## Release handoffs
 
-Step 1 retains the benchmark acquisition and one immutable external owner
-selection per checkout and tag. Final acceptance binds that original evidence
-to the reviewed candidate. Routine commands recover the registered owner;
-explicit owner, target, and transfer inputs support recovery.
+RRT retains the original benchmark acquisition in the tag's external handoff.
+Acquisition and final acceptance use the same default directory. Set
+`RRT_RELEASE_ACQUISITION` to the original absolute path in each shell when using another location.
+Final acceptance binds the frozen evidence to the reviewed candidate.
 
 Tag-triggered preparation uses RRT's draft planner before passing its inert
 `handoff.json` through an authenticated artifact to the shared isolated writer.
 The complete `draft-state` directory retains original producer, handoff, journal
 and target records for recovery. Asset staging uses the shared durable batch
-journal while preserving la-stack's transfer format.
+journal and RRT's complete asset transfer.
 Durable receipts identify the original provider run, attempt, artifact, and
 draft target. Initial staging uses that target and never discovers a replacement
 draft. Attachment consumes retained measurements without collecting new ones.
 
-Publication is a separate maintainer-approved operation. Its workflow rechecks
-the candidate and canonical assets, retains an approval receipt, and performs
-nonbuilding Cargo upload using authenticated native validation. Published
-supplier tooling is required at release boundaries.
+GitHub publication freezes the original crate and acceptance.
+The published-event verifier records their identities in an attempt-one receipt.
+The protected registry dispatch checks that receipt and reproduces the crate before and after approval.
 The attachment and crates.io verifiers select minimal Rust/Cargo through RRT's
 managed tool APIs. The locked Python environment still supplies Just and
 provenance dependencies. Attachment verification has 60 minutes for cold

@@ -163,7 +163,11 @@ def test_hosted_python_jobs_partition_the_complete_collection() -> None:
         )
         selections[name] = {line for line in result.stdout.splitlines() if line.startswith("tests/") and "::" in line}
         assert selections[name], result.stdout
-    assert selections["ci-candidate"] == {"tests/tooling/test_performance_workflow.py::test_local_candidate_capture_and_final_acceptance_reuse_original_bytes"}
+    assert selections["ci-candidate"] == {
+        "tests/tooling/test_performance_workflow.py::test_interrupted_series_capture_keeps_report_promotion_separate",
+        "tests/tooling/test_performance_workflow.py::test_local_candidate_capture_and_final_acceptance_reuse_original_bytes",
+        "tests/tooling/test_performance_workflow.py::test_new_polynomial_series_then_paired_successor",
+    }
     assert selections["ci-python"].isdisjoint(selections["ci-candidate"])
     assert selections["ci-python"] | selections["ci-candidate"] == selections["test-python"]
 

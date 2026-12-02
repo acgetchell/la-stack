@@ -71,7 +71,7 @@ Other platforms resolve Semgrep 1.184.0 or newer within the shared range.
 ## Shared capability adoption
 
 The tooling group and isolated `uvx --python 3.15` runtimes use the published
-`research-repo-tools==0.3.0` package. Integration checks verify the manifest,
+`research-repo-tools==0.3.5` package. Integration checks verify the manifest,
 registry lock artifacts and installed version, including the isolated runtimes.
 For development rehearsal, an exact full-commit uv Git source override remains
 supported; keep the isolated runtime pins aligned and do not float on `main`.
@@ -103,7 +103,8 @@ never copy their signing keys into CI artifacts or caches. Changed manifests,
 locks, source policy, interpreter, or builder invalidate them. Rebuild before
 the next release check after such changes. These receipts establish observed
 source/build provenance, not reproducible builds or publisher-signed wheels.
-See the supplier's [source-build contract](https://github.com/acgetchell/research-repo-tools/blob/v0.3.0/README.md#source-built-python-dependencies).
+See the supplier's
+[source-build contract](https://github.com/acgetchell/research-repo-tools/blob/v0.3.5/docs/UPDATING_DEPENDENCIES.md#source-built-python-dependencies).
 
 Native CI runs `just ci-dependencies` in each `native-dependencies (OS)`
 job after shared policy checks. Signed release evidence requires these jobs and
@@ -113,22 +114,28 @@ Invalid pins and failed builds or verification still fail. Hosted release
 verification jobs prepare their own receipts before checking acceptance.
 Local `just ci` retains its ordinary validation scope.
 
-Normal `just update` preserves the included tooling group's exact supplier pin, any
-immutable source commit and inherited tool versions while updating unrelated
-dependencies. Upgrading a published supplier uses the target release's adopter
-outside the old project environment. Use the exact uv declared in the checkout
-when running the adopter. For the current release:
+Both `just update` and `just update-python-dependencies` run the locked tooling
+group in isolation. The shared updater selects an eligible non-yanked PyPI version
+for `sources.tooling`, updates the source selection, exact requirement and lock,
+and preserves the requirement's extras. When the current version is already the
+newest eligible release, ordinary dependency updates still run. Review independent
+workflow controller pins alongside a supplier change.
+
+RRT 0.3.5 can finish the ordinary update when the supplier is current. When a newer supplier is eligible,
+its adoption planner snapshots the checkout and rejects files larger than 32 MiB. Two retained la-stack benchmark runs exceed that limit.
+Keep the evidence intact and use explicit adoption until the supplier supports this checkout.
+For an explicit bootstrap to a chosen version, use the exact uv declared in the checkout:
 
 ```bash
-uvx --no-config --isolated --managed-python --python 3.15 --from research-repo-tools==0.3.0 research-repo-tools toolchain adopt --dry-run
-uvx --no-config --isolated --managed-python --python 3.15 --from research-repo-tools==0.3.0 research-repo-tools toolchain adopt --apply
+uvx --no-config --isolated --managed-python --python 3.15 --from research-repo-tools==0.3.5 research-repo-tools toolchain adopt --dry-run
+uvx --no-config --isolated --managed-python --python 3.15 --from research-repo-tools==0.3.5 research-repo-tools toolchain adopt --apply
 ```
 
 The adopter reconciles requirements, lock and environment. Align the declared
 source in `dependency-sources.toml`, isolated recipe/workflow pins and consumer
 identity tests with that target, then run the normal checks. For an exact Git
 development pin, use the supplier's explicit attested
-[promotion](https://github.com/acgetchell/research-repo-tools/blob/v0.3.0/docs/UPDATING_DEPENDENCIES.md#promoting-an-exact-development-pin)
+[promotion](https://github.com/acgetchell/research-repo-tools/blob/v0.3.5/docs/UPDATING_DEPENDENCIES.md#promoting-an-exact-development-pin)
 to verify that the published source includes the selected commit.
 
 For a deliberate source transition, edit `[sources.tooling]` in
@@ -148,7 +155,7 @@ come from their registries for release. The file is retained in source exports
 and both benchmark harness declarations, so policy changes invalidate evidence.
 
 The capability inventory below uses the pinned CLI and
-its [v0.3.0 contracts](https://github.com/acgetchell/research-repo-tools/blob/v0.3.0/README.md#common-workflows).
+its [v0.3.5 contracts](https://github.com/acgetchell/research-repo-tools/blob/v0.3.5/README.md#common-workflows).
 The shared updater installs and verifies candidate Cargo tools before publishing
 new pins; no local updater implementation is needed.
 Native Rust algorithms, assertions, benchmark selection and release decisions
@@ -209,7 +216,7 @@ Neither command changes the selected-actions allowlist or approval requirements.
 
 `tools-sync`, `tools-check`, `tools-export` and `tools-run` accept RRT's repeatable
 `--tool` selection. The crates.io workflow follows the supplying
-[publication template](https://github.com/acgetchell/research-repo-tools/blob/v0.3.0/src/research_repo_tools/templates/publish-crates.yml)
+[publication template](https://github.com/acgetchell/research-repo-tools/blob/v0.3.5/src/research_repo_tools/templates/publish-crates.yml)
 by selecting only minimal Rust/Cargo. Locked `dev` still supplies Just and the
 native Python dependency provenance requirements. Cargo owns upload; the shared
 release gates enforce the configured evidence and registry policy.
@@ -219,10 +226,8 @@ release gates enforce the configured evidence and registry policy.
 The [benchmark guide](../docs/BENCHMARKING.md) owns command selection,
 interpretation and output paths. Measurement and publication use the installed
 APIs or native Cargo commands. `performance-release.toml` declares preparation,
-release measurement and README publication. `release_candidate.py` supplies
-repository orchestration for independent owner records and hosted transport. Preparation retains
-independent commit assertions and declaration identity; measurement/report
-promotion and README publication remain separate retry boundaries.
+release measurement and README publication. RRT retains the original source assertions,
+declaration identity and acquisition. Maintainers can retry capture, report promotion and README publication independently.
 There is no runtime configuration generator.
 
 | Declaration | Responsibility |
@@ -234,7 +239,7 @@ There is no runtime configuration generator.
 | `criterion-saved.toml` | Required IDs, canonical paths, 100 samples and exact saved raw JSON bytes |
 | `performance-report.toml` | Independent release eligibility, current report and immutable run history |
 | `performance-release.toml` | Preparation storage, publication chronology and separate phase declarations |
-| `release_candidate.py` | Repository owner selection, recovery and transfer protocol around shared capture, atomic acceptance and asset staging |
+| `release_candidate.py` | Verify staged draft assets against the dispatched tag, frozen candidate and signed Cargo evidence |
 | `performance-readme.toml` | Canonical README selection, formatter, source freshness and tagged links |
 | `plots/{non-exact,retained,scratch}/*.toml` | Named metric/statistic/axis selections with explicit input ownership |
 
@@ -285,10 +290,9 @@ before measurement and report promotion. It stops if preparation fails;
 `performance-readme` remains a separate publication step. `performance-resume`
 reuses the same preparation and checkpoint; it preserves completed suite pairs
 inside an interrupted trial. A fresh acquisition refuses an existing checkpoint.
-The owner record lives outside the checkout. RRT's `capture_candidate_handoff`
-freezes the original bytes/digests before promotion. The local callback preserves
-la-stack's pre-acquisition preparation and checkpoint/owner registration contract;
-explicit capture retries never start measurements.
+RRT's `performance release --owner` freezes the original bytes and digests in the external acquisition directory before promotion.
+`just performance-capture "$owner"` calls RRT's capture command on retained measurements.
+Add `--promote` to finish the report in the same retry.
 For preparation alone, `just performance-prepare` uses local tags;
 `--fetch-tags --allow-git-mutations` explicitly enables fetching.
 Measurement recipes create temporary
@@ -340,49 +344,14 @@ The shared changelog command uses the recorded `CITATION.cff` date when
 omits the date. `changelog.date-source = "citation"` owns that policy;
 explicit dates remain supported. Generation never advances citation metadata.
 
-The publishing declaration selects only `la-stack`, requires native platform
-and scientific checks on the exact commit, and requires the durable Criterion
-release asset. `release-publish` and the upload workflow enforce the shared
-release policy. `release-verify` delegates to RRT's `release visibility` command
-to check the immutable release, required assets, and exact crates.io version.
-`publish-check` owns
-native default/exact Cargo dry-runs. Main CI signs those packaging and native
-validation identities.
-`just release-evidence [OWNER] [SELECTION]` binds the original acquisition, precise publisher
-receipt, final clean commit and signed native acceptance. Named review records
-are immutable; RRT retains the final policy and acceptance in one transaction.
-Selecting a later native attempt requires an explicit new name.
-`release-evidence.toml` owns the package, workflow, native job and signer policy;
-`release-assets.toml` owns the draft-target policy. Evidence recipes use the pinned
-installed runtime outside the observed checkout. The [release guide](../docs/RELEASING.md#reusable-ci-evidence)
-owns the independent owner selection and frozen approval contract.
-Tag-triggered `prepare-release.yml` reuses signed native evidence and generated
-notes through `release assets plan` and `prepare_authenticated_draft`. Its isolated
-writer retains the complete `draft-state` directory: producer assertions,
-authenticated handoff, original journal and captured target. `release-stage` retrieves that original target through
-the installed tag-aware receipt verifier and freezes its ID before upload;
-RRT's `stage_release_assets` owns the per-asset journal and exact-byte retries.
-Retain `staging.json` and `staged-assets.json` alongside the original transfer;
-`release-publication` adds
-canonical archive ID/hash assertions. Two maintainer dispatches use those
-independent records. Hosted jobs that write GitHub release assets execute no
-checkout code. Read-only verification authenticates full acceptance with an owner-reviewed
-SHA-256 and freezes its bytes in an immutable Actions artifact across approval.
-Explicit native-evidence renewal changes that reviewed receipt while retaining
-the original immutable release archive and asset selections.
-`tests/tooling/test_candidate_transfer.py` exercises the actual handoff blocks.
-`tests/tooling/test_release_evidence.py` checks installed policy boundaries, while
-`tests/tooling/test_release_publishing.py` checks consumer policy and upload barriers
-without registry credentials. The release guide owns retention, complete-rerun
-recovery and the distinction between reused checks and Cargo repackaging.
-`tests/tooling/test_release_flow.py` exercises the actual draft writer with the
-installed verifier and draft API, plus `release-benchmarks` forwarding with
-automatic original-owner lookup, a named selection, or explicit `CANDIDATE_TRANSFER_FILE`.
-Step 1 retains the immutable external owner selection; routine Step 2 recipes
-need no `OWNER` or `RELEASE_COMMIT` shell variables. `release-upload` dispatches
-the existing reviewed publication selection without approving deployment.
-`release-version-check`
-requires final metadata; ordinary CI retains a private nonfinal metadata check.
+The publishing declaration selects `la-stack`, the exact-commit native checks, the signed crate and the durable Criterion archive.
+`tooling/release-workflow.toml` connects RRT's commands to the native policy, original draft receipt, benchmark asset and registry workflow.
+`just release-evidence` retains the native artifact ZIP and binds its signed package selection to the original benchmark acquisition.
+Staging, draft inspection, approval, immutable publication and dispatch recovery use that same commit-specific handoff in every shell.
+The tag-push writer calls RRT's `release assets prepare-authenticated`. The benchmark retrieval job uses `release assets receive`.
+Both consume inert artifacts outside the checkout.
+The registry workflow verifies the original published-event receipt and reproduces the signed crate before and after deployment approval.
+The [release checklist](../docs/RELEASING.md) and [recovery guide](../docs/RECOVERING_RELEASES.md) describe those operations.
 
 `tests/tooling/test_toolchain_integration.py` owns the package-identity check:
 manifest requirement, registry lock and installed published version, including
@@ -392,3 +361,9 @@ lockfile and isolated requirements; no sibling checkout supplies runtime code.
 
 Setup, managed execution, dependency updates, Markdown checks, Semgrep,
 security scans and opt-in CodeRabbit review also use shared commands.
+
+RRT tracks the remaining consumer adapters for
+[acquisition path selection](https://github.com/acgetchell/research-repo-tools/issues/306),
+[staged draft verification](https://github.com/acgetchell/research-repo-tools/issues/307),
+[the Cargo CI signer handoff](https://github.com/acgetchell/research-repo-tools/issues/308)
+and [the pinned uv launcher](https://github.com/acgetchell/research-repo-tools/issues/310).

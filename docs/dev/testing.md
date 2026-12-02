@@ -66,6 +66,10 @@ values or errors requiring a particular layout; they need not be macro-generated
 
 ## Focused execution
 
+Ordinary PR validation runs `just ci`. Release candidates also run `just test-slow` before benchmark acquisition.
+The slow suite runs the dimension-parameterized exact-arithmetic and factorization properties with 256 cases per property.
+The two commands use complementary nextest filters. Fixed regressions in those binaries and short property checks in other suites still run on PRs.
+
 Select tests that exercise the changed behavior, then run the required final
 validation for the affected surfaces. Useful targeted commands include:
 
