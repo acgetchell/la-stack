@@ -106,8 +106,8 @@ For an interrupted measurement with an intact checkpoint, resume the same acquis
 just performance-resume
 ```
 
-For a custom checkpoint, use `just performance-resume "$CHECKPOINT"`. Set `RRT_RELEASE_ACQUISITION` to the absolute original acquisition directory.
-When the raw payload and envelope already exist in the configured scratch directory, run `just performance-capture "$owner" --promote`
+For a custom checkpoint, use `just performance-resume "$CHECKPOINT"`. If you selected a custom acquisition owner, restore its absolute path in
+`RRT_RELEASE_ACQUISITION`. When the raw payload and envelope already exist in the configured scratch directory, run `just performance-capture --promote`
 to freeze them and finish the report. Omit `--promote` to capture only. If only README publication failed, repeat `just performance-readme`.
 Retain the original run, envelope, policy, publication receipt and both SHA-256 assertions.
 If scratch is missing, restore the owner's unchanged `run.json`, `evidence.json` and `preparation.json` to the payload,
@@ -256,8 +256,11 @@ gh run list --workflow prepare-release.yml --event push --branch "$TAG" --commit
 ```
 
 For a failed writer, retain the original handoff, journal and captured target. Inspect the exact release ID after any uncertain write. Use the
-[authenticated draft recovery procedure][draft-recovery] for reconciliation. Once the original draft receipt is available and verifies, resume at
-[stage the prepared draft](RELEASING.md#3-stage-the-prepared-draft).
+[authenticated draft recovery procedure][draft-recovery] to identify the existing draft.
+
+- If the original tag-push attempt succeeded and its receipt verifies, resume at [stage the prepared draft](RELEASING.md#3-stage-the-prepared-draft).
+- If that attempt failed, hold staging even after the draft ID is recovered. Keep the draft, handoff and recovered journal together.
+  Staging requires a receipt from a successful original tag-push attempt.
 
 ## Recover staging and inspect the draft
 
@@ -267,8 +270,9 @@ Conflicting asset bytes or a different draft ID require reconciliation. Preserve
 [Authenticated draft recovery](https://github.com/acgetchell/research-repo-tools/blob/v0.3.5/docs/PREPARING_DRAFTS.md#retry-and-recovery)
 
 For an interrupted benchmark dispatch, reopen the original run with `just release-benchmarks "$TAG"`.
-If the response was lost, identify the original attempt-one run and use `just release-benchmarks "$TAG" --recover-run "$RUN_ID"`.
-Its retained input record must match the local journal. Use the ID from that run with `gh run watch "$RUN_ID" --repo acgetchell/la-stack --exit-status`.
+If the response was lost, identify the original attempt-one run and complete `just release-benchmarks "$TAG" --recover-run "$RUN_ID"` before starting
+any rerun. Its retained input record must match the local journal. If a rerun has already started, hold and reconcile the original response.
+Use the ID from the restored receipt with `gh run watch "$RUN_ID" --repo acgetchell/la-stack --exit-status`.
 Only a successful verification of the original transfer allows inspection and review to proceed.
 After an uncertain publication, inspect the captured release ID, title, notes and complete immutable inventory before continuing.
 
@@ -303,9 +307,10 @@ gh api "repos/{owner}/{repo}/releases/$RELEASE_ID" \
 ```
 
 - If the original mutable draft is intact, return to [review the draft](RELEASING.md#4-review-the-draft) before repeating publication.
-- If the original release is immutable and matches the reviewed inventory, inspect the published-event verification.
-  If verification failed, preserve the original attempt-one event records and investigate the failure.
-  Restore access to the original evidence before proceeding. When verification passes, resume at
+- If the original release is immutable and matches the reviewed inventory, inspect **Verify published GitHub release**.
+  If attempt one failed or its receipt is missing, hold the registry upload. Preserve the event run ID, logs, release ID, asset inventory and frozen
+  acceptance for reconciliation. Leave the verifier on attempt one. Rerunning it invalidates the event selection, even if a receipt already exists.
+  After successful original verification with its retained receipt, resume at
   [dispatch publishing to crates.io](RELEASING.md#6-dispatch-and-approve-publishing-to-cratesio). If a dispatch already exists,
   [inspect that dispatch](#recover-cratesio-publication) to resume from its current state.
 - If the release ID or inventory conflicts, preserve the records and hold for maintainer reconciliation.

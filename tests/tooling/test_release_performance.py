@@ -4,6 +4,7 @@ import os
 import shlex
 import stat
 import subprocess
+import sys
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -190,18 +191,37 @@ def test_fresh_acquisition_preserves_existing_owner_with_recovery_guidance(
     assert not (consumer / "target/checkpoint").exists()
 
 
-def test_fresh_recipe_preserves_preparation_when_scratch_is_retained(tmp_path: Path) -> None:
-    reports = tmp_path / "target/bench-reports"
-    (reports / "full").mkdir(parents=True)
-    (reports / "full/run.json").write_bytes(b"retained run")
-    preparation = reports / "release-inputs.json"
+@pytest.mark.parametrize("retained", ["payload", "manifest", "owner"])
+def test_fresh_recipe_preserves_configured_acquisition(consumer: Path, tmp_path: Path, retained: str) -> None:
+    for name in ("justfile", ".python-version", "pyproject.toml", "uv.lock"):
+        (consumer / name).write_bytes((ROOT / name).read_bytes())
+    config = consumer / "tooling/performance-release.toml"
+    config.write_bytes(config.read_bytes().replace(b"target/bench-reports", b"target/successor series"))
+    plan = settings(consumer)
+    owner = tmp_path / "external owner"
+    env = os.environ | {"RRT_RELEASE_ACQUISITION": str(owner), "UV_NO_SYNC": "1", "UV_PROJECT_ENVIRONMENT": sys.prefix}
+    prior = consumer / "target/bench-reports/full/run.json"
+    prior.parent.mkdir(parents=True)
+    prior.write_bytes(b"prior series")
+    # Trace both supplier phases without fetching tags or collecting measurements.
+    command = ["--no-deps", "--set", "_run", "echo", "performance-release"]
+    fresh = run_command("just", command, cwd=consumer, env=env)
+    assert "performance prepare tooling/performance-release.toml" in fresh.stdout
+    assert "performance release tooling/performance-release.toml --owner " in fresh.stdout
+
+    preparation = consumer / plan.preparation
+    preparation.parent.mkdir(parents=True)
     preparation.write_bytes(b"original preparation")
-    result = run_command(
-        "just", ["--no-deps", "--justfile", str(ROOT / "justfile"), "--working-directory", str(tmp_path), "performance-release"], cwd=tmp_path, check=False
-    )
+    target = {"owner": owner / "run.json", "payload": consumer / plan.payload, "manifest": consumer / plan.manifest}[retained]
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"retained bytes")
+    result = run_command("just", command, cwd=consumer, env=env, check=False)
     assert result.returncode == 2
     assert "Use performance-capture" in result.stderr
-    assert (reports / "full/run.json").read_bytes() == b"retained run"
+    assert "performance prepare" not in result.stdout
+    assert "performance release" not in result.stdout
+    assert prior.read_bytes() == b"prior series"
+    assert target.read_bytes() == b"retained bytes"
     assert preparation.read_bytes() == b"original preparation"
 
 
@@ -235,7 +255,7 @@ def test_release_recipe_stops_on_failure_without_publishing_readme(tmp_path: Pat
     """Execute the real Bash recipe with a bounded CLI substitute, never fetching or timing."""
     root = tmp_path / "release with spaces"
     root.mkdir()
-    (root / "justfile").write_text("_performance-owner:\n    @echo /fixture-owner\n", encoding="utf-8")
+    (root / "justfile").write_text("_performance-owner mode:\n    @echo /fixture-owner\n", encoding="utf-8")
     directory = tmp_path / "fixture bin"
     directory.mkdir()
     launcher = directory / "uv"

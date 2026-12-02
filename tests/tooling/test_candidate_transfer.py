@@ -130,7 +130,12 @@ def test_checkout_free_fetch_authenticates_entire_original_transfer(
             asset_states=tuple((identifier + 1, state) for identifier, state in observed.asset_states),
         )
     monkeypatch.setattr(release_staging, "_observe_release_target", lambda *_args, **_kwargs: observed)
-    monkeypatch.setattr(release_staging, "_download", lambda _root, _repo, i, _size: b"changed" if failure == "bytes" else tuple(FILES.values())[i - 1])
+
+    def download(_root: Path, _repo: str, identifier: int, _size: int) -> bytes:
+        payload = tuple(FILES.values())[identifier - 1]
+        return bytes([payload[0] ^ 1]) + payload[1:] if failure == "bytes" else payload
+
+    monkeypatch.setattr(release_staging, "_download", download)
     destination = tmp_path / "incoming-candidate"
     status = run_asset_step(
         step["run"],

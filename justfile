@@ -72,11 +72,14 @@ _ensure-yamllint: _ensure-uv
     uv run --locked yamllint --version >/dev/null
 
 # Select the same external acquisition directory as RRT's release workflow.
+[positional-arguments]
 [private]
 [script("uv", "run", "--locked", "--group", "tooling", "python", "-I")]
-_performance-owner:
+_performance-owner mode="reuse":
+    import sys
     from os import environ
     from pathlib import Path
+    from research_repo_tools.performance_release import load_performance_release
     from research_repo_tools.release_backup import handoff_directory
     from research_repo_tools.release_metadata import read_package_info
 
@@ -87,6 +90,11 @@ _performance-owner:
             raise SystemExit("RRT_RELEASE_ACQUISITION must be an absolute directory")
     else:
         owner = handoff_directory(root, "acgetchell/la-stack", "v" + read_package_info(root).version) / "acquisition"
+    if sys.argv[1] == "fresh":
+        settings = load_performance_release(root, "tooling/performance-release.toml")
+        if any(path.exists() for path in (owner, root / settings.payload, root / settings.manifest)):
+            print("Acquisition owner or retained scratch exists. Use performance-capture to preserve the original preparation.", file=sys.stderr)
+            raise SystemExit(2)
     print(owner, end="")
 
 # Isolate the supplier runtime from the observed candidate checkout.
@@ -485,14 +493,11 @@ performance-release progress="human" cadence="300" checkpoint="target/bench-repo
     started=$(date +%s)
     trap 'status=$?; elapsed=$(($(date +%s) - started)); printf "performance-release: %s seconds; exit %s\\n" "$elapsed" "$status" | tee target/bench-reports/full/runtime.txt' EXIT
     args=(--checkpoint {{ quote(checkpoint) }})
+    owner=$(just _performance-owner {{ quote(mode) }})
     case {{ quote(mode) }} in
         fresh)
             if [[ -e {{ quote(checkpoint) }} ]]; then
                 echo "Checkpoint exists; use performance-resume or select a new checkpoint." >&2
-                exit 2
-            fi
-            if [[ -e target/bench-reports/full/run.json || -e target/bench-reports/full/evidence.json ]]; then
-                echo "Retained scratch exists. Use performance-capture to recover it and preserve the original preparation." >&2
                 exit 2
             fi
             {{ _run }} uv run --locked --no-sync research-repo-tools performance prepare tooling/performance-release.toml --fetch-tags --allow-git-mutations --release-intent
@@ -500,7 +505,6 @@ performance-release progress="human" cadence="300" checkpoint="target/bench-repo
         resume) args+=(--resume) ;;
         *) echo "mode must be fresh or resume" >&2; exit 2 ;;
     esac
-    owner=$(just _performance-owner)
     printf 'Independent acquisition record: %s\n' "$owner" >&2
     {{ _run }} uv run --locked --no-sync research-repo-tools performance release tooling/performance-release.toml --owner "$owner" --allow-git-mutations --progress {{ quote(progress) }} --progress-cadence {{ quote(cadence) }} "${args[@]}"
 
@@ -553,7 +557,7 @@ python-typecheck: python-sync
 release-assets +args:
     uv run --locked --isolated --managed-python --only-group tooling python -I -m research_repo_tools release --isolated-runtime assets "$@"
 
-# Verify the staged benchmark attachment, or recover the original dispatch receipt.
+# Verify the staged benchmark attachment. Complete --recover-run for a lost receipt before any rerun.
 [positional-arguments]
 release-benchmarks tag *args:
     just release-run _release-controller release workflow benchmarks "$@"

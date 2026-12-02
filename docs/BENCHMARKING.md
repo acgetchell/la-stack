@@ -47,7 +47,7 @@ Preparation also saves independent release tags and commits for a later
 | Certified dot/linear-form filter | `just bench-linear-form` |
 | Measure and promote a release report | `just performance-release` |
 | Resume the original interrupted campaign | `just performance-resume` |
-| Recover a completed measurement and its report | `just performance-capture "$owner" --promote` |
+| Recover a completed measurement and its report | `just performance-capture --promote` |
 | Promote an explicit full scratch run | `just performance-promote` |
 | Render the retained release report offline | `just performance-doc` |
 
@@ -76,12 +76,13 @@ by the automatic benchmark job.
 | Former automatic action | Validator or current owner |
 | --- | --- |
 | Install and verify the locked tools | The same `setup-tools` action runs in every native CI job. |
-| Run `just test-bench-inputs` on Linux | `test-rust-ci` runs the complete all-feature workspace unit and integration suite, including `vs_linalg_inputs`, `exact_bench_config`, `column_basis`, `rational_dot`, `interval_solve`, and `polynomial_bench_inputs`. |
+| Run `just test-bench-inputs` on Linux | `test-rust-ci` runs the ordinary all-feature workspace suite, including `vs_linalg_inputs`, `exact_bench_config`, `column_basis`, `rational_dot`, `interval_solve`, and `polynomial_bench_inputs`. |
 | Build the exact harness for timing | `bench-compile` builds the workspace benchmark targets and exact-feature targets with warnings denied. |
 | Execute the full exact harness and its fixture checks | `test-bench-exact` runs every exact case in Criterion's `--test` mode without timing samples. |
 | Save or download a main baseline, sample a PR, and report cross-runner regressions | The manual workflow collects one exploratory run. Accepted release evidence is attached through [Releasing](RELEASING.md#step-2-publish-after-the-pr-is-merged). |
 
 The three `build` aggregate status checks require these native jobs to pass.
+On a release candidate, `just test-slow` runs the dimension-parameterized exact-arithmetic and factorization properties separately.
 The optional [Benchmarks workflow](https://github.com/acgetchell/la-stack/actions/workflows/benchmarks.yml)
 runs only when a maintainer selects a reviewed branch or tag:
 
@@ -952,7 +953,8 @@ workflow behavior, not performance. Native platform CI and a real maintainer
 dispatch remain separate operational evidence.
 
 Every dispatch uses a real release and authenticated owner assertions. No test
-uploads artifacts or obtains registry credentials. Follow
-[failed-run recovery](RECOVERING_RELEASES.md#recover-cratesio-publication): rerun complete
-hosted attempts with the same selection, preserve local checkpoints and owner
-records, and never overwrite conflicting assets or silently select new evidence.
+uploads artifacts or obtains registry credentials. Preserve local checkpoints and owner records.
+For **Verify published GitHub release**, preserve the original attempt and
+[reconcile a failure before upload](RECOVERING_RELEASES.md#recover-github-publication).
+For a registry dispatch, follow the [crates.io recovery procedure](RECOVERING_RELEASES.md#recover-cratesio-publication)
+to determine whether the original dispatch can be retried.
