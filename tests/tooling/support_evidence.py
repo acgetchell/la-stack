@@ -83,7 +83,7 @@ NATIVE_GATES = (
     ("prepare (ubuntu-latest)", ("Set up declared tools", "Run CI policy checks"), 201),
     ("prepare (macos-latest)", ("Set up declared tools", "Run CI policy checks"), 202),
     ("prepare (windows-latest)", ("Set up declared tools", "Run CI policy checks"), 203),
-    ("release-package", ("Verify default and exact Cargo packages",), 204),
+    ("release-package", ("Verify default and exact Cargo packages", "Verify the uploaded package handoff"), 204),
     *(
         (f"native-{stage} ({platform})", ("Set up declared tools", "Run native validation"), 206 + platform_index * 4 + stage_index)
         for platform_index, platform in enumerate(("ubuntu-latest", "macos-latest", "windows-latest"))
@@ -92,13 +92,15 @@ NATIVE_GATES = (
 )
 NATIVE_RUNNERS = {name: [name.rsplit(" (", 1)[1].removesuffix(")")] for name, _, _ in NATIVE_GATES if name != "release-package"}
 SIGNING_STEPS = (
+    "Require the verified package producer",
+    "Download the verified package artifact",
     "Capture successful native validation identities",
     "Sign original main validation evidence",
     "Upload signed validation evidence",
 )
 REQUIRED_STEPS = (
     *((index, step) for index, (_, steps, _) in enumerate(NATIVE_GATES) for step in range(len(steps))),
-    *((len(NATIVE_GATES), index) for index in range(3)),
+    *((len(NATIVE_GATES), index) for index in range(len(SIGNING_STEPS))),
 )
 
 

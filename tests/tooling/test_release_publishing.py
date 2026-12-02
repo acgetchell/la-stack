@@ -233,6 +233,7 @@ def test_main_ci_seals_only_complete_native_and_cargo_validation() -> None:
     assert jobs["build"]["runs-on"] == "ubuntu-latest"
     assert jobs["build"]["timeout-minutes"] == 5
     package = jobs["release-package"]
+    assert package["permissions"] == {"contents": "read", "actions": "read"}
     assert package["steps"][1]["with"]["cache"] == "false"
     steps = {step.get("name"): step for step in package["steps"]}
     assert steps["Verify default and exact Cargo packages"]["run"] == 'just ci-dependencies\njust release-package "$RUNNER_TEMP/cargo-promotion"\n'
@@ -245,9 +246,56 @@ def test_main_ci_seals_only_complete_native_and_cargo_validation() -> None:
     assert steps["Retain original package and validation manifest"]["if"] == "steps.evidence.outputs.eligible == 'true'"
     assert '"--archive", str(handoff / archive)' in steps["Bind validated package bytes to the main commit"]["run"]
     signer = {step["name"]: step for step in evidence["steps"]}
+    handoff = steps["Verify the uploaded package handoff"]
+    assert handoff["shell"] == 'uv run --locked --no-sync python -I "{0}"'
+    download = signer["Download the verified package artifact"]
+    assert download["uses"].startswith("actions/download-artifact@")
+    assert download["with"] == {
+        "artifact-ids": "${{ needs.release-package.outputs.artifact-id }}",
+        "path": "${{ runner.temp }}/cargo-promotion",
+        "merge-multiple": True,
+        "digest-mismatch": "error",
+    }
     assert signer["Sign original main validation evidence"]["with"]["subject-path"] == "${{ runner.temp }}/cargo-promotion/validation.json"
     assert signer["Upload signed validation evidence"]["with"]["if-no-files-found"] == "error"
     assert signer["Upload signed validation evidence"]["with"]["name"] == "release-evidence-${{ github.run_id }}-${{ github.run_attempt }}"
+
+
+@pytest.mark.parametrize("mismatch", ["none", "missing-id", "several-ids", "producer-attempt", "current-attempt", "digest"])
+def test_signer_checks_original_identity_before_attestation(tmp_path: Path, mismatch: str) -> None:
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_bytes())
+    signer = {step["name"]: step for step in workflow["jobs"]["release-evidence"]["steps"]}
+    digest = "a" * 64
+    env = {
+        "GITHUB_REPOSITORY": "acgetchell/la-stack",
+        "GITHUB_RUN_ID": "101",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "VALIDATED_ATTEMPT": "2" if mismatch == "producer-attempt" else "1",
+        "ARTIFACT_ID": {"missing-id": "", "several-ids": "301,302"}.get(mismatch, "301"),
+        "ARTIFACT_DIGEST": digest,
+        "OBSERVED_DIGEST": "sha256:" + ("b" * 64 if mismatch == "digest" else digest),
+        "OBSERVED_ATTEMPT": "2" if mismatch == "current-attempt" else "1",
+    }
+    guard = run_bash_fixture(signer["Require the verified package producer"]["run"], tmp_path, env)
+    if mismatch in {"missing-id", "several-ids", "producer-attempt"}:
+        assert guard.returncode == 1
+        assert "original package artifact" in guard.stderr
+        return
+    assert guard.returncode == 0, guard.stderr
+    provider = """gh() {
+      case "$*" in
+        'api repos/acgetchell/la-stack/actions/artifacts/301 --jq .digest') echo "$OBSERVED_DIGEST" ;;
+        'api repos/acgetchell/la-stack/actions/runs/101 --jq .run_attempt') echo "$OBSERVED_ATTEMPT" ;;
+        *) return 2 ;;
+      esac
+    }
+    """
+    checked = run_bash_fixture(provider + signer["Capture successful native validation identities"]["run"], tmp_path, env)
+    if mismatch == "none":
+        assert checked.returncode == 0, checked.stderr
+    else:
+        assert checked.returncode == 1
+        assert "changed before signing" in checked.stderr
 
 
 @pytest.mark.parametrize(

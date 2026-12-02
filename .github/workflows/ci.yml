@@ -119,6 +119,9 @@ jobs:
           test "$NATIVE_RESULT" = success
 
   release-package:
+    permissions:
+      contents: read
+      actions: read
     outputs:
       eligible: ${{ steps.evidence.outputs.eligible }}
       package: ${{ steps.evidence.outputs.package }}
@@ -186,44 +189,20 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  release-evidence:
-    needs: [build, release-package]
-    if: >-
-      needs.release-package.outputs.eligible == 'true' && github.repository == 'acgetchell/la-stack' &&
-      github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-      attestations: write
-    steps:
-      # No checkout, project environment, or producer code runs with signing rights.
-      - name: Install trusted package runner
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: "0.13.9"
-          enable-cache: false
-          cache-python: false
-
-      - name: Capture successful native validation identities
+      - name: Verify the uploaded package handoff
+        if: steps.evidence.outputs.eligible == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.release-package.outputs.artifact-id }}
-          ARTIFACT_DIGEST: ${{ needs.release-package.outputs.artifact-digest }}
-          PACKAGE_NAME: ${{ needs.release-package.outputs.package }}
-          VALIDATED_ATTEMPT: ${{ needs.release-package.outputs.validated-attempt }}
-        working-directory: ${{ runner.temp }}
-        shell: uvx --no-config --isolated --managed-python --python 3.15 --from research-repo-tools==0.3.5 python -I "{0}"
+          ARTIFACT_ID: ${{ steps.handoff.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.handoff.outputs.artifact-digest }}
+          PACKAGE_NAME: ${{ steps.evidence.outputs.package }}
+        shell: uv run --locked --no-sync python -I "{0}"
         run: |
           import os, re
           from pathlib import Path
           from research_repo_tools.release_validation import api, artifact_identity, download_artifact
           repository = "acgetchell/la-stack"
           run, attempt = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
-          if os.environ["VALIDATED_ATTEMPT"] != str(attempt):
-              raise ValueError("package producer belongs to a different attempt")
           name = os.environ["PACKAGE_NAME"]
           if not re.fullmatch(r"la-stack-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.crate", name):
               raise ValueError("unexpected Cargo package name")
@@ -238,9 +217,54 @@ jobs:
           artifact = artifact_identity(artifact, current, f"cargo-producer-{run}-{attempt}")
           if artifact["id"] != identifier or artifact["digest"] != "sha256:" + os.environ["ARTIFACT_DIGEST"]:
               raise ValueError("original package handoff identity changed")
-          download_artifact(repository, artifact, Path("cargo-promotion"), ("validation.json", name))
+          download_artifact(repository, artifact, Path(os.environ["RUNNER_TEMP"]) / "verified-handoff", ("validation.json", name))
           if api(f"actions/runs/{run}", repository=repository).get("run_attempt") != attempt:
               raise ValueError("package producer attempt changed during retrieval")
+
+  release-evidence:
+    needs: [build, release-package]
+    if: >-
+      needs.release-package.outputs.eligible == 'true' && github.repository == 'acgetchell/la-stack' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Require the verified package producer
+        env:
+          ARTIFACT_ID: ${{ needs.release-package.outputs.artifact-id }}
+          VALIDATED_ATTEMPT: ${{ needs.release-package.outputs.validated-attempt }}
+        run: |
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ || "$VALIDATED_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "Signing requires the original package artifact from this attempt." >&2
+            exit 1
+          fi
+
+      - name: Download the verified package artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.release-package.outputs.artifact-id }}
+          path: ${{ runner.temp }}/cargo-promotion
+          merge-multiple: true
+          digest-mismatch: error
+
+      - name: Capture successful native validation identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.release-package.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ needs.release-package.outputs.artifact-digest }}
+        run: |
+          set -euo pipefail
+          digest=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" --jq .digest)
+          attempt=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_attempt)
+          if [[ "$digest" != "sha256:$ARTIFACT_DIGEST" || "$attempt" != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "The verified package artifact or run attempt changed before signing." >&2
+            exit 1
+          fi
 
       - name: Sign original main validation evidence
         id: validation

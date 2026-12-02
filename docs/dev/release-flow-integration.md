@@ -39,8 +39,8 @@ all preparation jobs succeed, independent native jobs run on each OS.
 | `native-candidate (OS)` | `just ci-candidate`: candidate capture/acceptance tests, using one worker |
 | `native-dependencies (OS)` | `just ci-dependencies`: locked Cargo fetch, native build receipts and dependency-provenance verification |
 | `build (OS)` | Aggregate required-check gate; rejects failed, skipped, cancelled or missing preparation/native results |
-| `release-package` | Uncached `just ci-dependencies` and `just release-package`; retain the package and validation manifest |
-| `release-evidence` | Checkout-free main-push signer; verify the original package artifact and attempt after the native gates succeed |
+| `release-package` | Run uncached `just ci-dependencies` and `just release-package`. Use locked RRT to verify the uploaded crate and manifest with read-only permissions. |
+| `release-evidence` | After the native gates pass, download the verified producer artifact by ID, recheck its digest and attempt, and attest the manifest in a checkout-free job. |
 
 The hosted Python selections form a disjoint, complete partition of the local
 suite. Required `build (OS)` names are Linux-hosted aggregate gates; native
