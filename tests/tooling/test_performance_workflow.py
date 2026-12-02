@@ -924,13 +924,14 @@ def configure_polynomial_baseline(root: Path) -> tuple[str, dict[str, Any], list
         "rows": [{"key": "order4", "label": "Order four"}],
         "series": [{"name": "polynomial/la-stack current", "label": "Current", "rows": {"order4": cases[0]}}],
         "references": [
-            {"path": "Cargo.toml", "pattern": '^version = "(?P<value>[^"]+)"$', "source": "version"},
-            {"path": "series-tag.txt", "pattern": "^(?P<value>v.*)$", "source": "tag"},
+            {"path": "Cargo.toml", "pattern": r'^version = "(?P<value>[^"]+)"\r?$', "source": "version"},
+            {"path": "series-tag.txt", "pattern": r"^(?P<value>v[^\r\n]+)\r?$", "source": "tag"},
         ],
         "provenance": {"current": {}},
     }
     (root / "tooling/performance-readme.toml").write_text(tomli_w.dumps(readme), encoding="utf-8")
-    (root / "series-tag.txt").write_text(PAIR.current + "\n", encoding="utf-8")
+    # Exercise Windows line endings in the actual publication verifier on every host.
+    (root / "series-tag.txt").write_text(PAIR.current + "\n", encoding="utf-8", newline="\r\n")
     return file, declaration, cases
 
 
