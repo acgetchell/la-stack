@@ -256,12 +256,13 @@ def test_semgrep_runs_in_the_root_python_315_environment_with_compatible_depende
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
     versions = {package["name"]: Version(package["version"]) for package in lock["package"]}
     assert versions["pywin32"] == Version("312")
-    for name, vulnerable, patched in (("mcp", "1.29.0", "1.30.0"), ("opentelemetry-api", "1.45.0", "1.45.2"), ("pyjwt", "2.15.0", "2.15.1")):
+    for name, vulnerable, patched in (("mcp", "1.29.0", "1.30.0"), ("pyjwt", "2.15.0", "2.15.1")):
         assert Version(vulnerable) not in overrides[name]
         assert Version(patched) in overrides[name]
         assert versions[name] in overrides[name]
         assert versions[name] >= Version(patched)
     assert versions["mcp"] < Version("2")
+    assert versions["opentelemetry-api"] >= Version("1.45.2")
     assert versions["opentelemetry-api"] == versions["opentelemetry-sdk"] == versions["opentelemetry-exporter-otlp-proto-http"]
     assert (
         versions["opentelemetry-semantic-conventions"]
@@ -270,7 +271,8 @@ def test_semgrep_runs_in_the_root_python_315_environment_with_compatible_depende
     )
     scanners = [package for package in lock["package"] if package["name"] == "semgrep"]
     assert any("none-win_amd64" in wheel["url"] for scanner in scanners for wheel in scanner["wheels"])
-    assert any("none-macosx_10_14_x86_64" in wheel["url"] for scanner in scanners for wheel in scanner["wheels"])
+    assert all(Version(scanner["version"]) >= Version("1.188.0") for scanner in scanners)
+    assert any("macosx" in wheel["url"] and "_arm64.whl" in wheel["url"] for scanner in scanners for wheel in scanner["wheels"])
     windows = next(package for package in lock["package"] if package["name"] == "pywin32")
     assert any("cp315-cp315-win_amd64" in wheel["url"] for wheel in windows["wheels"])
     assert sys.version_info[:2] == (3, 15)

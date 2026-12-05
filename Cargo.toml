@@ -43,7 +43,7 @@ num-traits = { version = "0.2.19", optional = true }
 
 [dev-dependencies]
 allocation-counter = "0.8.1"
-approx = "0.5.1"
+approx = "0.7.0"
 criterion = { version = "0.8.2", features = [ "html_reports" ] }
 pastey = "0.2.3"
 proptest = "1.12.0"

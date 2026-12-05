@@ -7,7 +7,7 @@ publish = false
 autobenches = false
 
 [dev-dependencies]
-approx = "0.5.1"
+approx = "0.7.0"
 criterion = { version = "0.8.2", features = [ "html_reports" ] }
 faer = { version = "0.24.4", default-features = false, features = [ "std", "linalg" ] }
 la-stack = { path = "../.." }

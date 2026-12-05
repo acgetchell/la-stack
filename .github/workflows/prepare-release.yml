@@ -52,7 +52,7 @@ jobs:
           git --no-pager merge-base --is-ancestor "$commit" origin/main
           mkdir "$RUNNER_TEMP/handoff"
           runtime=(uv run --no-config --no-project --isolated --no-cache --python 3.15
-            --with 'research-repo-tools==0.3.5'
+            --with 'research-repo-tools @ git+https://github.com/acgetchell/research-repo-tools.git@7f664c0c9dad055f8d746161375b47a0eba6b243'
             python -I -m research_repo_tools)
           "${runtime[@]}" --root "$GITHUB_WORKSPACE" release assets plan \
             tooling/release-evidence.toml --repository "$GITHUB_REPOSITORY" \
@@ -112,7 +112,8 @@ jobs:
           fi
           printf '%s' "$HANDOFF_POLICY" > handoff-policy.toml
           uv run --no-config --no-project --isolated --no-cache --python 3.15 \
-            --with 'research-repo-tools==0.3.5' python -I -m research_repo_tools \
+            --with 'research-repo-tools @ git+https://github.com/acgetchell/research-repo-tools.git@7f664c0c9dad055f8d746161375b47a0eba6b243' \
+            python -I -m research_repo_tools \
             release assets prepare-authenticated handoff-policy.toml \
             --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT" \
             --run-id "$GITHUB_RUN_ID" --attempt 1 --artifact-id "$HANDOFF_ID" --artifact-sha256 "$HANDOFF_SHA256" \

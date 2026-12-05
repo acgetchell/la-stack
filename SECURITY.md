@@ -123,12 +123,12 @@ and compatibility overrides live in `pyproject.toml`; `uv.lock` retains patched
 PyJWT 2.15.1 with its crypto dependencies and Base64URL padding fix. Validate
 native Semgrep scans when changing the scanner or lock.
 
-The Intel macOS Semgrep pin, 1.182.1, requires MCP 1.29.0, which is affected by
+Semgrep 1.188.0 requires MCP 1.29.0, which is affected by
 [GHSA-84m7-p3x7-pcfv](https://github.com/advisories/GHSA-84m7-p3x7-pcfv).
 The root environment overrides that pin with `mcp==1.30.0`, retaining
 the patched 1.x API. Remove the override when a released Semgrep dependency
-accepts a patched MCP version. Matching OpenTelemetry API, SDK, exporter and
-instrumentation overrides retain the patched API without breaking scanner startup.
+accepts a patched MCP version. Semgrep's own requirements select the patched
+OpenTelemetry API and compatible SDK, exporter and instrumentation versions.
 
 `just audit` checks the root Python lockfile directly, independently of GitHub's
 dependency-graph ingestion and alert state.
