@@ -79,7 +79,8 @@ jobs:
             exit 1
           fi
           uv run --no-config --no-project --isolated --no-cache --python 3.15 \
-            --with 'research-repo-tools==0.3.5' python -I -m research_repo_tools \
+            --with 'research-repo-tools @ git+https://github.com/acgetchell/research-repo-tools.git@7f664c0c9dad055f8d746161375b47a0eba6b243' \
+            python -I -m research_repo_tools \
             release assets receive --target target.json --transfer transfer.json --transfer-sha256 "$TRANSFER_DIGEST" --output incoming-candidate
 
       - name: Upload inert candidate input

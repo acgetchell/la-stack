@@ -16,6 +16,7 @@ from tests.tooling.support_evidence import (
     DIGEST,
     INVOCATION,
     JOBS_ENDPOINT,
+    NATIVE_GATES,
     REPO_ROOT,
     REPOSITORY,
     REQUIRED_STEPS,
@@ -179,7 +180,7 @@ def test_verify_rejects_a_failed_run_without_using_successful_job_fragments(prov
     assert provider.downloads == []
 
 
-@pytest.mark.parametrize("job_index", [0, 4], ids=["native", "signing"])
+@pytest.mark.parametrize("job_index", [0, len(NATIVE_GATES)], ids=["native", "signing"])
 @pytest.mark.parametrize(("field", "value"), [("run_id", 102), ("run_attempt", 1), ("head_sha", "c" * 40), ("head_branch", "release")])
 def test_job_identity_must_belong_to_the_exact_run_and_attempt(provider: EvidenceProvider, job_index: int, field: str, value: Any) -> None:
     provider.jobs[job_index][field] = value
@@ -188,11 +189,12 @@ def test_job_identity_must_belong_to_the_exact_run_and_attempt(provider: Evidenc
     assert provider.downloads == []
 
 
-@pytest.mark.parametrize("job_index", [0, 4], ids=["native", "signing"])
+@pytest.mark.parametrize("job_index", [0, len(NATIVE_GATES)], ids=["native", "signing"])
 def test_failed_jobs_cannot_be_replaced_by_successful_step_fragments(provider: EvidenceProvider, job_index: int) -> None:
     provider.jobs[job_index]["conclusion"] = "failure"
-    with pytest.raises(ValueError, match="did not succeed"):
+    with pytest.raises(ValueError, match="expected completed/success") as failure:
         provider.verify()
+    assert provider.jobs[job_index]["name"] in str(failure.value)
     assert provider.downloads == []
 
 
@@ -203,7 +205,7 @@ def test_native_job_identities_cannot_alias_one_another(provider: EvidenceProvid
     assert provider.downloads == []
 
 
-@pytest.mark.parametrize("job_index", range(5))
+@pytest.mark.parametrize("job_index", range(len(NATIVE_GATES) + 1))
 @pytest.mark.parametrize("duplicate", [False, True], ids=["missing", "ambiguous"])
 def test_every_native_package_and_signing_job_is_unambiguous(provider: EvidenceProvider, job_index: int, duplicate: bool) -> None:
     name = provider.jobs[job_index]["name"]

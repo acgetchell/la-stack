@@ -3,16 +3,21 @@
 import json
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 import yaml
 from research_repo_tools import config, registry_dispatch, release_assets, release_publishing, release_staging, release_workflow
 from research_repo_tools.evidence import deterministic_json, sha256
+from research_repo_tools.published_event import PublishedEventPolicy, PublishedEventSelection
 from research_repo_tools.registry import RegistryVersion
 from research_repo_tools.release_assets import GitHubRelease, ReleaseTarget, serialize_release_target
 
 from tests.tooling.support_evidence import run_asset_step
 from tooling import release_candidate as candidate
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 ROOT = Path(__file__).resolve().parents[2]
 TAG = "v0.5.42"
@@ -159,7 +164,7 @@ def test_checkout_free_fetch_authenticates_entire_original_transfer(
         assert not destination.exists()
 
 
-@pytest.mark.parametrize("outcome", ["waiting", "published", "wrong-checksum"])
+@pytest.mark.parametrize("outcome", ["waiting", "invalid-receipt", "published", "wrong-checksum"])
 def test_registry_recovery_reuses_current_run_or_verifies_checksum(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], outcome: str
 ) -> None:
@@ -172,12 +177,34 @@ def test_registry_recovery_reuses_current_run_or_verifies_checksum(
     (tmp_path / "dispatch.json").write_bytes(request)
     (tmp_path / "dispatch.run.json").write_bytes(deterministic_json({"run": 31, "request_sha256": sha256(request)}))
     published = replace(release_record(FILES), draft=False, immutable=True)
-    version = RegistryVersion("crates-io", "la-stack", TAG[1:], outcome != "waiting", "a" * 64 if outcome == "wrong-checksum" else sha256(FILES[CRATE]))
+    version = RegistryVersion(
+        "crates-io", "la-stack", TAG[1:], outcome in {"published", "wrong-checksum"}, "a" * 64 if outcome == "wrong-checksum" else sha256(FILES[CRATE])
+    )
+
+    def released_policy(root: Path, commit: str) -> bytes:
+        assert root == ROOT
+        assert commit == TARGET.commit
+        return (root / "tooling/release-workflow.toml").read_bytes()
+
+    verified: list[PublishedEventSelection] = []
+
+    def verify_event(
+        policy: PublishedEventPolicy, target: ReleaseTarget, selection: PublishedEventSelection, _read: Callable[[str], object]
+    ) -> dict[str, object]:
+        assert policy.validation.workflow == ".github/workflows/verify-release.yml"
+        assert policy.validation.repository == candidate.REPOSITORY
+        assert target == TARGET
+        assert selection == PublishedEventSelection(17, 1, 23, "sha256:" + "b" * 64)
+        verified.append(selection)
+        if outcome == "invalid-receipt":
+            message = "published event receipt differs"
+            raise ValueError(message)
+        return {}
+
+    monkeypatch.setattr(release_workflow, "_released_workflow_policy", released_policy)
     monkeypatch.setattr(registry_dispatch, "lookup_version", lambda *_args: version)
     monkeypatch.setattr(registry_dispatch, "_history", lambda *_args: [{"id": 31, "run_attempt": 1, "status": "waiting", "conclusion": None}])
-    monkeypatch.setattr(
-        registry_dispatch, "api", lambda *_args, **_kwargs: {"id": 17, "run_attempt": 1, "event": "release", "status": "completed", "conclusion": "success"}
-    )
+    monkeypatch.setattr(registry_dispatch, "verify_published_event", verify_event)
     monkeypatch.setattr(registry_dispatch, "_dispatch", lambda *_args: pytest.fail("recovery sent another dispatch"))
     monkeypatch.setattr(registry_dispatch, "verify_published_inventory", lambda *_args, **_kwargs: published)
     monkeypatch.setattr(release_staging, "verify_published_inventory", lambda *_args, **_kwargs: published)
@@ -186,10 +213,15 @@ def test_registry_recovery_reuses_current_run_or_verifies_checksum(
     monkeypatch.setattr(release_publishing, "_release_assertions", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(release_publishing, "_remote_commit", lambda *_args: SHA)
     monkeypatch.setattr(release_publishing, "wait_for_version", lambda *_args, **_kwargs: version)
-    if outcome == "wrong-checksum":
+    if outcome == "invalid-receipt":
+        with pytest.raises(ValueError, match="published event receipt differs"):
+            registry_dispatch.upload(settings, TARGET, tmp_path)
+        assert "actions/runs/31" not in capsys.readouterr().out
+    elif outcome == "wrong-checksum":
         with pytest.raises(ValueError, match=r"checksum|digest|SHA-256"):
             registry_dispatch.upload(settings, TARGET, tmp_path)
     else:
         registry_dispatch.upload(settings, TARGET, tmp_path)
         output = capsys.readouterr().out
         assert ("actions/runs/31" if outcome == "waiting" else "Verified the published") in output
+    assert len(verified) == int(outcome in {"waiting", "invalid-receipt"})

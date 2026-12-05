@@ -65,14 +65,15 @@ fixtures are checked separately by `just semgrep-test`.
 The shared package's `semgrep` extra declares the compatible scanner range.
 Setup and `semgrep check-fixtures` verify the installed executable against
 `uv.lock` and the root Python selector.
-Intel macOS uses Semgrep 1.182.1, the last release with a wheel for that platform.
-Other platforms resolve Semgrep 1.184.0 or newer within the shared range.
+The shared range starts at Semgrep 1.188.0. Both the `tooling` and `dev` groups install
+the scanner, whose macOS wheel requires Apple Silicon. Intel Mac contributors can run
+the scanner-backed gates on a supported Linux host or in CI.
 
 ## Shared capability adoption
 
-The tooling group and isolated `uvx --python 3.15` runtimes use the published
-`research-repo-tools==0.3.5` package. Integration checks verify the manifest,
-registry lock artifacts and installed version, including the isolated runtimes.
+The tooling group and isolated Python 3.15 runtimes select the same RRT supplier.
+Integration checks verify its declared source, lock entry and installed identity,
+including the pins used by the isolated workflow steps.
 For development rehearsal, an exact full-commit uv Git source override remains
 supported; keep the isolated runtime pins aligned and do not float on `main`.
 Consumer identity tests derive the selected requirement from the manifest and
