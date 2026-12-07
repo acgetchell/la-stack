@@ -505,6 +505,8 @@ def test_draft_workflow_keeps_the_writer_isolated_and_recovery_explicit() -> Non
     step = next(step for step in writer["steps"] if "HANDOFF_POLICY" in step.get("env", {}))
     assert step["shell"] == "bash"
     assert step["working-directory"] == "${{ runner.temp }}"
+    assert step["timeout-minutes"] == 20
+    assert writer["timeout-minutes"] == 45
     assert writer["steps"][-1]["if"] == "always()"
     assert "draft-state/*" in writer["steps"][-1]["with"]["path"]
     assert "draft-state/draft-receipt.json" in writer["steps"][-2]["with"]["path"]

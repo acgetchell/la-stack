@@ -266,7 +266,9 @@ For a failed writer, retain the original handoff, journal and captured target. I
 
 ## Recover staging and inspect the draft
 
-Run `just release-stage` from the original checkout and handoff. The journal reuses verified assets by their original IDs and resumes missing attachments.
+Retry staging from the original checkout and handoff. If the original writer succeeded, run `just release-stage`.
+For a recovered draft, repeat `just release-stage --recover-draft "$WRITER_RUN_ID" "$ORIGINAL_RELEASE_ID"` with the same IDs.
+The journal reuses verified assets by their original IDs and resumes missing attachments.
 The launcher selects the checkout's pinned uv and reopens its locked controller under `../release-handoffs/.controllers/` in each new shell.
 If the dependency digest differs, preserve the original journal and draft. Verify the dependency identities before retrying.
 Conflicting asset bytes or a different draft ID require reconciliation. Preserve the original preparation receipt and journal after an uncertain draft creation.
@@ -320,9 +322,12 @@ gh api "repos/{owner}/{repo}/releases/$RELEASE_ID" \
 
 ## Recover crates.io publication
 
-Wait for the original attempt-one published-event receipt. If setup failed before verification and receipt upload, reproduce the crate
-from the exact tagged checkout using the pinned toolchain. Set `TARGET_DIR` to an absolute directory outside the checkout
-and `PUBLISHED_EVENT_RUN` to the original run ID.
+If the original published-event receipt is missing, inspect attempt one before reproducing the crate. The run must have completed with conclusion `failure`.
+A setup step before **Verify published release** must have failed, both **Verify published release** and **Retain published release receipt**
+must have been skipped, and the attempt must have no receipt artifact. Reconcile cancellations, timeouts and other outcomes with the original provider records.
+
+When these conditions hold, reproduce the crate from the exact tagged checkout using the pinned toolchain.
+Set `TARGET_DIR` to an absolute directory outside the checkout and `PUBLISHED_EVENT_RUN` to the original run ID.
 
 ```bash
 just tools-run --tool cargo -- cargo package --locked --no-verify --package la-stack --target-dir "$TARGET_DIR"

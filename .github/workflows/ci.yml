@@ -268,6 +268,25 @@ jobs:
             (.run | (.id|tostring) == env.GITHUB_RUN_ID and (.run_attempt|tostring) == env.HANDOFF_ATTEMPT and
             .head_sha == env.GITHUB_SHA and .event == "push" and .head_branch == "main" and .path == $workflow and
             (.repository_id|tostring) == env.GITHUB_REPOSITORY_ID and .head_repository_id == .repository_id)' validation.json >/dev/null
+      - name: Require successful native jobs from this attempt
+        working-directory: ${{ runner.temp }}/cargo-producer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          jobs="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$HANDOFF_ATTEMPT/jobs?per_page=100"
+          gh api --paginate "$jobs" |
+            jq -se --slurpfile manifest validation.json '
+              ($manifest[0].policy.required_steps | keys | select(length > 0)) as $required |
+              [.[].jobs[]] | group_by(.name) |
+              map(select(length == 1) | .[0] | select(
+                .status == "completed" and .conclusion == "success" and .head_sha == env.GITHUB_SHA and
+                (.run_id|tostring) == env.GITHUB_RUN_ID and (.run_attempt|tostring) == env.HANDOFF_ATTEMPT
+              ) | .name) as $passed |
+              ($required - $passed) as $missing |
+              if $missing == [] then true
+              else error("Select Re-run all jobs. Missing successful jobs in this attempt: " + ($missing | join(", "))) end'
       - name: Sign original main validation evidence
         id: sign
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

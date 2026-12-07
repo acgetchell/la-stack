@@ -18,7 +18,7 @@ from research_repo_tools.cli import main
 from research_repo_tools.just_inspect import dry_run
 from research_repo_tools.release_assets import ReleaseTarget, serialize_release_target
 
-from tests.tooling.support_evidence import COMMIT, artifact_api_fixture, install_clean_checkout, run_bash_fixture
+from tests.tooling.support_evidence import COMMIT, REPOSITORY, EvidenceProvider, artifact_api_fixture, install_clean_checkout, run_bash_fixture
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github/workflows/publish-crates.yml"
@@ -311,6 +311,38 @@ def test_signer_checks_original_identity_before_attestation(tmp_path: Path, mism
     assert checked.returncode == 0, checked.stderr
     (tmp_path / name).write_bytes(archive + b" changed")
     assert run_bash_fixture(script, tmp_path, env).returncode != 0
+
+
+@pytest.mark.parametrize("outcome", ["complete", "missing", "earlier-attempt", "failed", "duplicate"])
+def test_signer_requires_native_jobs_in_the_package_attempt(tmp_path: Path, outcome: str) -> None:
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_bytes())
+    steps = [step["name"] for step in workflow["jobs"]["release-evidence"]["steps"]]
+    index = steps.index("Require successful native jobs from this attempt")
+    assert steps.index("Download the verified package artifact") < index < steps.index("Sign original main validation evidence")
+    evidence = EvidenceProvider(tmp_path)
+    job_name = "native-python (windows-latest)"
+    job = next(job for job in evidence.jobs if job["name"] == job_name)
+    if outcome == "missing":
+        evidence.jobs.remove(job)
+    elif outcome == "earlier-attempt":
+        job["run_attempt"] = 1
+    elif outcome == "failed":
+        job["conclusion"] = "failure"
+    elif outcome == "duplicate":
+        evidence.jobs.append(job.copy())
+    (tmp_path / "validation.json").write_text(json.dumps(evidence.document), encoding="utf-8")
+    pages = [json.dumps({"jobs": jobs}) for jobs in (evidence.jobs[:5], evidence.jobs[5:])]
+    (tmp_path / "jobs.json").write_text("\n".join(pages), encoding="utf-8")
+    endpoint = f"repos/{REPOSITORY}/actions/runs/101/attempts/2/jobs?per_page=100"
+    provider = f'gh() {{ [[ "$*" == "api --paginate {endpoint}" ]] || return 2; cat jobs.json; }}\n'
+    env = {"GITHUB_REPOSITORY": REPOSITORY, "GITHUB_RUN_ID": "101", "HANDOFF_ATTEMPT": "2", "GITHUB_SHA": COMMIT}
+    result = run_bash_fixture(provider + workflow["jobs"]["release-evidence"]["steps"][index]["run"], tmp_path, env)
+    if outcome == "complete":
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0
+        assert "Select Re-run all jobs" in result.stderr
+        assert job_name in result.stderr
 
 
 @pytest.mark.parametrize(

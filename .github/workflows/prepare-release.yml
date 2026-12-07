@@ -98,7 +98,7 @@ jobs:
       RUNTIME_DIGEST: ${{ needs.verify.outputs.runtime-policy }}
       RUNTIME_UV: ${{ needs.verify.outputs.runtime-uv }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     permissions:
       actions: read
       contents: write
@@ -168,6 +168,7 @@ jobs:
             --policy "$bundle/runtime.json" --sha256 "$RUNTIME_DIGEST" --environment "$RUNNER_TEMP/release-tools"
           echo "$RUNNER_TEMP/release-tools/bin" >> "$GITHUB_PATH"
       - name: Authenticate handoff and prepare the unpublished draft
+        timeout-minutes: 20
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}

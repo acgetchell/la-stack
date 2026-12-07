@@ -144,6 +144,7 @@ SIGNING_STEPS = (
     "Require the verified package producer",
     "Download the verified package artifact",
     "Capture successful native validation identities",
+    "Require successful native jobs from this attempt",
     "Sign original main validation evidence",
     "Upload signed validation evidence",
 )
