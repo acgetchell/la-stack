@@ -8,6 +8,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 _run := "uv run --locked --no-sync --no-python-downloads research-repo-tools toolchain run --"
 _release_cargo := "uv run --locked --no-sync research-repo-tools toolchain run --tool cargo --"
+release_environment := absolute_path("../release-handoffs/.controllers/" + sha256(justfile_directory()))
 
 _pytest_parallel := "-n " + quote(env("LA_STACK_TEST_WORKERS", "4")) + " --dist worksteal --max-worker-restart 0"
 
@@ -57,6 +58,12 @@ _ensure-gh:
 _ensure-jq:
     @command -v jq >/dev/null || { echo "jq is required on PATH." >&2; exit 1; }
 
+# Check the release bootstrap before Just starts its isolated Python script.
+_ensure-release-uv:
+    @uv run --no-config --no-project --isolated --python ">=3.11,<4" --help >/dev/null 2>&1 && \
+        uv tool run --no-config --isolated --from uv --help >/dev/null 2>&1 || \
+        { echo "release-run requires uv with isolated run and tool run support. Put the uv pinned in pyproject.toml on PATH." >&2; exit 1; }
+
 _ensure-shellcheck: _ensure-uv
     uv run --locked shellcheck --version >/dev/null
 
@@ -71,50 +78,34 @@ _ensure-uv:
 _ensure-yamllint: _ensure-uv
     uv run --locked yamllint --version >/dev/null
 
-# Select the same external acquisition directory as RRT's release workflow.
-[positional-arguments]
+# Print RRT's acquisition directory for diagnostics and retained-scratch recovery.
 [private]
 [script("uv", "run", "--locked", "--group", "tooling", "python", "-I")]
-_performance-owner mode="reuse":
-    import sys
-    from os import environ
+_performance-owner:
     from pathlib import Path
     from research_repo_tools.performance_release import load_performance_release
-    from research_repo_tools.release_backup import handoff_directory
+    from research_repo_tools.release_backup import acquisition_directory
     from research_repo_tools.release_metadata import read_package_info
 
     root = Path.cwd()
-    if "RRT_RELEASE_ACQUISITION" in environ:
-        owner = Path(environ["RRT_RELEASE_ACQUISITION"])
-        if not owner.is_absolute():
-            raise SystemExit("RRT_RELEASE_ACQUISITION must be an absolute directory")
-    else:
-        owner = handoff_directory(root, "acgetchell/la-stack", "v" + read_package_info(root).version) / "acquisition"
-    if sys.argv[1] == "fresh":
-        settings = load_performance_release(root, "tooling/performance-release.toml")
-        if any(path.exists() for path in (owner, root / settings.payload, root / settings.manifest)):
-            print("Acquisition owner or retained scratch exists. Use performance-capture to preserve the original preparation.", file=sys.stderr)
-            raise SystemExit(2)
-    print(owner, end="")
+    workflow = load_performance_release(root, "tooling/performance-release.toml")
+    tag = workflow.current or "v" + read_package_info(root).version
+    try:
+        print(acquisition_directory(root, workflow.repository, tag), end="")
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
 
-# Isolate the supplier runtime from the observed candidate checkout.
+# Verify the staged bytes against the signed CI artifact in an isolated runtime.
 [positional-arguments]
 [private]
-[script("uv", "run", "--locked", "--isolated", "--managed-python", "--only-group", "tooling", "python", "-I")]
-_release-candidate *args:
-    import runpy
-    from pathlib import Path
-    from research_repo_tools.config import load
-    from research_repo_tools.release_runtime import isolated_release_runtime
-    root = Path.cwd().resolve()
-    with isolated_release_runtime(load(root=root)):
-        runpy.run_path(str(root / "tooling/release_candidate.py"), run_name="__main__")
+_release-candidate directory:
+    uv run --locked --isolated --managed-python --only-group tooling python -I -m research_repo_tools release --isolated-runtime workflow check-benchmark --directory "$1"
 
 # Run the locked release controller outside the observed checkout, with managed Cargo.
 [positional-arguments]
 [private]
 _release-controller +args:
-    uv run --locked --isolated --only-group tooling --no-python-downloads python -I -m research_repo_tools toolchain run --tool cargo -- research-repo-tools "$@"
+    just --justfile {{ quote(justfile()) }} release-run --exec-uv {{ quote(release_environment) }} run --locked --active --only-group tooling --no-python-downloads python -I -m research_repo_tools toolchain run --tool cargo -- research-repo-tools "$@"
 
 # Ordinary checks accept unreleased history; final release validation is stricter.
 [private]
@@ -493,20 +484,16 @@ performance-release progress="human" cadence="300" checkpoint="target/bench-repo
     started=$(date +%s)
     trap 'status=$?; elapsed=$(($(date +%s) - started)); printf "performance-release: %s seconds; exit %s\\n" "$elapsed" "$status" | tee target/bench-reports/full/runtime.txt' EXIT
     args=(--checkpoint {{ quote(checkpoint) }})
-    owner=$(just _performance-owner {{ quote(mode) }})
     case {{ quote(mode) }} in
         fresh)
-            if [[ -e {{ quote(checkpoint) }} ]]; then
-                echo "Checkpoint exists; use performance-resume or select a new checkpoint." >&2
-                exit 2
-            fi
-            {{ _run }} uv run --locked --no-sync research-repo-tools performance prepare tooling/performance-release.toml --fetch-tags --allow-git-mutations --release-intent
+            {{ _run }} uv run --locked --no-sync research-repo-tools performance prepare tooling/performance-release.toml --fetch-tags --allow-git-mutations --release-intent "${args[@]}"
             ;;
         resume) args+=(--resume) ;;
         *) echo "mode must be fresh or resume" >&2; exit 2 ;;
     esac
+    owner=$(just _performance-owner)
     printf 'Independent acquisition record: %s\n' "$owner" >&2
-    {{ _run }} uv run --locked --no-sync research-repo-tools performance release tooling/performance-release.toml --owner "$owner" --allow-git-mutations --progress {{ quote(progress) }} --progress-cadence {{ quote(cadence) }} "${args[@]}"
+    {{ _run }} uv run --locked --no-sync research-repo-tools performance release tooling/performance-release.toml --release-intent --allow-git-mutations --progress {{ quote(progress) }} --progress-cadence {{ quote(cadence) }} "${args[@]}"
 
 # Revalidate a checkpoint and acquire only eligible missing work, reusing saved preparation.
 performance-resume checkpoint="target/bench-reports/full/checkpoint" progress="human" cadence="300": (performance-release progress cadence checkpoint "resume")
@@ -560,7 +547,7 @@ release-assets +args:
 # Verify the staged benchmark attachment. Complete --recover-run for a lost receipt before any rerun.
 [positional-arguments]
 release-benchmarks tag *args:
-    just release-run _release-controller release workflow benchmarks "$@"
+    just _release-controller release workflow benchmarks "$@"
 
 # Verify upstream tooling publication before release preparation or acquisition.
 release-dependencies:
@@ -574,12 +561,12 @@ release-dependency-builds: python-sync
 # Freeze the original native and benchmark evidence for the clean main commit.
 [positional-arguments]
 release-evidence *args:
-    just release-run _release-controller release evidence accept "$@"
+    just _release-controller release evidence accept "$@"
 
 # Compare the staged draft and generated notes with their original identities.
 [positional-arguments]
 release-inspect tag:
-    just release-run _release-controller release workflow inspect "$1"
+    just _release-controller release workflow inspect "$1"
 
 # Print release notes from the root changelog or a completed minor archive.
 release-notes tag: python-sync
@@ -596,64 +583,95 @@ release-package directory:
 release-preflight commit="" owner="":
     #!/usr/bin/env bash
     set -euo pipefail
+    if [[ -z "${1:-}" && -z "${2:-}" ]]; then
+        exec just _release-controller release workflow preflight
+    fi
     commit=${1:-$(git rev-parse HEAD)}
     owner=${2:-$(just _performance-owner)}
     acquisition=$(cat -- "$owner/acquisition.sha256")
     publication=$(cat -- "$owner/publication.sha256")
-    uv run --locked --isolated --only-group tooling python -I -m research_repo_tools release evidence candidate-preflight \
+    just _release-controller release evidence candidate-preflight \
         --checkout . --commit "$commit" --policy "$owner/policy.json" --payload "$owner/run.json" --manifest "$owner/evidence.json" \
         --acquisition-sha256 "$acquisition" --publication-receipt "$owner/publication.json" --publication-sha256 "$publication"
 
 # Publish the reviewed immutable inventory to GitHub.
 [positional-arguments]
-release-publish tag:
-    just release-run _release-controller release workflow publish "$1" --approve
+release-publish tag *args:
+    just _release-controller release workflow publish "$@" --approve
+
+# Recover a failed original published event against the reviewed crate.
+[positional-arguments]
+release-recover-event tag +args:
+    just _release-controller release workflow recover-event "$@"
 
 # Check whether the registry version is present or absent. Use release-verify for its checksum.
 [positional-arguments]
 release-registry tag +args:
-    just release-run _release-controller release registry "$@"
+    just _release-controller release registry "$@"
 
 # Recheck the complete draft and record its reviewed digest.
 [positional-arguments]
-release-review tag:
-    just release-run _release-controller release workflow review "$1"
+release-review tag *args:
+    just _release-controller release workflow review "$@"
 
-# Run a recipe with the exact uv declared in this checkout.
+# Invoke a Just recipe under the reviewed exact uv, including from a mismatched shell.
+[env("RRT_RELEASE_JUSTFILE", justfile())]
+[env("RRT_RELEASE_PATH", env("PATH"))]
+[env("RRT_RELEASE_UV", env("UV", ""))]
+[env("RRT_RELEASE_UV_RUN_RECURSION_DEPTH", env("UV_RUN_RECURSION_DEPTH", ""))]
+[env("RRT_RELEASE_VIRTUAL_ENV", env("VIRTUAL_ENV", ""))]
 [positional-arguments]
-[script("uv", "run", "--no-config", "--no-project", "--isolated", "--managed-python", "--python", "3.15", "python", "-I")]
-release-run +args:
-    import re
-    import subprocess
-    import sys
-    import tomllib
-    from pathlib import Path
+[script("uv", "run", "--no-config", "--no-project", "--isolated", "--python", ">=3.11,<4", "python", "-I")]
+release-run +args: _ensure-release-uv
+    import os, re, subprocess, sys, tomllib
+    with open("pyproject.toml", "rb") as manifest:
+        tool = tomllib.load(manifest).get("tool")
+    uv = tool.get("uv") if isinstance(tool, dict) else None
+    pin = uv.get("required-version") if isinstance(uv, dict) else None
+    if not isinstance(pin, str) or not re.fullmatch(r"==(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", pin):
+        sys.exit("release-run requires [tool.uv].required-version = ==X.Y.Z")
 
-    with Path("pyproject.toml").open("rb") as manifest:
-        pin = tomllib.load(manifest)["tool"]["uv"]["required-version"]
-    if not re.fullmatch(r"==[0-9]+\.[0-9]+\.[0-9]+", pin):
-        sys.exit("release-run requires an exact uv version")
-    sys.exit(subprocess.run(["uvx", "--no-config", "--isolated", "--from", "uv" + pin, "just", *sys.argv[1:]], check=False).returncode)
+    # The bootstrap interpreter is temporary. Restore the caller's resolver and controller identity.
+    for key in ("PATH", "UV", "UV_RUN_RECURSION_DEPTH", "VIRTUAL_ENV"):
+        original = os.environ.pop("RRT_RELEASE_" + key)
+        if original:
+            os.environ[key] = original
+        else:
+            os.environ.pop(key, None)
+    selected = os.environ.pop("RRT_RELEASE_JUSTFILE")
+    args = sys.argv[1:]
+    if args[0] == "--exec-uv":
+        if len(args) < 3:
+            sys.exit("release-run --exec-uv requires an environment argument and a uv command")
+        environment, *arguments = args[1:]
+        if environment:
+            os.environ["VIRTUAL_ENV"] = environment
+        command = ["uv", *arguments]
+    else:
+        command = ["just", "--justfile", selected, *args]
+    if subprocess.check_output(["uv", "--version"], text=True).split()[:2] != ["uv", pin[2:]]:
+        command = ["uv", "tool", "run", "--no-config", "--isolated", "--from", "uv" + pin, "--", *command]
+    sys.exit(subprocess.run(command).returncode)
 
 # Stage the verified files or resume the journal on the same draft.
 [positional-arguments]
 release-stage *args:
-    just release-run _release-controller release workflow stage "$@" --approve
+    just _release-controller release workflow stage "$@" --approve
 
 # Show the retained state for this release commit.
 [positional-arguments]
 release-status *args:
-    just release-run _release-controller release workflow status "$@"
+    just _release-controller release workflow status "$@"
 
 # Open or recover the protected crates.io deployment.
 [positional-arguments]
 release-upload tag *args:
-    just release-run _release-controller release workflow upload "$@" --approve
+    just _release-controller release workflow upload "$@" --approve
 
 # Verify the immutable release inventory and the published crate checksum.
 [positional-arguments]
 release-verify tag *args:
-    just release-run _release-controller release workflow verify "$@"
+    just _release-controller release workflow verify "$@"
 
 # Require final changelog, citation date and package metadata agreement.
 release-version-check: python-sync
@@ -711,7 +729,7 @@ spell-check: tools-check
 # Recheck final evidence and create the annotated tag with managed Cargo.
 [positional-arguments]
 tag version *args:
-    just release-run _release-controller changelog tag "$@"
+    just _release-controller changelog tag "$@"
 
 # Replace an existing local tag only after rechecking saved release evidence.
 [positional-arguments]

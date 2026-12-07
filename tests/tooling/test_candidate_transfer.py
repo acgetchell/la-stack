@@ -11,10 +11,9 @@ from research_repo_tools import config, registry_dispatch, release_assets, relea
 from research_repo_tools.evidence import deterministic_json, sha256
 from research_repo_tools.published_event import PublishedEventPolicy, PublishedEventSelection
 from research_repo_tools.registry import RegistryVersion
-from research_repo_tools.release_assets import GitHubRelease, ReleaseTarget, serialize_release_target
+from research_repo_tools.release_assets import GitHubRelease, ReleaseTarget
 
-from tests.tooling.support_evidence import run_asset_step
-from tooling import release_candidate as candidate
+from tests.tooling.support_evidence import REPOSITORY, run_release_step, staged_transfer
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -22,7 +21,7 @@ if TYPE_CHECKING:
 ROOT = Path(__file__).resolve().parents[2]
 TAG = "v0.5.42"
 SHA = "a" * 40
-TARGET = ReleaseTarget(candidate.REPOSITORY, TAG, 42, SHA, TAG)
+TARGET = ReleaseTarget(REPOSITORY, TAG, 42, SHA, TAG)
 CRATE = "la-stack-0.5.42.crate"
 ARCHIVE = f"la-stack-{TAG}-criterion-baseline.tar.gz"
 FILES = {CRATE: b"original crate", ARCHIVE: b"original archive", "policy.json": b"{}", "acceptance.json": b"original acceptance"}
@@ -30,7 +29,7 @@ FILES = {CRATE: b"original crate", ARCHIVE: b"original archive", "policy.json": 
 
 def release_record(files: dict[str, bytes]) -> GitHubRelease:
     return GitHubRelease(
-        candidate.REPOSITORY,
+        REPOSITORY,
         TAG,
         42,
         draft=True,
@@ -40,7 +39,7 @@ def release_record(files: dict[str, bytes]) -> GitHubRelease:
         title=TAG,
         body="Reviewed notes",
         asset_states=tuple((i, "uploaded") for i in range(1, len(files) + 1)),
-        html_url=f"https://github.com/{candidate.REPOSITORY}/releases/tag/{TAG}",
+        html_url=f"https://github.com/{REPOSITORY}/releases/tag/{TAG}",
     )
 
 
@@ -59,7 +58,7 @@ def test_partial_stage_resumes_same_draft_and_original_ids(tmp_path: Path, monke
         assert arguments[:3] == ["api", "--method", "POST"]
         url = arguments[3]
         name = url.split("assets?name=")[1]
-        assert url.startswith(f"https://uploads.github.com/repos/{candidate.REPOSITORY}/releases/42/")
+        assert url.startswith(f"https://uploads.github.com/repos/{REPOSITORY}/releases/42/")
         assert name not in hosted
         if name == ARCHIVE and not interrupted:
             interrupted = True
@@ -95,35 +94,23 @@ def test_partial_stage_resumes_same_draft_and_original_ids(tmp_path: Path, monke
     assert (tmp_path / "transfer.json").read_bytes() == transfer
 
 
-def staged_transfer() -> bytes:
-    inputs = {name: {"size": len(data), "sha256": sha256(data)} for name, data in FILES.items()}
-    return deterministic_json(
-        {
-            "schema": "research-repo-tools/release-asset-batch/v1",
-            "state": "complete",
-            "target": json.loads(serialize_release_target(TARGET)),
-            "inputs": inputs,
-            "assets": {name: {**values, "id": i} for i, (name, values) in enumerate(inputs.items(), 1)},
-            "dependencies_sha256": "b" * 64,
-        }
-    )
-
-
-@pytest.mark.parametrize("failure", ["none", "tag", "commit", "digest", "asset-id", "bytes"])
+@pytest.mark.parametrize("failure", ["none", "tag", "commit", "attempt", "digest", "asset-id", "bytes"])
 def test_checkout_free_fetch_authenticates_entire_original_transfer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failure: str
 ) -> None:
     workflow = yaml.safe_load((ROOT / ".github/workflows/release-benchmarks.yml").read_bytes())
     step = next(item for item in workflow["jobs"]["fetch"]["steps"] if item.get("name") == "Retrieve exact independently selected draft assets")
     monkeypatch.chdir(tmp_path)
-    transfer = staged_transfer()
+    transfer = staged_transfer(TARGET, FILES)
     digest = "c" * 64 if failure == "digest" else sha256(transfer)
+    event = tmp_path / "event.json"
+    event.write_bytes(deterministic_json({"inputs": {"tag": TAG, "transfer": transfer.decode(), "digest": digest}}))
     for key, value in {
-        "RUNNER_TEMP": str(tmp_path),
-        "CANDIDATE_TRANSFER": transfer.decode(),
-        "TRANSFER_DIGEST": digest,
+        "GITHUB_REPOSITORY": REPOSITORY,
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_EVENT_PATH": str(event),
+        "GITHUB_RUN_ATTEMPT": "2" if failure == "attempt" else "1",
         "GITHUB_SHA": "d" * 40 if failure == "commit" else SHA,
-        "RELEASE_TAG": TAG,
         "GITHUB_REF": "refs/heads/main" if failure == "tag" else f"refs/tags/{TAG}",
     }.items():
         monkeypatch.setenv(key, value)
@@ -142,11 +129,11 @@ def test_checkout_free_fetch_authenticates_entire_original_transfer(
 
     monkeypatch.setattr(release_staging, "_download", download)
     destination = tmp_path / "incoming-candidate"
-    status = run_asset_step(
+    status = run_release_step(
         step["run"],
         tmp_path,
-        "receive",
-        expected_arguments=["--target", "target.json", "--transfer", "transfer.json", "--transfer-sha256", digest, "--output", "incoming-candidate"],
+        ("workflow", "receive-benchmark"),
+        expected_arguments=["--repository", REPOSITORY, "--directory", "incoming-candidate"],
     )
     if failure == "none":
         assert status == 0, capsys.readouterr().err
@@ -154,10 +141,11 @@ def test_checkout_free_fetch_authenticates_entire_original_transfer(
     else:
         assert status != 0
         diagnostic = {
-            "tag": "benchmark dispatch requires its original tag ref",
-            "commit": "transfer target differs from the dispatched repository, tag or commit",
+            "attempt": "original benchmark dispatch attempt",
+            "tag": "benchmark dispatch differs",
+            "commit": "benchmark dispatch differs",
             "digest": "trusted transfer",
-            "asset-id": "asset identity changed",
+            "asset-id": "release assets differ from the reviewed inventory",
             "bytes": "downloaded bytes differ",
         }[failure]
         assert diagnostic in capsys.readouterr().err
@@ -169,7 +157,7 @@ def test_registry_recovery_reuses_current_run_or_verifies_checksum(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], outcome: str
 ) -> None:
     settings = config.load(root=ROOT)
-    transfer = staged_transfer()
+    transfer = staged_transfer(TARGET, FILES)
     proof = {"run": 17, "attempt": 1, "artifact": 23, "digest": "sha256:" + "b" * 64}
     request = deterministic_json({"ref": TAG, "inputs": {"tag": TAG, "transfer": transfer.decode(), "proof": json.dumps(proof)}})
     (tmp_path / "transfer.json").write_bytes(transfer)
@@ -192,7 +180,7 @@ def test_registry_recovery_reuses_current_run_or_verifies_checksum(
         policy: PublishedEventPolicy, target: ReleaseTarget, selection: PublishedEventSelection, _read: Callable[[str], object]
     ) -> dict[str, object]:
         assert policy.validation.workflow == ".github/workflows/verify-release.yml"
-        assert policy.validation.repository == candidate.REPOSITORY
+        assert policy.validation.repository == REPOSITORY
         assert target == TARGET
         assert selection == PublishedEventSelection(17, 1, 23, "sha256:" + "b" * 64)
         verified.append(selection)

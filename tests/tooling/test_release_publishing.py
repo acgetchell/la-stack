@@ -1,8 +1,8 @@
 """Exercise la-stack's published release contract without credentials or uploads."""
 
+import hashlib
 import json
 import os
-import runpy
 import shlex
 import subprocess
 import sys
@@ -13,12 +13,12 @@ from typing import Any
 
 import pytest
 import yaml
-from research_repo_tools import changelog, config, dependency_provenance, registry, release_publishing
+from research_repo_tools import cargo_handoff, changelog, config, dependency_provenance, registry, release_publishing
 from research_repo_tools.cli import main
 from research_repo_tools.just_inspect import dry_run
 from research_repo_tools.release_assets import ReleaseTarget, serialize_release_target
 
-from tests.tooling.support_evidence import install_clean_checkout, run_bash_fixture
+from tests.tooling.support_evidence import COMMIT, REPOSITORY, EvidenceProvider, artifact_api_fixture, install_clean_checkout, run_bash_fixture
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github/workflows/publish-crates.yml"
@@ -177,9 +177,12 @@ def test_workflow_requires_approval_revalidation_and_absence_before_oidc() -> No
     for job in (verify, publish):
         checkout = next(step for step in job["steps"] if "checkout@" in step.get("uses", ""))
         assert checkout["with"] == {"ref": "${{ github.sha }}", "fetch-depth": 0, "persist-credentials": False}
-        assert any(step.get("with", {}).get("cache") == "false" for step in job["steps"])
+        assert any(step.get("with", {}).get("enable-cache") is False for step in job["steps"])
         runs = [step.get("run", "") for step in job["steps"]]
-        assert "just release-dependency-builds" in runs
+        if job is verify:
+            assert any("release dependency-builds" in command for command in runs)
+        else:
+            assert any("release runtime verify" in command for command in runs)
         check = next(i for i, command in enumerate(runs) if "release workflow check-dispatch" in command)
         assert any("cargo publish --dry-run" in command or "cargo package --no-verify" in command for command in runs[:check])
     steps = publish["steps"]
@@ -236,66 +239,115 @@ def test_main_ci_seals_only_complete_native_and_cargo_validation() -> None:
     assert package["permissions"] == {"contents": "read", "actions": "read"}
     assert package["steps"][1]["with"]["cache"] == "false"
     steps = {step.get("name"): step for step in package["steps"]}
-    assert steps["Verify default and exact Cargo packages"]["run"] == 'just ci-dependencies\njust release-package "$RUNNER_TEMP/cargo-promotion"\n'
+    assert steps["Verify default and exact Cargo packages"]["run"] == 'just ci-dependencies\njust release-package "$RUNNER_TEMP/validated"\n'
     evidence = jobs["release-evidence"]
     assert evidence["needs"] == ["build", "release-package"]
     assert "github.ref == 'refs/heads/main'" in evidence["if"]
     assert "needs.release-package.outputs.eligible == 'true'" in evidence["if"]
     assert evidence["permissions"] == {"contents": "read", "actions": "read", "attestations": "write", "id-token": "write"}
     assert all("checkout@" not in step.get("uses", "") and not step.get("uses", "").startswith("./") for step in evidence["steps"])
-    assert steps["Retain original package and validation manifest"]["if"] == "steps.evidence.outputs.eligible == 'true'"
-    assert '"--archive", str(handoff / archive)' in steps["Bind validated package bytes to the main commit"]["run"]
+    assert steps["Retain original package and validation manifest"]["if"] == "steps.producer.outputs.eligible == 'true'"
+    producer = steps["Prepare signing inputs from the validated package"]
+    assert 'release cargo-handoff --directory "$RUNNER_TEMP/validated" --output "$RUNNER_TEMP/cargo-producer"' in producer["run"]
     signer = {step["name"]: step for step in evidence["steps"]}
-    handoff = steps["Verify the uploaded package handoff"]
-    assert handoff["shell"] == 'uv run --locked --no-sync python -I "{0}"'
     download = signer["Download the verified package artifact"]
     assert download["uses"].startswith("actions/download-artifact@")
     assert download["with"] == {
-        "artifact-ids": "${{ needs.release-package.outputs.artifact-id }}",
-        "path": "${{ runner.temp }}/cargo-promotion",
+        "artifact-ids": "${{ env.HANDOFF_ID }}",
+        "path": "${{ runner.temp }}/cargo-producer",
         "merge-multiple": True,
         "digest-mismatch": "error",
     }
-    assert signer["Sign original main validation evidence"]["with"]["subject-path"] == "${{ runner.temp }}/cargo-promotion/validation.json"
+    assert signer["Sign original main validation evidence"]["with"]["subject-path"] == "${{ runner.temp }}/cargo-producer/validation.json"
     assert signer["Upload signed validation evidence"]["with"]["if-no-files-found"] == "error"
     assert signer["Upload signed validation evidence"]["with"]["name"] == "release-evidence-${{ github.run_id }}-${{ github.run_attempt }}"
 
 
-@pytest.mark.parametrize("mismatch", ["none", "missing-id", "several-ids", "producer-attempt", "current-attempt", "digest"])
+@pytest.mark.parametrize("mismatch", ["none", "missing-id", "several-ids", "producer-attempt", "current-attempt", "digest", "artifact-commit"])
 def test_signer_checks_original_identity_before_attestation(tmp_path: Path, mismatch: str) -> None:
     workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_bytes())
     signer = {step["name"]: step for step in workflow["jobs"]["release-evidence"]["steps"]}
-    digest = "a" * 64
-    env = {
-        "GITHUB_REPOSITORY": "acgetchell/la-stack",
-        "GITHUB_RUN_ID": "101",
-        "GITHUB_RUN_ATTEMPT": "1",
-        "VALIDATED_ATTEMPT": "2" if mismatch == "producer-attempt" else "1",
-        "ARTIFACT_ID": {"missing-id": "", "several-ids": "301,302"}.get(mismatch, "301"),
-        "ARTIFACT_DIGEST": digest,
-        "OBSERVED_DIGEST": "sha256:" + ("b" * 64 if mismatch == "digest" else digest),
-        "OBSERVED_ATTEMPT": "2" if mismatch == "current-attempt" else "1",
-    }
-    guard = run_bash_fixture(signer["Require the verified package producer"]["run"], tmp_path, env)
-    if mismatch in {"missing-id", "several-ids", "producer-attempt"}:
-        assert guard.returncode == 1
-        assert "original package artifact" in guard.stderr
+    provider, env = artifact_api_fixture("cargo-producer", workflow="ci.yml", event="push", ref="refs/heads/main")
+    expected_error = ""
+    if mismatch in {"missing-id", "several-ids"}:
+        env["HANDOFF_ID"] = "" if mismatch == "missing-id" else "301,302"
+        expected_error = "Invalid producer artifact ID or digest"
+    elif mismatch == "producer-attempt":
+        env["HANDOFF_ATTEMPT"] = "1"
+        expected_error = "Producer attempt changed"
+    elif mismatch == "current-attempt":
+        env["FIXTURE_RUN"] = json.dumps(json.loads(env["FIXTURE_RUN"]) | {"run_attempt": 3})
+        expected_error = "Producer run or attempt changed"
+    elif mismatch == "digest":
+        env["HANDOFF_DIGEST"] = "b" * 64
+        expected_error = "Producer artifact digest changed"
+    elif mismatch == "artifact-commit":
+        artifact = json.loads(env["FIXTURE_ARTIFACT"])
+        artifact["workflow_run"]["head_sha"] = "d" * 40
+        env["FIXTURE_ARTIFACT"] = json.dumps(artifact)
+        expected_error = "Producer artifact belongs to a different run"
+    guard = run_bash_fixture(provider + signer["Require the verified package producer"]["run"], tmp_path, env)
+    if expected_error:
+        assert guard.returncode != 0
+        assert expected_error in guard.stderr
         return
     assert guard.returncode == 0, guard.stderr
-    provider = """gh() {
-      case "$*" in
-        'api repos/acgetchell/la-stack/actions/artifacts/301 --jq .digest') echo "$OBSERVED_DIGEST" ;;
-        'api repos/acgetchell/la-stack/actions/runs/101 --jq .run_attempt') echo "$OBSERVED_ATTEMPT" ;;
-        *) return 2 ;;
-      esac
+    env["PACKAGE_NAME"] = name = "la-stack-0.5.5.crate"
+    archive = b"original archive"
+    (tmp_path / name).write_bytes(archive)
+    manifest = {
+        "policy": {"repository": env["GITHUB_REPOSITORY"]},
+        "archive": {"file": name, "sha256": hashlib.sha256(archive).hexdigest()},
+        "package": {"name": "la-stack", "version": "0.5.5"},
+        "run": {
+            "id": 101,
+            "run_attempt": 2,
+            "head_sha": COMMIT,
+            "event": "push",
+            "head_branch": "main",
+            "path": ".github/workflows/ci.yml",
+            "repository_id": 42,
+            "head_repository_id": 42,
+        },
     }
-    """
-    checked = run_bash_fixture(provider + signer["Capture successful native validation identities"]["run"], tmp_path, env)
-    if mismatch == "none":
-        assert checked.returncode == 0, checked.stderr
+    (tmp_path / "validation.json").write_text(json.dumps(manifest), encoding="utf-8")
+    script = provider + signer["Capture successful native validation identities"]["run"]
+    checked = run_bash_fixture(script, tmp_path, env)
+    assert checked.returncode == 0, checked.stderr
+    (tmp_path / name).write_bytes(archive + b" changed")
+    assert run_bash_fixture(script, tmp_path, env).returncode != 0
+
+
+@pytest.mark.parametrize("outcome", ["complete", "missing", "earlier-attempt", "failed", "duplicate"])
+def test_signer_requires_native_jobs_in_the_package_attempt(tmp_path: Path, outcome: str) -> None:
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_bytes())
+    steps = [step["name"] for step in workflow["jobs"]["release-evidence"]["steps"]]
+    index = steps.index("Require successful native jobs from this attempt")
+    assert steps.index("Download the verified package artifact") < index < steps.index("Sign original main validation evidence")
+    evidence = EvidenceProvider(tmp_path)
+    job_name = "native-python (windows-latest)"
+    job = next(job for job in evidence.jobs if job["name"] == job_name)
+    if outcome == "missing":
+        evidence.jobs.remove(job)
+    elif outcome == "earlier-attempt":
+        job["run_attempt"] = 1
+    elif outcome == "failed":
+        job["conclusion"] = "failure"
+    elif outcome == "duplicate":
+        evidence.jobs.append(job.copy())
+    (tmp_path / "validation.json").write_text(json.dumps(evidence.document), encoding="utf-8")
+    pages = [json.dumps({"jobs": jobs}) for jobs in (evidence.jobs[:5], evidence.jobs[5:])]
+    (tmp_path / "jobs.json").write_text("\n".join(pages), encoding="utf-8")
+    endpoint = f"repos/{REPOSITORY}/actions/runs/101/attempts/2/jobs?per_page=100"
+    provider = f'gh() {{ [[ "$*" == "api --paginate {endpoint}" ]] || return 2; cat jobs.json; }}\n'
+    env = {"GITHUB_REPOSITORY": REPOSITORY, "GITHUB_RUN_ID": "101", "HANDOFF_ATTEMPT": "2", "GITHUB_SHA": COMMIT}
+    result = run_bash_fixture(provider + workflow["jobs"]["release-evidence"]["steps"][index]["run"], tmp_path, env)
+    if outcome == "complete":
+        assert result.returncode == 0, result.stderr
     else:
-        assert checked.returncode == 1
-        assert "changed before signing" in checked.stderr
+        assert result.returncode != 0
+        assert "Select Re-run all jobs" in result.stderr
+        assert job_name in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -323,36 +375,48 @@ def test_main_ci_required_checks_reject_incomplete_native_stages(tmp_path: Path,
 
 @pytest.mark.parametrize("source", ["development", "published", "rejected"])
 def test_main_ci_creates_no_release_evidence_for_development_pins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
-    """Run the actual workflow adapter; only a successful release gate enables signing."""
+    """Only a published supplier on the selected CI push can produce signing inputs."""
     workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_bytes())
-    step = next(item for item in workflow["jobs"]["release-package"]["steps"] if item.get("id") == "evidence")
-    script = tmp_path / "capture.py"
-    script.write_text(step["run"].split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0], encoding="utf-8")
-    output = tmp_path / "github output"
-    original = b"prior=value\n"
-    output.write_bytes(original)
-    for key, value in {"GITHUB_OUTPUT": str(output), "GITHUB_SHA": SHA, "GITHUB_RUN_ID": "11", "GITHUB_RUN_ATTEMPT": "1"}.items():
+    step = next(item for item in workflow["jobs"]["release-package"]["steps"] if item.get("id") == "producer")
+    validated, handoff, output = tmp_path / "validated", tmp_path / "cargo-producer", tmp_path / "github output"
+    validated.mkdir()
+    archive = validated / f"la-stack-{VERSION}.crate"
+    archive.write_bytes(b"original package")
+    output.write_bytes(b"prior=value\n")
+    _, env = artifact_api_fixture("cargo-producer", workflow="ci.yml", event="push", ref="refs/heads/main")
+    for key, value in env.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
-    monkeypatch.setattr(sys, "argv", [str(script), VERSION, f"la-stack-{VERSION}.crate"])
     pin = dependency_provenance.DependencyIdentity("research-repo-tools", "0.2.8", "git", "a" * 40) if source == "development" else None
-    monkeypatch.setattr(dependency_provenance, "check_development_dependency", lambda _root: pin)
-    calls: list[list[str]] = []
+    monkeypatch.setattr(cargo_handoff, "check_development_dependency", lambda _root: pin)
 
-    def create(arguments: list[str]) -> int:
-        calls.append(arguments)
-        return 1 if source == "rejected" else 0
+    def dependencies(*_args: object, **_kwargs: object) -> None:
+        if source == "rejected":
+            msg = "fixture dependency verification failed"
+            raise ValueError(msg)
 
-    monkeypatch.setattr("research_repo_tools.cli.main", create)
-    with pytest.raises(SystemExit) as stopped:
-        runpy.run_path(str(script), run_name="__main__")
-    assert stopped.value.code == (1 if source == "rejected" else 0)
-    assert len(calls) == (0 if source == "development" else 1)
-    if calls:
-        assert calls[0][:4] == ["release", "evidence", "create", "tooling/release-evidence.toml"]
-    data = output.read_bytes()
-    assert data.startswith(original)
-    assert (b"eligible" in data) == (source == "published")
+    monkeypatch.setattr(dependency_provenance, "check_release_dependencies", dependencies)
+    monkeypatch.setattr(cargo_handoff, "_checkout", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cargo_handoff, "_tools", lambda _root: {})
+    manifest = json.dumps({"archive": {"sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}}).encode()
+    monkeypatch.setattr(cargo_handoff, "create_evidence_manifest", lambda *_args, **_kwargs: manifest)
+    shell = 'uv() { printf "%s\\0" "$@"; }\n' + step["run"]
+    invocation = run_bash_fixture(shell, tmp_path, {"RUNNER_TEMP": tmp_path.as_posix(), "GITHUB_OUTPUT": output.as_posix()})
+    assert invocation.returncode == 0, invocation.stderr
+    args = invocation.stdout.rstrip("\0").split("\0")
+    assert args[:11] == ["run", "--isolated", "--locked", "--only-group", "tooling", "research-repo-tools", "toolchain", "run", "--tool", "cargo", "--"]
+    assert args[11] == "research-repo-tools"
+    status = main(["--root", str(REPO_ROOT), *args[12:]])
+    assert status == (1 if source == "rejected" else 0)
+    records = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+    assert records["prior"] == "value"
+    if source == "published":
+        assert records["eligible"] == "true"
+        assert records["package"] == archive.name
+        assert (handoff / archive.name).read_bytes() == archive.read_bytes()
+        assert (handoff / "validation.json").read_bytes() == manifest
+    else:
+        assert not handoff.exists()
+        assert records.get("eligible") == ("false" if source == "development" else None)
 
 
 @pytest.mark.parametrize("outcome", ["visible", "captured-target", "replacement-target", "draft", "missing-asset", "incomplete-asset", "absent-version"])

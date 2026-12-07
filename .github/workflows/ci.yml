@@ -119,21 +119,22 @@ jobs:
           test "$NATIVE_RESULT" = success
 
   release-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: read
       actions: read
     outputs:
-      eligible: ${{ steps.evidence.outputs.eligible }}
-      package: ${{ steps.evidence.outputs.package }}
-      artifact-id: ${{ steps.handoff.outputs.artifact-id }}
-      artifact-digest: ${{ steps.handoff.outputs.artifact-digest }}
-      validated-attempt: ${{ github.run_attempt }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+      eligible: ${{ steps.producer.outputs.eligible }}
+      package: ${{ steps.producer.outputs.package }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Set up declared tools without caches
         uses: ./.github/actions/setup-tools # zizmor: ignore[self-repository] actionlint 1.7.12 does not accept $/...
         with:
@@ -142,146 +143,164 @@ jobs:
       - name: Verify default and exact Cargo packages
         run: |
           just ci-dependencies
-          just release-package "$RUNNER_TEMP/cargo-promotion"
-
-      - name: Bind validated package bytes to the main commit
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'acgetchell/la-stack'
-        id: evidence
+          just release-package "$RUNNER_TEMP/validated"
+      - name: Prepare signing inputs from the validated package
+        id: producer
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          version=$(cargo metadata --offline --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "la-stack").version')
-          archive="la-stack-$version.crate"
-          jq -n --arg cargo "$(cargo --version)" --arg rustc "$(rustc --version --verbose)" '{cargo: $cargo, rustc: $rustc}' > "$RUNNER_TEMP/tools.json"
-          uv run --isolated --locked --only-group tooling python -I - "$version" "$archive" <<'PY'
-          import os, sys
-          from pathlib import Path
-          from research_repo_tools.ci import export_environment
-          from research_repo_tools.cli import main
-          from research_repo_tools.dependency_provenance import check_development_dependency
-
-          root = Path.cwd()
-          if check_development_dependency(root) is not None:
-              print("Verified development dependency. Signing requires a published supplier.")
-              sys.exit(0)
-          version, archive = sys.argv[1:]
-          runner = Path(os.environ["RUNNER_TEMP"])
-          handoff = runner / "cargo-promotion"
-          status = main([
-              "release", "evidence", "create", "tooling/release-evidence.toml",
-              "--checkout", str(root), "--commit", os.environ["GITHUB_SHA"], "--version", version,
-              "--run-id", os.environ["GITHUB_RUN_ID"], "--attempt", os.environ["GITHUB_RUN_ATTEMPT"],
-              "--tools", str(runner / "tools.json"), "--archive", str(handoff / archive),
-              "--output", str(handoff / "validation.json"),
-          ])
-          if status == 0:
-              export_environment(Path(os.environ["GITHUB_OUTPUT"]), ("eligible", "package"), environment={"eligible": "true", "package": archive})
-          sys.exit(status)
-          PY
+        run: >-
+          uv run --isolated --locked --only-group tooling research-repo-tools toolchain run --tool cargo --
+          research-repo-tools release cargo-handoff --directory "$RUNNER_TEMP/validated"
+          --output "$RUNNER_TEMP/cargo-producer" --github-output "$GITHUB_OUTPUT"
       - name: Retain original package and validation manifest
-        if: steps.evidence.outputs.eligible == 'true'
-        id: handoff
+        if: steps.producer.outputs.eligible == 'true'
+        id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cargo-producer-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/cargo-promotion/
+          path: ${{ runner.temp }}/cargo-producer/
           if-no-files-found: error
           retention-days: 30
-
-      - name: Verify the uploaded package handoff
-        if: steps.evidence.outputs.eligible == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ steps.handoff.outputs.artifact-id }}
-          ARTIFACT_DIGEST: ${{ steps.handoff.outputs.artifact-digest }}
-          PACKAGE_NAME: ${{ steps.evidence.outputs.package }}
-        shell: uv run --locked --no-sync python -I "{0}"
-        run: |
-          import os, re
-          from pathlib import Path
-          from research_repo_tools.release_validation import api, artifact_identity, download_artifact
-          repository = "acgetchell/la-stack"
-          run, attempt = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
-          name = os.environ["PACKAGE_NAME"]
-          if not re.fullmatch(r"la-stack-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.crate", name):
-              raise ValueError("unexpected Cargo package name")
-          identifier = int(os.environ["ARTIFACT_ID"])
-          artifact = api(f"actions/artifacts/{identifier}", repository=repository)
-          current = api(f"actions/runs/{run}", repository=repository)
-          if (current.get("id") != run or current.get("run_attempt") != attempt or current.get("event") != "push"
-              or current.get("path") != ".github/workflows/ci.yml" or current.get("head_branch") != "main"
-              or current.get("head_sha") != os.environ["GITHUB_SHA"] or current["repository"]["full_name"] != repository
-              or current["head_repository"]["full_name"] != repository):
-              raise ValueError("package producer run changed")
-          artifact = artifact_identity(artifact, current, f"cargo-producer-{run}-{attempt}")
-          if artifact["id"] != identifier or artifact["digest"] != "sha256:" + os.environ["ARTIFACT_DIGEST"]:
-              raise ValueError("original package handoff identity changed")
-          download_artifact(repository, artifact, Path(os.environ["RUNNER_TEMP"]) / "verified-handoff", ("validation.json", name))
-          if api(f"actions/runs/{run}", repository=repository).get("run_attempt") != attempt:
-              raise ValueError("package producer attempt changed during retrieval")
 
   release-evidence:
     needs: [build, release-package]
     if: >-
       needs.release-package.outputs.eligible == 'true' && github.repository == 'acgetchell/la-stack' &&
       github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
-      contents: read
       actions: read
-      id-token: write
+      contents: read
       attestations: write
+      id-token: write
+    env:
+      HANDOFF_PREFIX: cargo-producer
+      HANDOFF_ATTEMPT: ${{ needs.release-package.outputs.attempt }}
+      HANDOFF_ID: ${{ needs.release-package.outputs.artifact-id }}
+      HANDOFF_DIGEST: ${{ needs.release-package.outputs.artifact-digest }}
+      PACKAGE_NAME: ${{ needs.release-package.outputs.package }}
     steps:
       - name: Require the verified package producer
+        shell: bash
         env:
-          ARTIFACT_ID: ${{ needs.release-package.outputs.artifact-id }}
-          VALIDATED_ATTEMPT: ${{ needs.release-package.outputs.validated-attempt }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ || "$VALIDATED_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
-            echo "Signing requires the original package artifact from this attempt." >&2
+          set -euo pipefail
+          [[ "$HANDOFF_ID" =~ ^[1-9][0-9]*$ && "$HANDOFF_DIGEST" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid producer artifact ID or digest' >&2; exit 1; }
+          [[ "$HANDOFF_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]] || {
+            echo 'Producer attempt changed' >&2
+            if [[ "$HANDOFF_PREFIX" == cargo-producer ]]; then
+              echo 'Select Re-run all jobs so the Cargo package producer also runs in this attempt.' >&2
+            fi
             exit 1
-          fi
-
+          }
+          workflow=${GITHUB_WORKFLOW_REF#"$GITHUB_REPOSITORY/"}
+          workflow=${workflow%"@$GITHUB_REF"}
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" |
+            jq -e --arg path "$workflow" '
+              if (.id|tostring) != env.GITHUB_RUN_ID or (.run_attempt|tostring) != env.HANDOFF_ATTEMPT then error("Producer run or attempt changed")
+              elif (.path != $path and .path != ($path + "@" + env.GITHUB_REF_NAME) and .path != ($path + "@" + env.GITHUB_REF)) or
+                .event != env.GITHUB_EVENT_NAME or .head_sha != env.GITHUB_SHA or .head_branch != env.GITHUB_REF_NAME
+              then error("Producer workflow, event or ref changed")
+              elif .repository.full_name != env.GITHUB_REPOSITORY or .head_repository.full_name != env.GITHUB_REPOSITORY or
+                (.repository.id|tostring) != env.GITHUB_REPOSITORY_ID or .head_repository.id != .repository.id then error("Producer repository changed")
+              else true end' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$HANDOFF_ID" |
+            jq -e 'if (.id|tostring) != env.HANDOFF_ID or .name != (env.HANDOFF_PREFIX + "-" + env.GITHUB_RUN_ID + "-" + env.HANDOFF_ATTEMPT)
+                then error("Producer artifact ID or name changed")
+              elif .expired != false or (.size_in_bytes|type) != "number" or .size_in_bytes <= 0 then error("Producer artifact is expired or empty")
+              elif .digest != ("sha256:" + env.HANDOFF_DIGEST) then error("Producer artifact digest changed")
+              elif (.workflow_run | (.id|tostring) != env.GITHUB_RUN_ID or .head_sha != env.GITHUB_SHA or .head_branch != env.GITHUB_REF_NAME or
+                (.repository_id|tostring) != env.GITHUB_REPOSITORY_ID or .head_repository_id != .repository_id)
+              then error("Producer artifact belongs to a different run")
+              else true end' >/dev/null
       - name: Download the verified package artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.release-package.outputs.artifact-id }}
-          path: ${{ runner.temp }}/cargo-promotion
+          artifact-ids: ${{ env.HANDOFF_ID }}
+          path: ${{ runner.temp }}/cargo-producer
           merge-multiple: true
           digest-mismatch: error
-
       - name: Capture successful native validation identities
+        working-directory: ${{ runner.temp }}/cargo-producer
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.release-package.outputs.artifact-id }}
-          ARTIFACT_DIGEST: ${{ needs.release-package.outputs.artifact-digest }}
         run: |
           set -euo pipefail
-          digest=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" --jq .digest)
-          attempt=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_attempt)
-          if [[ "$digest" != "sha256:$ARTIFACT_DIGEST" || "$attempt" != "$GITHUB_RUN_ATTEMPT" ]]; then
-            echo "The verified package artifact or run attempt changed before signing." >&2
+          [[ "$HANDOFF_ID" =~ ^[1-9][0-9]*$ && "$HANDOFF_DIGEST" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid producer artifact ID or digest' >&2; exit 1; }
+          [[ "$HANDOFF_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]] || {
+            echo 'Producer attempt changed' >&2
+            if [[ "$HANDOFF_PREFIX" == cargo-producer ]]; then
+              echo 'Select Re-run all jobs so the Cargo package producer also runs in this attempt.' >&2
+            fi
             exit 1
-          fi
-
+          }
+          workflow=${GITHUB_WORKFLOW_REF#"$GITHUB_REPOSITORY/"}
+          workflow=${workflow%"@$GITHUB_REF"}
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" |
+            jq -e --arg path "$workflow" '
+              if (.id|tostring) != env.GITHUB_RUN_ID or (.run_attempt|tostring) != env.HANDOFF_ATTEMPT then error("Producer run or attempt changed")
+              elif (.path != $path and .path != ($path + "@" + env.GITHUB_REF_NAME) and .path != ($path + "@" + env.GITHUB_REF)) or
+                .event != env.GITHUB_EVENT_NAME or .head_sha != env.GITHUB_SHA or .head_branch != env.GITHUB_REF_NAME
+              then error("Producer workflow, event or ref changed")
+              elif .repository.full_name != env.GITHUB_REPOSITORY or .head_repository.full_name != env.GITHUB_REPOSITORY or
+                (.repository.id|tostring) != env.GITHUB_REPOSITORY_ID or .head_repository.id != .repository.id then error("Producer repository changed")
+              else true end' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$HANDOFF_ID" |
+            jq -e 'if (.id|tostring) != env.HANDOFF_ID or .name != (env.HANDOFF_PREFIX + "-" + env.GITHUB_RUN_ID + "-" + env.HANDOFF_ATTEMPT)
+                then error("Producer artifact ID or name changed")
+              elif .expired != false or (.size_in_bytes|type) != "number" or .size_in_bytes <= 0 then error("Producer artifact is expired or empty")
+              elif .digest != ("sha256:" + env.HANDOFF_DIGEST) then error("Producer artifact digest changed")
+              elif (.workflow_run | (.id|tostring) != env.GITHUB_RUN_ID or .head_sha != env.GITHUB_SHA or .head_branch != env.GITHUB_REF_NAME or
+                (.repository_id|tostring) != env.GITHUB_REPOSITORY_ID or .head_repository_id != .repository_id)
+              then error("Producer artifact belongs to a different run")
+              else true end' >/dev/null
+          shopt -s dotglob nullglob
+          files=(*)
+          [[ ${#files[@]} == 2 && "$PACKAGE_NAME" =~ ^[A-Za-z][A-Za-z0-9_-]*-[0-9]+\.[0-9]+\.[0-9]+\.crate$ ]] || exit 1
+          [[ -f validation.json && ! -L validation.json && -f "$PACKAGE_NAME" && ! -L "$PACKAGE_NAME" ]] || exit 1
+          checksum=$(sha256sum "$PACKAGE_NAME" | cut -d' ' -f1)
+          jq -e --arg checksum "$checksum" --arg workflow "$workflow" '
+            .policy.repository == env.GITHUB_REPOSITORY and .archive.file == env.PACKAGE_NAME and .archive.sha256 == $checksum and
+            (.package.name + "-" + .package.version + ".crate") == env.PACKAGE_NAME and
+            (.run | (.id|tostring) == env.GITHUB_RUN_ID and (.run_attempt|tostring) == env.HANDOFF_ATTEMPT and
+            .head_sha == env.GITHUB_SHA and .event == "push" and .head_branch == "main" and .path == $workflow and
+            (.repository_id|tostring) == env.GITHUB_REPOSITORY_ID and .head_repository_id == .repository_id)' validation.json >/dev/null
+      - name: Require successful native jobs from this attempt
+        working-directory: ${{ runner.temp }}/cargo-producer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          jobs="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$HANDOFF_ATTEMPT/jobs?per_page=100"
+          gh api --paginate "$jobs" |
+            jq -se --slurpfile manifest validation.json '
+              ($manifest[0].policy.required_steps | keys | select(length > 0)) as $required |
+              [.[].jobs[]] | group_by(.name) |
+              map(select(length == 1) | .[0] | select(
+                .status == "completed" and .conclusion == "success" and .head_sha == env.GITHUB_SHA and
+                (.run_id|tostring) == env.GITHUB_RUN_ID and (.run_attempt|tostring) == env.HANDOFF_ATTEMPT
+              ) | .name) as $passed |
+              ($required - $passed) as $missing |
+              if $missing == [] then true
+              else error("Select Re-run all jobs. Missing successful jobs in this attempt: " + ($missing | join(", "))) end'
       - name: Sign original main validation evidence
-        id: validation
+        id: sign
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/cargo-promotion/validation.json
+          subject-path: ${{ runner.temp }}/cargo-producer/validation.json
           create-storage-record: false
-
       - name: Retain the original signature
         env:
-          VALIDATION_BUNDLE: ${{ steps.validation.outputs.bundle-path }}
-        run: cp "$VALIDATION_BUNDLE" "$RUNNER_TEMP/cargo-promotion/validation.sigstore.json"
-
+          BUNDLE: ${{ steps.sign.outputs.bundle-path }}
+        run: cp "$BUNDLE" "$RUNNER_TEMP/cargo-producer/validation.sigstore.json"
       - name: Upload signed validation evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-evidence-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/cargo-promotion/*
-          retention-days: 30
+          path: ${{ runner.temp }}/cargo-producer/
           if-no-files-found: error
+          retention-days: 30

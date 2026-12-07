@@ -48,6 +48,8 @@ Resume at [prepare the environment](RELEASING.md#1-prepare-the-environment) to c
 ## Recover after an unintended update
 
 Pause the release and inspect the installed `uv` version and changes to the checkout.
+The launcher checks that the bootstrap `uv` can run an isolated script outside the project and invoke an isolated `uv tool run`.
+If that check fails, put the `uv` version pinned in `pyproject.toml` on `PATH` before retrying the release command.
 
 ```bash
 uv --version
@@ -255,23 +257,35 @@ Set `RELEASE_COMMIT` to the full reviewed merge SHA. Locate the original tag-pus
 gh run list --workflow prepare-release.yml --event push --branch "$TAG" --commit "$RELEASE_COMMIT" --json databaseId,attempt,status,conclusion,url | cat
 ```
 
+If the runtime download fails, the original `prepare` job sets aside partial files and retries the same authenticated artifact ID and digest.
+A successful retry continues with the verified handoff in attempt one. If setup still fails before the writer starts, keep the original tag, run ID,
+runtime and handoff artifact IDs and digests, and job logs. Check the attempt-one steps and repository audit history for any writer or draft for that tag.
+Hold creation for manual reconciliation. RRT requires the original writer journal for later same-tag recovery.
+[Original writer recovery contract](https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/docs/PREPARING_DRAFTS.md#retry-and-recovery)
+
 For a failed writer, retain the original handoff, journal and captured target. Inspect the exact release ID after any uncertain write. Use the
 [authenticated draft recovery procedure][draft-recovery] to identify the existing draft.
 
 - If the original tag-push attempt succeeded and its receipt verifies, resume at [stage the prepared draft](RELEASING.md#3-stage-the-prepared-draft).
-- If that attempt failed, hold staging even after the draft ID is recovered. Keep the draft, handoff and recovered journal together.
-  Staging requires a receipt from a successful original tag-push attempt.
+- If the original writer lost the creation response, independently confirm the original draft ID and retain the original successful verification,
+  handoff and writer journal. Run `just release-stage --recover-draft "$WRITER_RUN_ID" "$ORIGINAL_RELEASE_ID"`, then `just release-benchmarks "$TAG"`.
+  After benchmark verification, pass the same `--recover-draft` arguments to `release-review` and `release-publish`.
+  Hold staging if the original provider records or draft identity cannot be verified.
 
 ## Recover staging and inspect the draft
 
-Run `just release-stage` from the original checkout and handoff. The journal reuses verified assets by their original IDs and resumes missing attachments.
+Retry staging from the original checkout and handoff. If the original writer succeeded, run `just release-stage`.
+For a recovered draft, repeat `just release-stage --recover-draft "$WRITER_RUN_ID" "$ORIGINAL_RELEASE_ID"` with the same IDs.
+The journal reuses verified assets by their original IDs and resumes missing attachments.
+The launcher selects the checkout's pinned uv and reopens its locked controller under `../release-handoffs/.controllers/` in each new shell.
 If the dependency digest differs, preserve the original journal and draft. Verify the dependency identities before retrying.
 Conflicting asset bytes or a different draft ID require reconciliation. Preserve the original preparation receipt and journal after an uncertain draft creation.
-[Authenticated draft recovery](https://github.com/acgetchell/research-repo-tools/blob/v0.3.5/docs/PREPARING_DRAFTS.md#retry-and-recovery)
+[Authenticated draft recovery](https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/docs/PREPARING_DRAFTS.md#retry-and-recovery)
 
 For an interrupted benchmark dispatch, reopen the original run with `just release-benchmarks "$TAG"`.
-If the response was lost, identify the original attempt-one run and complete `just release-benchmarks "$TAG" --recover-run "$RUN_ID"` before starting
-any rerun. Its retained input record must match the local journal. If a rerun has already started, hold and reconcile the original response.
+If the response was lost, identify the original attempt-one run and complete `just release-benchmarks "$TAG" --recover-run "$RUN_ID"`.
+Its retained input record must match the local journal. GitHub reruns fail explicitly because RRT accepts only the original dispatch attempt.
+If attempt one failed or a rerun has already started, keep the draft unpublished and reconcile the original run, transfer and receipt.
 Use the ID from the restored receipt with `gh run watch "$RUN_ID" --repo acgetchell/la-stack --exit-status`.
 Only a successful verification of the original transfer allows inspection and review to proceed.
 After an uncertain publication, inspect the captured release ID, title, notes and complete immutable inventory before continuing.
@@ -308,8 +322,8 @@ gh api "repos/{owner}/{repo}/releases/$RELEASE_ID" \
 
 - If the original mutable draft is intact, return to [review the draft](RELEASING.md#4-review-the-draft) before repeating publication.
 - If the original release is immutable and matches the reviewed inventory, inspect **Verify published GitHub release**.
-  If attempt one failed or its receipt is missing, hold the registry upload. Preserve the event run ID, logs, release ID, asset inventory and frozen
-  acceptance for reconciliation. Leave the verifier on attempt one. Rerunning it invalidates the event selection, even if a receipt already exists.
+  If attempt one failed or its receipt is missing, preserve the event run ID, logs, release ID, asset inventory and frozen
+  acceptance. For a setup failure before verification and receipt upload, use the [original event recovery procedure](#recover-cratesio-publication).
   After successful original verification with its retained receipt, resume at
   [dispatch publishing to crates.io](RELEASING.md#6-dispatch-and-approve-publishing-to-cratesio). If a dispatch already exists,
   [inspect that dispatch](#recover-cratesio-publication) to resume from its current state.
@@ -317,7 +331,20 @@ gh api "repos/{owner}/{repo}/releases/$RELEASE_ID" \
 
 ## Recover crates.io publication
 
-Wait for the original attempt-one published-event receipt. Preserve the frozen acceptance and the exact release crate.
+If the original published-event receipt is missing, inspect attempt one before reproducing the crate. The run must have completed with conclusion `failure`.
+A setup step before **Verify published release** must have failed, both **Verify published release** and **Retain published release receipt**
+must have been skipped, and the attempt must have no receipt artifact. Reconcile cancellations, timeouts and other outcomes with the original provider records.
+
+When these conditions hold, reproduce the crate from the exact tagged checkout using the pinned toolchain.
+Set `TARGET_DIR` to an absolute directory outside the checkout and `PUBLISHED_EVENT_RUN` to the original run ID.
+
+```bash
+just tools-run --tool cargo -- cargo package --locked --no-verify --package la-stack --target-dir "$TARGET_DIR"
+just release-recover-event "$TAG" --run-id "$PUBLISHED_EVENT_RUN" --target-dir "$TARGET_DIR"
+```
+
+Resume dispatch only after RRT authenticates the original event, immutable release and reproduced crate. A failure during verification itself
+requires reconciliation. Preserve the frozen acceptance and the exact release crate.
 If the receipt, accepted native evidence or immutable asset identities differ, hold the upload. A later CI run cannot replace that acceptance.
 
 - **Pending approval.** Run `just release-upload "$TAG"` and reopen the original deployment. Approve only the verified attempt.

@@ -16,15 +16,16 @@ from typing import TYPE_CHECKING, Any
 from research_repo_tools import release_assets, release_evidence, release_interfaces, release_validation
 from research_repo_tools.cli import main, parser
 from research_repo_tools.config import load
+from research_repo_tools.evidence import deterministic_json, sha256
 from research_repo_tools.process import run_command
+from research_repo_tools.release_assets import ReleaseTarget, serialize_release_target
 from research_repo_tools.release_interfaces import load_evidence_policy
-
-from tests.tooling.support_toolchain import TOOLING_REQUIREMENT
 
 if TYPE_CHECKING:
     import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+ISOLATED_RELEASE_PREFIX = ["-I", "-B", "-m", "research_repo_tools"]
 
 
 def run_bash_fixture(source: str, cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -36,9 +37,68 @@ def run_bash_fixture(source: str, cwd: Path, env: dict[str, str] | None = None) 
         return run_command("bash", ["--noprofile", "--norc", "-eu", "-o", "pipefail", script.as_posix()], cwd=cwd, env=environment, check=False)
 
 
-def run_asset_step(script: str, directory: Path, operation: str, *, expected_arguments: list[str] | None = None) -> int:
+def artifact_api_fixture(prefix: str, *, workflow: str, event: str, ref: str) -> tuple[str, dict[str, str]]:
+    """Model the GitHub API responses consumed by RRT's rendered artifact checks."""
+    workflow_path = f".github/workflows/{workflow}"
+    branch = ref.split("/", 2)[-1]
+    repository = {"id": 42, "full_name": REPOSITORY}
+    identity = {"id": 101, "head_sha": COMMIT, "head_branch": branch}
+    run = {**identity, "repository": repository, "head_repository": repository, "event": event, "run_attempt": 2, "path": workflow_path}
+    digest = "a" * 64
+    artifact = {
+        "id": 301,
+        "name": f"{prefix}-101-2",
+        "expired": False,
+        "size_in_bytes": 256,
+        "digest": f"sha256:{digest}",
+        "workflow_run": {**identity, "repository_id": 42, "head_repository_id": 42},
+    }
+    env = {
+        "GITHUB_REPOSITORY": REPOSITORY,
+        "GITHUB_REPOSITORY_ID": "42",
+        "GITHUB_RUN_ID": "101",
+        "GITHUB_RUN_ATTEMPT": "2",
+        "GITHUB_SHA": COMMIT,
+        "GITHUB_REF": ref,
+        "GITHUB_REF_NAME": branch,
+        "GITHUB_EVENT_NAME": event,
+        "GITHUB_WORKFLOW_REF": f"{REPOSITORY}/{workflow_path}@{ref}",
+        "HANDOFF_ATTEMPT": "2",
+        "HANDOFF_DIGEST": digest,
+        "HANDOFF_ID": "301",
+        "HANDOFF_PREFIX": prefix,
+        "FIXTURE_RUN": json.dumps(run),
+        "FIXTURE_ARTIFACT": json.dumps(artifact),
+    }
+    script = """gh() {
+        case "$1 $2" in
+          "api repos/$GITHUB_REPOSITORY/actions/runs/101") echo "$FIXTURE_RUN" ;;
+          "api repos/$GITHUB_REPOSITORY/actions/artifacts/301") echo "$FIXTURE_ARTIFACT" ;;
+          *) return 2 ;;
+        esac
+    }
+    """
+    return script, env
+
+
+def staged_transfer(target: ReleaseTarget, files: dict[str, bytes]) -> bytes:
+    """Describe the independently staged files and original asset IDs."""
+    inputs = {name: {"size": len(data), "sha256": sha256(data)} for name, data in files.items()}
+    return deterministic_json(
+        {
+            "schema": "research-repo-tools/release-asset-batch/v1",
+            "state": "complete",
+            "target": json.loads(serialize_release_target(target)),
+            "inputs": inputs,
+            "assets": {name: {**values, "id": i} for i, (name, values) in enumerate(inputs.items(), 1)},
+            "dependencies_sha256": "b" * 64,
+        }
+    )
+
+
+def run_release_step(script: str, directory: Path, command: tuple[str, str], *, expected_arguments: list[str] | None = None) -> int:
     """Execute the workflow's Bash guards and replay its exact arguments with the installed CLI."""
-    shell = "uv() { printf '%s\\0' \"$@\"; }\n" + script
+    shell = "python() { printf '%s\\0' \"$@\"; }\n" + script
     result = run_bash_fixture(shell, directory)
     if result.returncode:
         assert not result.stdout, "workflow invoked the release command before rejecting its inputs"
@@ -46,25 +106,10 @@ def run_asset_step(script: str, directory: Path, operation: str, *, expected_arg
         return result.returncode
     arguments = result.stdout.split("\0")
     assert arguments.pop() == ""
-    prefix = [
-        "run",
-        "--no-config",
-        "--no-project",
-        "--isolated",
-        "--no-cache",
-        "--python",
-        "3.15",
-        "--with",
-        TOOLING_REQUIREMENT,
-        "python",
-        "-I",
-        "-m",
-        "research_repo_tools",
-    ]
-    assert arguments[: len(prefix) + 3] == [*prefix, "release", "assets", operation]
+    assert arguments[: len(ISOLATED_RELEASE_PREFIX) + 3] == [*ISOLATED_RELEASE_PREFIX, "release", *command]
     if expected_arguments is not None:
-        assert arguments[len(prefix) + 3 :] == expected_arguments
-    return main(["--root", str(directory), *arguments[len(prefix) :]])
+        assert arguments[len(ISOLATED_RELEASE_PREFIX) + 3 :] == expected_arguments
+    return main(["--root", str(directory), *arguments[len(ISOLATED_RELEASE_PREFIX) :]])
 
 
 REPOSITORY = "acgetchell/la-stack"
@@ -83,7 +128,11 @@ NATIVE_GATES = (
     ("prepare (ubuntu-latest)", ("Set up declared tools", "Run CI policy checks"), 201),
     ("prepare (macos-latest)", ("Set up declared tools", "Run CI policy checks"), 202),
     ("prepare (windows-latest)", ("Set up declared tools", "Run CI policy checks"), 203),
-    ("release-package", ("Verify default and exact Cargo packages", "Verify the uploaded package handoff"), 204),
+    (
+        "release-package",
+        ("Verify default and exact Cargo packages", "Prepare signing inputs from the validated package", "Retain original package and validation manifest"),
+        204,
+    ),
     *(
         (f"native-{stage} ({platform})", ("Set up declared tools", "Run native validation"), 206 + platform_index * 4 + stage_index)
         for platform_index, platform in enumerate(("ubuntu-latest", "macos-latest", "windows-latest"))
@@ -95,6 +144,7 @@ SIGNING_STEPS = (
     "Require the verified package producer",
     "Download the verified package artifact",
     "Capture successful native validation identities",
+    "Require successful native jobs from this attempt",
     "Sign original main validation evidence",
     "Upload signed validation evidence",
 )
@@ -242,13 +292,13 @@ class EvidenceProvider:
         self.gh_calls.append(args)
         return self.signature_text if self.signature_text is not None else json.dumps(self.signature)
 
-    def download(self, repository: str, artifact: dict[str, Any], directory: Path, names: tuple[str, ...], **bounds: int) -> None:
+    def download(self, repository: str, artifact: dict[str, Any], directory: Path, names: tuple[str, ...], **options: int | None) -> None:
         """Write the independently authored evidence and signature fixture."""
         # ZIP authentication and extraction are covered by the shared package.
         # Supply the manifest, signature bundle and original archived crate.
         self.downloads.append((repository, deepcopy(artifact), directory, names))
         assert names == ("validation.json", "validation.sigstore.json", CRATE)
-        assert bounds == {"max_bytes": 32 * 1024 * 1024, "max_expanded_bytes": 32 * 1024 * 1024}
+        assert options == {"max_bytes": 32 * 1024 * 1024, "max_expanded_bytes": 32 * 1024 * 1024, "backup": None}
         directory.mkdir()
         (directory / CRATE).write_bytes(self.crate)
         payload = self.document_text if self.document_text is not None else json.dumps(self.document)

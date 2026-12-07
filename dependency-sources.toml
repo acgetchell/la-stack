@@ -15,13 +15,11 @@ release-owned = [ ".", "benches/comparison" ]
 [sources.tooling]
 project = "python"
 package = "research-repo-tools"
-github = "acgetchell/research-repo-tools"
-commit = "7f664c0c9dad055f8d746161375b47a0eba6b243"
-directory = "."
+version = "0.3.6"
 
 # Native payload pins follow research-repo-tools v0.2.7's actionlint policy.
 [source-builds]
-packages = [ "actionlint-py", "pyyaml", "ruamel-yaml-clib" ]
+packages = [ "actionlint-py", "pyyaml" ]
 group = "build"
 
 [[source-builds.external]]

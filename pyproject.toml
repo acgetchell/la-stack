@@ -114,11 +114,11 @@ build = [
     "cython==3.3.2",
     "hatchling==1.33.0",
     "requests==2.34.2",
-    "semver==3.2.0",
+    "semver==3.2.1",
     "setuptools==84.2.1",
     "wheel==0.48.0",
 ]
-tooling = [ "research-repo-tools[python-tools,semgrep]==0.3.5" ]
+tooling = [ "research-repo-tools[python-tools,semgrep]==0.3.6" ]
 dev = [
     { include-group = "tooling" },
     "actionlint-py==1.7.12.25",
@@ -140,13 +140,13 @@ osv-scanner = "2.7.1"
 
 [tool.research-repo-tools.toolchain.cargo]
 cargo-edit = "0.13.14"
-cargo-llvm-cov = "0.9.3"
+cargo-llvm-cov = "0.9.4"
 cargo-machete = "0.10.1"
 cargo-nextest = "0.9.152"
 clippy-sarif = "0.8.0"
-dprint = "0.66.1"
+dprint = "0.66.2"
 git-cliff = "2.14.2"
-rumdl = "0.3.10"
+rumdl = "0.3.11"
 sarif-fmt = "0.8.0"
 taplo-cli = "0.10.0"
 typos-cli = "1.53.0"
@@ -220,7 +220,7 @@ cwd = "."
 timeout = 120
 
 [tool.uv.sources]
-research-repo-tools = { git = "https://github.com/acgetchell/research-repo-tools.git", rev = "7f664c0c9dad055f8d746161375b47a0eba6b243" }
+
 
 [tool.uv.dependency-groups]
 tooling = { requires-python = ">=3.15" }

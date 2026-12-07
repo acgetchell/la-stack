@@ -284,7 +284,7 @@ the measurement, report and README policies. Installed `performance prepare`,
 `release` and `readme` commands own those separately retriable phases.
 RRT's `performance release --owner` and `performance capture` commands own acquisition,
 checkpoint recovery and pre-promotion capture. RRT also owns final acceptance, archive derivation and staging.
-`tooling/release_candidate.py` verifies the staged benchmark and signed Cargo assets against the dispatched target.
+The hosted benchmark workflow uses RRT to verify the staged archive and crate against the original dispatch and signed CI artifact.
 `tests/tooling/test_candidate_transfer.py` exercises actual privileged workflow
 blocks and exact selection/credential boundaries.
 `tests/tooling/test_release_flow.py` exercises canonical dispatch and automated
