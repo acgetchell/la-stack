@@ -56,6 +56,14 @@ def test_hosted_release_jobs_install_the_runtime_recorded_from_the_lock(filename
         for step in names:
             observed = actual[step].copy()
             shipped = expected[step].copy()
+            if filename == "prepare-release.yml" and step == "Download the authenticated runtime bundle":
+                assert observed.pop("id") == "runtime-download"
+                assert observed.pop("continue-on-error") is True
+                retry = actual["Retry the authenticated runtime download"]
+                assert retry["if"] == "steps.runtime-download.outcome == 'failure'"
+                assert retry["uses"] == shipped["uses"]
+                assert retry["with"] == shipped["with"]
+                assert "continue-on-error" not in retry
             for definition in (observed, shipped):
                 if "run" in definition:
                     # Allow wrapping of shell arguments and jq conditionals for the YAML line limit.
@@ -437,7 +445,7 @@ def test_actual_writer_creates_once_and_retains_exact_draft(
 def test_release_launcher_selects_the_manifest_uv_and_preserves_arguments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_pinned_uv: bool) -> None:
     arguments = ["release-stage", "", (tmp_path / "a target's $literal.json").as_posix(), "renewed-ci"]
     script = tmp_path / "launch.py"
-    script.write_text(dry_run(ROOT, "release-run", arguments).stderr, encoding="utf-8")
+    script.write_text(dry_run(ROOT, "release-run", arguments, env=os.environ | {"JUST_NO_DEPS": "true"}).stderr, encoding="utf-8")
     monkeypatch.chdir(ROOT)
     monkeypatch.setattr(sys, "argv", [str(script), *arguments])
     pin = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"]["required-version"]
@@ -448,7 +456,7 @@ def test_release_launcher_selects_the_manifest_uv_and_preserves_arguments(tmp_pa
     def observed(args: list[str], *, text: bool) -> str:
         assert args == ["uv", "--version"]
         assert text
-        return f"uv {pin[2:] if use_pinned_uv else '0.1.0'}"
+        return f"uv {pin[2:] if use_pinned_uv else '0.13.12'}"
 
     def launch(args: list[str]) -> subprocess.CompletedProcess[None]:
         prefix = [] if use_pinned_uv else ["uv", "tool", "run", "--no-config", "--isolated", "--from", f"uv{pin}", "--"]
@@ -460,6 +468,16 @@ def test_release_launcher_selects_the_manifest_uv_and_preserves_arguments(tmp_pa
     with pytest.raises(SystemExit) as failure:
         runpy.run_path(str(script), run_name="__main__")
     assert failure.value.code == 17
+
+
+def test_release_launcher_explains_incompatible_bootstrap_uv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    uv = tmp_path / "uv"
+    uv.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo "uv 0.2.29"; exit 0; fi\nexit 2\n', encoding="utf-8", newline="\n")
+    uv.chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join((str(tmp_path), os.environ["PATH"])))
+    result = run_command("just", ["release-run", "--exec-uv", "", "--version"], cwd=ROOT, check=False)
+    assert result.returncode != 0
+    assert "Put the uv pinned in pyproject.toml on PATH" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -511,6 +529,28 @@ def test_draft_workflow_keeps_the_writer_isolated_and_recovery_explicit() -> Non
     assert "draft-state/*" in writer["steps"][-1]["with"]["path"]
     assert "draft-state/draft-receipt.json" in writer["steps"][-2]["with"]["path"]
     assert all(step.get("with", {}).get("enable-cache", False) is False for step in writer["steps"])
+
+
+def test_draft_runtime_retry_sets_aside_partial_download_before_install(tmp_path: Path) -> None:
+    steps = yaml.safe_load(WORKFLOW.read_bytes())["jobs"]["prepare"]["steps"]
+    names = [step.get("name") for step in steps]
+    download = names.index("Download the authenticated runtime bundle")
+    assert names[download + 1 : download + 4] == [
+        "Set aside a partial runtime download",
+        "Retry the authenticated runtime download",
+        "Install the producer's exact runtime wheels",
+    ]
+    cleanup = steps[download + 1]
+    assert cleanup["if"] == "steps.runtime-download.outcome == 'failure'"
+    partial = tmp_path / "runtime-bundle"
+    partial.mkdir()
+    (partial / "partial.whl").write_bytes(b"interrupted")
+    env = {"RUNNER_TEMP": tmp_path.as_posix()}
+    result = run_bash_fixture(cleanup["run"], tmp_path, env)
+    assert result.returncode == 0, result.stderr
+    assert not partial.exists()
+    assert (tmp_path / "failed-runtime-bundle" / "partial.whl").read_bytes() == b"interrupted"
+    assert run_bash_fixture(cleanup["run"], tmp_path, env).returncode == 0
 
 
 def test_draft_workflow_avoids_actionlint_prestart_pipe_deadlock() -> None:

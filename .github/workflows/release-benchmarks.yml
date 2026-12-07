@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   runtime:
-    if: github.repository == 'acgetchell/la-stack' && github.actor == 'acgetchell' && github.triggering_actor == 'acgetchell' && github.run_attempt == '1'
+    if: github.repository == 'acgetchell/la-stack' && github.actor == 'acgetchell' && github.triggering_actor == 'acgetchell'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -38,6 +38,12 @@ jobs:
       runtime-policy: ${{ steps.runtime.outputs.digest }}
       runtime-uv: ${{ steps.runtime.outputs.uv }}
     steps:
+      - name: Reject reruns of the original benchmark dispatch
+        if: github.run_attempt != '1'
+        shell: bash
+        run: |
+          echo 'Only attempt 1 can verify this benchmark transfer. Preserve the dispatch receipt and reconcile the original run.' >&2
+          exit 1
       - name: Record original benchmark dispatch inputs
         env:
           RELEASE_TAG: ${{ inputs.tag }}
@@ -108,6 +114,12 @@ jobs:
       artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
       attempt: ${{ github.run_attempt }}
     steps:
+      - name: Reject reruns of the original benchmark dispatch
+        if: github.run_attempt != '1'
+        shell: bash
+        run: |
+          echo 'Only attempt 1 can verify this benchmark transfer. Preserve the dispatch receipt and reconcile the original run.' >&2
+          exit 1
       - name: Authenticate the original runtime producer
         shell: bash
         env:
@@ -203,6 +215,12 @@ jobs:
       checks: read
       actions: read
     steps:
+      - name: Reject reruns of the original benchmark dispatch
+        if: github.run_attempt != '1'
+        shell: bash
+        run: |
+          echo 'Only attempt 1 can verify this benchmark transfer. Preserve the dispatch receipt and reconcile the original run.' >&2
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}

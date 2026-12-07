@@ -169,7 +169,7 @@ def test_scientific_inventory_detects_a_nonsentinel_omission(tmp_path: Path, dec
         assert_scientific_inventory(tmp_path)
 
 
-def test_workflow_reuses_original_acquisition_and_isolates_write_credentials() -> None:
+def test_workflow_reuses_original_acquisition_and_isolates_write_credentials(tmp_path: Path) -> None:
     workflow = yaml.safe_load(WORKFLOW.read_bytes())
     assert set(workflow[True]) == {"workflow_dispatch"}
     assert set(workflow[True]["workflow_dispatch"]["inputs"]) == {"tag", "transfer", "digest"}
@@ -177,7 +177,14 @@ def test_workflow_reuses_original_acquisition_and_isolates_write_credentials() -
     jobs = workflow["jobs"]
     assert set(jobs) == {"runtime", "fetch", "verify"}
     runtime, fetch, verify = (jobs[name] for name in ("runtime", "fetch", "verify"))
-    assert "github.run_attempt == '1'" in runtime["if"]
+    assert "run_attempt" not in runtime["if"]
+    for job in (runtime, fetch, verify):
+        guard = job["steps"][0]
+        assert guard["if"] == "github.run_attempt != '1'"
+        assert guard == runtime["steps"][0]
+    rejected = run_bash_fixture(runtime["steps"][0]["run"], tmp_path, {"GITHUB_RUN_ATTEMPT": "2"})
+    assert rejected.returncode == 1
+    assert "reconcile the original run" in rejected.stderr
     assert "github.triggering_actor == 'acgetchell'" in runtime["if"]
     assert runtime["permissions"] == {"contents": "read"}
     assert "benchmark-dispatch.json" in yaml.safe_dump(runtime)
@@ -186,7 +193,7 @@ def test_workflow_reuses_original_acquisition_and_isolates_write_credentials() -
     assert all("checkout@" not in step.get("uses", "") and not step.get("uses", "").startswith("./") for step in fetch["steps"])
     assert verify["needs"] == ["fetch", "runtime"]
     assert verify["permissions"] == {"contents": "read", "checks": "read", "actions": "read"}
-    checkout = verify["steps"][0]
+    checkout = verify["steps"][1]
     assert checkout["with"] == {"ref": "${{ github.sha }}", "fetch-depth": 0, "persist-credentials": False}
     steps = {step.get("name"): step for step in verify["steps"]}
     candidate = steps["Download exact candidate input"]["with"]

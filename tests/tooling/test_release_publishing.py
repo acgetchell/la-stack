@@ -263,7 +263,7 @@ def test_main_ci_seals_only_complete_native_and_cargo_validation() -> None:
     assert signer["Upload signed validation evidence"]["with"]["name"] == "release-evidence-${{ github.run_id }}-${{ github.run_attempt }}"
 
 
-@pytest.mark.parametrize("mismatch", ["none", "missing-id", "several-ids", "producer-attempt", "current-attempt", "digest"])
+@pytest.mark.parametrize("mismatch", ["none", "missing-id", "several-ids", "producer-attempt", "current-attempt", "digest", "artifact-commit"])
 def test_signer_checks_original_identity_before_attestation(tmp_path: Path, mismatch: str) -> None:
     workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_bytes())
     signer = {step["name"]: step for step in workflow["jobs"]["release-evidence"]["steps"]}
@@ -281,6 +281,11 @@ def test_signer_checks_original_identity_before_attestation(tmp_path: Path, mism
     elif mismatch == "digest":
         env["HANDOFF_DIGEST"] = "b" * 64
         expected_error = "Producer artifact digest changed"
+    elif mismatch == "artifact-commit":
+        artifact = json.loads(env["FIXTURE_ARTIFACT"])
+        artifact["workflow_run"]["head_sha"] = "d" * 40
+        env["FIXTURE_ARTIFACT"] = json.dumps(artifact)
+        expected_error = "Producer artifact belongs to a different run"
     guard = run_bash_fixture(provider + signer["Require the verified package producer"]["run"], tmp_path, env)
     if expected_error:
         assert guard.returncode != 0
@@ -402,15 +407,16 @@ def test_main_ci_creates_no_release_evidence_for_development_pins(tmp_path: Path
     assert args[11] == "research-repo-tools"
     status = main(["--root", str(REPO_ROOT), *args[12:]])
     assert status == (1 if source == "rejected" else 0)
-    data = output.read_bytes()
-    assert data.startswith(b"prior=value\n")
+    records = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+    assert records["prior"] == "value"
     if source == "published":
-        assert b"eligible=true" in data
+        assert records["eligible"] == "true"
+        assert records["package"] == archive.name
         assert (handoff / archive.name).read_bytes() == archive.read_bytes()
         assert (handoff / "validation.json").read_bytes() == manifest
     else:
         assert not handoff.exists()
-        assert (b"eligible=false" in data) == (source == "development")
+        assert records.get("eligible") == ("false" if source == "development" else None)
 
 
 @pytest.mark.parametrize("outcome", ["visible", "captured-target", "replacement-target", "draft", "missing-asset", "incomplete-asset", "absent-version"])

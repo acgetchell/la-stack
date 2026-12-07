@@ -58,6 +58,12 @@ _ensure-gh:
 _ensure-jq:
     @command -v jq >/dev/null || { echo "jq is required on PATH." >&2; exit 1; }
 
+# Check the release bootstrap before Just starts its isolated Python script.
+_ensure-release-uv:
+    @uv run --no-config --no-project --isolated --python ">=3.11,<4" --help >/dev/null 2>&1 && \
+        uv tool run --no-config --isolated --from uv --help >/dev/null 2>&1 || \
+        { echo "release-run requires uv with isolated run and tool run support. Put the uv pinned in pyproject.toml on PATH." >&2; exit 1; }
+
 _ensure-shellcheck: _ensure-uv
     uv run --locked shellcheck --version >/dev/null
 
@@ -616,7 +622,7 @@ release-review tag *args:
 [env("RRT_RELEASE_VIRTUAL_ENV", env("VIRTUAL_ENV", ""))]
 [positional-arguments]
 [script("uv", "run", "--no-config", "--no-project", "--isolated", "--python", ">=3.11,<4", "python", "-I")]
-release-run +args:
+release-run +args: _ensure-release-uv
     import os, re, subprocess, sys, tomllib
     with open("pyproject.toml", "rb") as manifest:
         tool = tomllib.load(manifest).get("tool")

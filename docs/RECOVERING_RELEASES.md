@@ -48,6 +48,8 @@ Resume at [prepare the environment](RELEASING.md#1-prepare-the-environment) to c
 ## Recover after an unintended update
 
 Pause the release and inspect the installed `uv` version and changes to the checkout.
+The launcher checks that the bootstrap `uv` can run an isolated script outside the project and invoke an isolated `uv tool run`.
+If that check fails, put the `uv` version pinned in `pyproject.toml` on `PATH` before retrying the release command.
 
 ```bash
 uv --version
@@ -255,6 +257,12 @@ Set `RELEASE_COMMIT` to the full reviewed merge SHA. Locate the original tag-pus
 gh run list --workflow prepare-release.yml --event push --branch "$TAG" --commit "$RELEASE_COMMIT" --json databaseId,attempt,status,conclusion,url | cat
 ```
 
+If the runtime download fails, the original `prepare` job sets aside partial files and retries the same authenticated artifact ID and digest.
+A successful retry continues with the verified handoff in attempt one. If setup still fails before the writer starts, keep the original tag, run ID,
+runtime and handoff artifact IDs and digests, and job logs. Check the attempt-one steps and repository audit history for any writer or draft for that tag.
+Hold creation for manual reconciliation. RRT requires the original writer journal for later same-tag recovery.
+[Original writer recovery contract](https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/docs/PREPARING_DRAFTS.md#retry-and-recovery)
+
 For a failed writer, retain the original handoff, journal and captured target. Inspect the exact release ID after any uncertain write. Use the
 [authenticated draft recovery procedure][draft-recovery] to identify the existing draft.
 
@@ -275,8 +283,9 @@ Conflicting asset bytes or a different draft ID require reconciliation. Preserve
 [Authenticated draft recovery](https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/docs/PREPARING_DRAFTS.md#retry-and-recovery)
 
 For an interrupted benchmark dispatch, reopen the original run with `just release-benchmarks "$TAG"`.
-If the response was lost, identify the original attempt-one run and complete `just release-benchmarks "$TAG" --recover-run "$RUN_ID"` before starting
-any rerun. Its retained input record must match the local journal. If a rerun has already started, hold and reconcile the original response.
+If the response was lost, identify the original attempt-one run and complete `just release-benchmarks "$TAG" --recover-run "$RUN_ID"`.
+Its retained input record must match the local journal. GitHub reruns fail explicitly because RRT accepts only the original dispatch attempt.
+If attempt one failed or a rerun has already started, keep the draft unpublished and reconcile the original run, transfer and receipt.
 Use the ID from the restored receipt with `gh run watch "$RUN_ID" --repo acgetchell/la-stack --exit-status`.
 Only a successful verification of the original transfer allows inspection and review to proceed.
 After an uncertain publication, inspect the captured release ID, title, notes and complete immutable inventory before continuing.
