@@ -16,10 +16,14 @@ concurrency:
 
 jobs:
   verify:
-    if: github.repository == 'acgetchell/la-stack'
+    if: github.repository == 'acgetchell/la-stack' && github.run_attempt == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
+      runtime-id: ${{ steps.runtime-artifact.outputs.artifact-id }}
+      runtime-digest: ${{ steps.runtime-artifact.outputs.artifact-digest }}
+      runtime-policy: ${{ steps.runtime.outputs.digest }}
+      runtime-uv: ${{ steps.runtime.outputs.uv }}
       commit: ${{ steps.source.outputs.commit }}
       artifact-id: ${{ steps.handoff.outputs.artifact-id }}
       artifact-digest: ${{ steps.handoff.outputs.artifact-digest }}
@@ -37,6 +41,26 @@ jobs:
           tool: cargo
       - name: Prepare native dependency provenance
         run: just release-dependency-builds
+      - name: Record and test the minimal locked runtime
+        id: runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/runtime-bundle"
+          uv run --locked --no-sync research-repo-tools release runtime record --consumer --project . --output "$bundle"
+          digest=$(sha256sum "$bundle/runtime.json" | cut -d' ' -f1)
+          uv run --locked --no-sync research-repo-tools release runtime install --policy "$bundle/runtime.json" --sha256 "$digest" \
+            --directory "$RUNNER_TEMP/test-runtime"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          uv --version | awk '{print "uv=" $2}' >> "$GITHUB_OUTPUT"
+      - name: Retain reviewed wheels and source-build evidence
+        id: runtime-artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-runtime-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-bundle/
+          if-no-files-found: error
+          retention-days: 30
       - name: Verify tagged source and freeze native evidence and notes
         id: source
         env:
@@ -51,10 +75,7 @@ jobs:
           [[ "$commit" == "$GITHUB_SHA" && "$(git --no-pager rev-parse HEAD)" == "$commit" ]]
           git --no-pager merge-base --is-ancestor "$commit" origin/main
           mkdir "$RUNNER_TEMP/handoff"
-          runtime=(uv run --no-config --no-project --isolated --no-cache --python 3.15
-            --with 'research-repo-tools @ git+https://github.com/acgetchell/research-repo-tools.git@7f664c0c9dad055f8d746161375b47a0eba6b243'
-            python -I -m research_repo_tools)
-          "${runtime[@]}" --root "$GITHUB_WORKSPACE" release assets plan \
+          "$RUNNER_TEMP/test-runtime/bin/python" -I -B -m research_repo_tools --root "$GITHUB_WORKSPACE" release assets plan \
             tooling/release-evidence.toml --repository "$GITHUB_REPOSITORY" \
             --event "$GITHUB_EVENT_NAME" --tag "$RELEASE_TAG" --commit "$commit" \
             --output "$RUNNER_TEMP/handoff/handoff.json" --github-output "$GITHUB_OUTPUT"
@@ -69,19 +90,83 @@ jobs:
 
   prepare:
     needs: verify
+    env:
+      HANDOFF_PREFIX: release-runtime
+      HANDOFF_ATTEMPT: ${{ needs.verify.outputs.validated-attempt }}
+      HANDOFF_ID: ${{ needs.verify.outputs.runtime-id }}
+      HANDOFF_DIGEST: ${{ needs.verify.outputs.runtime-digest }}
+      RUNTIME_DIGEST: ${{ needs.verify.outputs.runtime-policy }}
+      RUNTIME_UV: ${{ needs.verify.outputs.runtime-uv }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       actions: read
       contents: write
     steps:
-      # No checkout, local action, project environment or handoff code executes here.
-      - name: Install trusted package runner
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Authenticate the original runtime producer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$HANDOFF_ID" =~ ^[1-9][0-9]*$ && "$HANDOFF_DIGEST" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid producer artifact ID or digest' >&2; exit 1; }
+          [[ "$HANDOFF_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]] || {
+            echo 'Producer attempt changed' >&2
+            if [[ "$HANDOFF_PREFIX" == cargo-producer ]]; then
+              echo 'Select Re-run all jobs so the Cargo package producer also runs in this attempt.' >&2
+            fi
+            exit 1
+          }
+          workflow=${GITHUB_WORKFLOW_REF#"$GITHUB_REPOSITORY/"}
+          workflow=${workflow%"@$GITHUB_REF"}
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" |
+            jq -e --arg path "$workflow" '
+              if (.id|tostring) != env.GITHUB_RUN_ID or (.run_attempt|tostring) != env.HANDOFF_ATTEMPT then error("Producer run or attempt changed")
+              elif (.path != $path and .path != ($path + "@" + env.GITHUB_REF_NAME) and .path != ($path + "@" + env.GITHUB_REF)) or
+                .event != env.GITHUB_EVENT_NAME or .head_sha != env.GITHUB_SHA or .head_branch != env.GITHUB_REF_NAME
+              then error("Producer workflow, event or ref changed")
+              elif .repository.full_name != env.GITHUB_REPOSITORY or .head_repository.full_name != env.GITHUB_REPOSITORY or
+                (.repository.id|tostring) != env.GITHUB_REPOSITORY_ID or .head_repository.id != .repository.id then error("Producer repository changed")
+              else true end' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$HANDOFF_ID" |
+            jq -e 'if (.id|tostring) != env.HANDOFF_ID or .name != (env.HANDOFF_PREFIX + "-" + env.GITHUB_RUN_ID + "-" + env.HANDOFF_ATTEMPT)
+                then error("Producer artifact ID or name changed")
+              elif .expired != false or (.size_in_bytes|type) != "number" or .size_in_bytes <= 0 then error("Producer artifact is expired or empty")
+              elif .digest != ("sha256:" + env.HANDOFF_DIGEST) then error("Producer artifact digest changed")
+              elif (.workflow_run | (.id|tostring) != env.GITHUB_RUN_ID or .head_sha != env.GITHUB_SHA or .head_branch != env.GITHUB_REF_NAME or
+                (.repository_id|tostring) != env.GITHUB_REPOSITORY_ID or .head_repository_id != .repository_id)
+              then error("Producer artifact belongs to a different run")
+              else true end' >/dev/null
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
-          version: "0.13.9"
+          version: ${{ env.RUNTIME_UV }}
           enable-cache: false
           cache-python: false
+      - name: Download the authenticated runtime bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ env.HANDOFF_ID }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: ${{ runner.temp }}/runtime-bundle
+      - name: Install the producer's exact runtime wheels
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/runtime-bundle"
+          [[ "$RUNTIME_DIGEST" =~ ^[a-f0-9]{64}$ ]] || exit 1
+          [[ "$(sha256sum < "$bundle/runtime.json" | cut -d' ' -f1)" == "$RUNTIME_DIGEST" ]] || exit 1
+          jq -ber '.packages[] | "\(.name)==\(.version) --hash=sha256:\(.sha256)"' "$bundle/runtime.json" |
+            cmp - "$bundle/requirements.txt"
+          python=$(jq -er '.context | (.python | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))) +
+            (if (.abi | test("^(cpython-|cp)[0-9]+[a-z]*t[a-z]*(-|$)")) then "t" else "" end)' "$bundle/runtime.json")
+          uv venv --no-config --managed-python --python "$python" "$RUNNER_TEMP/release-tools"
+          uv pip sync --offline --no-config --no-cache --no-index --no-build --require-hashes --strict --link-mode copy \
+            --find-links "$bundle" --python "$RUNNER_TEMP/release-tools/bin/python" "$bundle/requirements.txt"
+          "$RUNNER_TEMP/release-tools/bin/python" -I -B -m research_repo_tools release runtime verify \
+            --policy "$bundle/runtime.json" --sha256 "$RUNTIME_DIGEST" --environment "$RUNNER_TEMP/release-tools"
+          echo "$RUNNER_TEMP/release-tools/bin" >> "$GITHUB_PATH"
       - name: Authenticate handoff and prepare the unpublished draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -111,9 +196,7 @@ jobs:
             exit 1
           fi
           printf '%s' "$HANDOFF_POLICY" > handoff-policy.toml
-          uv run --no-config --no-project --isolated --no-cache --python 3.15 \
-            --with 'research-repo-tools @ git+https://github.com/acgetchell/research-repo-tools.git@7f664c0c9dad055f8d746161375b47a0eba6b243' \
-            python -I -m research_repo_tools \
+          python -I -B -m research_repo_tools \
             release assets prepare-authenticated handoff-policy.toml \
             --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT" \
             --run-id "$GITHUB_RUN_ID" --attempt 1 --artifact-id "$HANDOFF_ID" --artifact-sha256 "$HANDOFF_SHA256" \

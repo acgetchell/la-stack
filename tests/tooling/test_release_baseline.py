@@ -4,17 +4,20 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 import yaml
 from research_repo_tools.criterion_inventory import CriterionInventory, load_discovery, serialize_inventory
 from research_repo_tools.process import run_command
 
-from tests.tooling.support_toolchain import TOOLING_REQUIREMENT
+from tests.tooling.support_evidence import artifact_api_fixture, run_bash_fixture
+
+if TYPE_CHECKING:
+    import subprocess
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github/workflows/release-benchmarks.yml"
@@ -72,20 +75,6 @@ def verify_saved(root: Path) -> subprocess.CompletedProcess[str]:
         ["--no-deps", "--justfile", str(REPO_ROOT / "justfile"), "--working-directory", str(root), "bench-release-check", BASELINE, "target/criterion"],
         env={**os.environ, "UV_NO_SYNC": "1", "UV_PROJECT_ENVIRONMENT": sys.prefix},
         check=False,
-    )
-
-
-def run_shell(script: str, cwd: Path, extra_env: dict[str, str], *, timeout: int = 30) -> subprocess.CompletedProcess[str]:
-    bash = shutil.which("bash")
-    assert bash is not None
-    return subprocess.run(  # noqa: S603 - run only checked-in workflow shell in an isolated fixture.
-        [bash, "--noprofile", "--norc", "-c", script],
-        cwd=cwd,
-        env={**{key: value for key, value in os.environ.items() if key not in {"BASH_ENV", "SHELLOPTS", "BASHOPTS"}}, **extra_env},
-        capture_output=True,
-        encoding="utf-8",
-        check=False,
-        timeout=timeout,
     )
 
 
@@ -186,26 +175,25 @@ def test_workflow_reuses_original_acquisition_and_isolates_write_credentials() -
     assert set(workflow[True]["workflow_dispatch"]["inputs"]) == {"tag", "transfer", "digest"}
     assert workflow["concurrency"]["cancel-in-progress"] is False
     jobs = workflow["jobs"]
-    assert set(jobs) == {"fetch", "verify"}
-    fetch, verify = jobs["fetch"], jobs["verify"]
-    assert fetch["permissions"] == {"contents": "write"}
-    assert verify["needs"] == "fetch"
-    assert verify["permissions"] == {"contents": "read", "checks": "read", "actions": "read"}
-    assert "github.triggering_actor == 'acgetchell'" in fetch["if"]
+    assert set(jobs) == {"runtime", "fetch", "verify"}
+    runtime, fetch, verify = (jobs[name] for name in ("runtime", "fetch", "verify"))
+    assert "github.run_attempt == '1'" in runtime["if"]
+    assert "github.triggering_actor == 'acgetchell'" in runtime["if"]
+    assert runtime["permissions"] == {"contents": "read"}
+    assert "benchmark-dispatch.json" in yaml.safe_dump(runtime)
+    assert fetch["needs"] == "runtime"
+    assert fetch["permissions"] == {"actions": "read", "contents": "write"}
     assert all("checkout@" not in step.get("uses", "") and not step.get("uses", "").startswith("./") for step in fetch["steps"])
-    assert fetch["steps"][0]["with"]["enable-cache"] is False
-    steps = verify["steps"]
-    assert steps[0]["with"] == {"ref": "${{ github.sha }}", "fetch-depth": 0, "persist-credentials": False}
-    assert steps[1]["with"] == {"cache": False, "tool": "cargo"}
-    assert steps[3]["with"]["artifact-ids"] == "${{ needs.fetch.outputs.artifact-id }}"
-    assert steps[4]["run"] == "just release-dependency-builds"
-    assert steps[5]["env"]["TRANSFER_DIGEST"] == "${{ inputs.digest }}"
-    assert steps[5]["env"]["CANDIDATE_TRANSFER"] == "${{ inputs.transfer }}"
-    assert steps[5]["run"] == 'just _release-candidate check-staged "$RUNNER_TEMP/incoming-candidate"'
-    fetch_text = yaml.safe_dump(fetch)
-    assert "benchmark-dispatch.json" in fetch_text
-    assert any("release assets receive --target target.json --transfer transfer.json" in step.get("run", "") for step in fetch["steps"])
-    assert TOOLING_REQUIREMENT in fetch_text
+    assert verify["needs"] == ["fetch", "runtime"]
+    assert verify["permissions"] == {"contents": "read", "checks": "read", "actions": "read"}
+    checkout = verify["steps"][0]
+    assert checkout["with"] == {"ref": "${{ github.sha }}", "fetch-depth": 0, "persist-credentials": False}
+    steps = {step.get("name"): step for step in verify["steps"]}
+    candidate = steps["Download exact candidate input"]["with"]
+    assert candidate["artifact-ids"] == "${{ needs.fetch.outputs.artifact-id }}"
+    assert candidate["digest-mismatch"] == "error"
+    assert "release workflow check-benchmark" in steps["Verify original acquisition and full frozen acceptance"]["run"]
+    assert any("release workflow receive-benchmark" in step.get("run", "") for step in fetch["steps"])
     for forbidden in ("cargo bench", "performance measure", "publish_release_asset", "--clobber", "continue-on-error"):
         assert forbidden not in WORKFLOW.read_text(encoding="utf-8")
 
@@ -213,9 +201,10 @@ def test_workflow_reuses_original_acquisition_and_isolates_write_credentials() -
 @pytest.mark.parametrize("validated_attempt", ["", "1", "2"])
 def test_retry_requires_current_retrieval(tmp_path: Path, validated_attempt: str) -> None:
     workflow = yaml.safe_load(WORKFLOW.read_bytes())
-    result = run_shell(
-        workflow["jobs"]["verify"]["steps"][2]["run"],
-        tmp_path,
-        {"VALIDATED_ATTEMPT": validated_attempt, "GITHUB_RUN_ATTEMPT": "2"},
-    )
-    assert result.returncode == (0 if validated_attempt == "2" else 1)
+    step = next(step for step in workflow["jobs"]["verify"]["steps"] if step.get("name") == "Require this retrieval attempt")
+    provider, env = artifact_api_fixture("candidate-input", workflow="release-benchmarks.yml", event="workflow_dispatch", ref="refs/tags/v0.5.5")
+    env["HANDOFF_ATTEMPT"] = validated_attempt
+    result = run_bash_fixture(provider + step["run"], tmp_path, env)
+    assert result.returncode == (0 if validated_attempt == "2" else 1), result.stderr
+    if validated_attempt != "2":
+        assert "Producer attempt changed" in result.stderr

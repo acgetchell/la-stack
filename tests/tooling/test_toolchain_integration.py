@@ -82,7 +82,10 @@ def test_tooling_selection_matches_manifest_lock_and_installation() -> None:
     package = next(item for item in lock["package"] if item["name"] == "research-repo-tools")
     assert package["version"] == expected_version
     development = check_development_dependency(REPO_ROOT)
+    selection = tomllib.loads((REPO_ROOT / "dependency-sources.toml").read_text(encoding="utf-8"))["sources"]["tooling"]
+    package_selection = {"project": "python", "package": "research-repo-tools"}
     if development is None:
+        assert selection == {**package_selection, "version": expected_version}
         assert "research-repo-tools" not in manifest["tool"]["uv"].get("sources", {})
         assert package["source"] == {"registry": "https://pypi.org/simple"}
         assert package["sdist"]["hash"].startswith("sha256:")
@@ -96,6 +99,7 @@ def test_tooling_selection_matches_manifest_lock_and_installation() -> None:
         # The shared checker binds declaration, lock and both installed runtimes.
         assert development.version == expected_version
         assert development.revision is not None
+        assert selection == {**package_selection, "github": "acgetchell/research-repo-tools", "commit": development.revision, "directory": "."}
     locked = {item["name"]: item["version"] for item in lock["package"]}
     for name, expected in shared_tool_versions().items():
         assert locked[name] == version(name) == expected
@@ -145,7 +149,7 @@ def test_source_build_policy_covers_native_dependencies_and_pinned_build_tools()
     assert policy is not None
     builds = policy.source_builds
     assert builds is not None
-    assert builds.packages == ("actionlint-py", "pyyaml", "ruamel-yaml-clib")
+    assert builds.packages == ("actionlint-py", "pyyaml")
     assert builds.group == "build"
     manifest = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     tools = {Requirement(item).name for item in manifest["dependency-groups"][builds.group]}
@@ -153,6 +157,7 @@ def test_source_build_policy_covers_native_dependencies_and_pinned_build_tools()
     assert {"include-group": "build"} not in manifest["dependency-groups"]["dev"]
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
     locked = {item["name"]: item for item in lock["package"]}
+    assert set(builds.packages) <= locked.keys()
     for item in manifest["dependency-groups"][builds.group]:
         requirement = Requirement(item)
         assert locked[requirement.name]["version"] in requirement.specifier
@@ -225,8 +230,7 @@ def test_development_pin_cannot_enter_release_work(command: list[str], tmp_path:
     """The installed public gate rejects before reading plans or creating evidence."""
     for name in ("pyproject.toml", "uv.lock", "dependency-sources.toml"):
         shutil.copyfile(REPO_ROOT / name, tmp_path / name)
-    # Inject an explicit development override into this negative fixture even
-    # though the real consumer now uses the published supplier.
+    # Exercise the rejection independently of the checkout's selected supplier.
     manifest = tmp_path / "pyproject.toml"
     source = manifest.read_text(encoding="utf-8")
     override = '{ git = "https://github.com/acgetchell/research-repo-tools", rev = "' + "a" * 40 + '" }'
@@ -248,13 +252,22 @@ def test_isolated_release_runtime_uses_the_same_selection_outside_checkout(tmp_p
     (tmp_path / "tooling").mkdir()
     for name in ("pyproject.toml", "uv.lock", ".python-version", "rust-toolchain.toml"):
         (tmp_path / name).write_bytes((REPO_ROOT / name).read_bytes())
-    (tmp_path / "justfile").write_bytes((REPO_ROOT / "justfile").read_bytes())
-    (tmp_path / "tooling/release_candidate.py").write_text(
+    # Observe the action after the installed CLI has parsed the workflow and entered its isolated runtime.
+    entry = "-m research_repo_tools release --isolated-runtime workflow check-benchmark"
+    assert source.count(entry) == 1
+    (tmp_path / "justfile").write_text(source.replace(entry, entry.replace("-m research_repo_tools", "probe.py")), encoding="utf-8")
+    (tmp_path / "probe.py").write_text(
         "import json, os, sys, research_repo_tools\nfrom importlib.metadata import distribution\nfrom pathlib import Path\n"
         "from research_repo_tools.dependency_provenance import check_development_dependency\n"
         "check_development_dependency(Path.cwd())\n"
-        'd = distribution("research-repo-tools")\n'
-        'print(json.dumps([d.version, research_repo_tools.__file__, d.read_text("direct_url.json"), sys.argv[1:], os.environ["PATH"], sys.flags.isolated]))\n',
+        "from research_repo_tools import cli\n"
+        "def observe(args, settings):\n"
+        '    d = distribution("research-repo-tools")\n'
+        '    identity = [d.version, research_repo_tools.__file__, d.read_text("direct_url.json")]\n'
+        '    print(json.dumps([*identity, str(args.directory), os.environ["PATH"], sys.flags.isolated]))\n'
+        "    return 0\n"
+        "cli.run = observe\n"
+        "raise SystemExit(cli.main())\n",
         encoding="utf-8",
         newline="\n",
     )
@@ -268,11 +281,10 @@ def test_isolated_release_runtime_uses_the_same_selection_outside_checkout(tmp_p
         [
             "--no-deps",
             "--justfile",
-            str(REPO_ROOT / "justfile"),
+            str(tmp_path / "justfile"),
             "--working-directory",
             str(tmp_path),
             "_release-candidate",
-            "check-staged",
             str(tmp_path / "input with spaces"),
         ],
         timeout=180,
@@ -290,7 +302,7 @@ def test_isolated_release_runtime_uses_the_same_selection_outside_checkout(tmp_p
         }
     assert not Path(location).resolve().is_relative_to(REPO_ROOT)
     assert not Path(location).resolve().is_relative_to(tmp_path)
-    assert arguments == ["check-staged", str(tmp_path / "input with spaces")]
+    assert arguments == str(tmp_path / "input with spaces")
     assert isolated == 1
     paths = search_path.split(os.pathsep)
     assert str(outside.resolve()) in paths

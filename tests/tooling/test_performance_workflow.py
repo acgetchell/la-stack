@@ -22,7 +22,7 @@ import yaml
 from research_repo_tools import release_workflow
 from research_repo_tools.benchmark_series import SeriesBaseline, SeriesPair
 from research_repo_tools.candidate_reuse import parse_candidate_policy
-from research_repo_tools.cli import main
+from research_repo_tools.cli import main, parser
 from research_repo_tools.common_measurement import CompleteMeasurementPlan, DiscoveryPolicy, validate_run_policy
 from research_repo_tools.config import load as load_config
 from research_repo_tools.evidence import deterministic_json, load_evidence, publish_evidence
@@ -31,7 +31,7 @@ from research_repo_tools.measurement import load_measurement, measure_pair
 from research_repo_tools.performance_progress import ProgressReporter
 from research_repo_tools.performance_release import Preparation, load_performance_release, prepare_performance, serialize_preparation
 from research_repo_tools.process import run_command, run_command_live
-from research_repo_tools.release_assets import ReleaseTarget, serialize_release_target
+from research_repo_tools.release_assets import ReleaseTarget
 from research_repo_tools.release_backup import evidence_directory, handoff_directory
 from research_repo_tools.release_metadata import read_package_info
 from research_repo_tools.release_pairs import ReleasePair
@@ -40,11 +40,10 @@ from research_repo_tools.suite_measurement import SuiteMeasurementPlan
 from research_repo_tools.suite_runs import comparison_incompatibilities, parse_suite_run
 from research_repo_tools.worktrees import capture_snapshot
 
-from tooling import release_candidate
-from tooling.release_candidate import verify_staged
+from tests.tooling.support_evidence import REPOSITORY, staged_transfer
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from research_repo_tools.evidence import Evidence
 
@@ -468,8 +467,8 @@ def test_native_recipes_preserve_scientific_gates_and_peer_reuse() -> None:
         assert "research-repo-tools performance measure" in command
         assert "--mode current-vs-latest" in command
     command = dry_run(ROOT, "performance-release").stderr
-    assert command.count("research-repo-tools performance release tooling/performance-release.toml --owner") == 1
-    assert command.count("--release-intent") == 1
+    assert command.count("research-repo-tools performance release tooling/performance-release.toml --release-intent") == 1
+    assert command.count("--release-intent") == 2
 
 
 def prepared(tmp_path: Path, pair: ReleasePair = PAIR) -> tuple[Path, Path]:
@@ -721,7 +720,7 @@ def test_local_candidate_capture_and_final_acceptance_reuse_original_bytes(
     before = native_calls.read_bytes()
     assert b" measure\n" in before
     monkeypatch.delenv("RRT_RELEASE_ACQUISITION", raising=False)
-    owner = handoff_directory(root, release_candidate.REPOSITORY, current_tag) / "acquisition"
+    owner = handoff_directory(root, REPOSITORY, current_tag) / "acquisition"
 
     acquired = recipe(root, "performance-capture")
     assert acquired.returncode == 0, acquired.stderr
@@ -819,7 +818,7 @@ def accept_fixture(root: Path, owner: Path, commit: str, native: bytes, monkeypa
     monkeypatch.setenv("RRT_RELEASE_ACQUISITION", str(owner))
     monkeypatch.setattr("research_repo_tools.release_publishing._api", provider)
     tag = "v" + read_package_info(root).version
-    state = evidence_directory(root, release_candidate.REPOSITORY, tag, commit).parent
+    state = evidence_directory(root, REPOSITORY, tag, commit).parent
     release_workflow.accept_benchmarks(settings, tag, commit, native, require_saved=(state / "acceptance.json").exists())
     return state / "acceptance.json"
 
@@ -827,7 +826,7 @@ def accept_fixture(root: Path, owner: Path, commit: str, native: bytes, monkeypa
 def fixture_archive(root: Path, acceptance: Path) -> Path:
     settings = load_config(root=root)
     tag = "v" + read_package_info(root).version
-    name = release_candidate.archive_name(tag)
+    name = f"la-stack-{tag}-criterion-baseline.tar.gz"
     state = acceptance.parent
     files = release_workflow._benchmark_files(settings, state, name, tag)
     artifact = state / "benchmark.tar.gz"
@@ -853,43 +852,42 @@ def assert_hosted_reuse(root: Path, owner: Path, accepted: Path, artifact: Path,
     target = ReleaseTarget("acgetchell/la-stack", tag, 42, commit, tag)
     directory = owner.parent / "incoming"
     directory.mkdir()
-    shutil.copyfile(artifact, directory / release_candidate.archive_name(tag))
+    shutil.copyfile(artifact, directory / f"la-stack-{tag}-criterion-baseline.tar.gz")
     for path in (accepted, accepted.parent / "policy.json"):
         shutil.copyfile(path, directory / path.name)
     crate = directory / f"la-stack-{tag[1:]}.crate"
     crate_bytes = b"staged native package"
     crate.write_bytes(crate_bytes)
-    record = {
-        "target": json.loads(serialize_release_target(target)),
-        "assets": {path.name: {"sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in directory.iterdir()},
-    }
-    transfer = deterministic_json(record)
-    monkeypatch.setenv("CANDIDATE_TRANSFER", transfer.decode())
-    monkeypatch.setenv("TRANSFER_DIGEST", hashlib.sha256(transfer).hexdigest())
+    transfer = staged_transfer(target, {path.name: path.read_bytes() for path in directory.iterdir()})
+    event = owner.parent / "benchmark-dispatch.json"
+    event.write_bytes(deterministic_json({"inputs": {"tag": tag, "transfer": transfer.decode(), "digest": hashlib.sha256(transfer).hexdigest()}}))
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPOSITORY)
     monkeypatch.setenv("GITHUB_SHA", commit)
     monkeypatch.setenv("GITHUB_REF", f"refs/tags/{tag}")
-    monkeypatch.setenv("RELEASE_TAG", tag)
-    verify_staged(root, directory)
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", f"{REPOSITORY}/.github/workflows/release-benchmarks.yml@refs/tags/{tag}")
+    args = parser().parse_args(["release", "workflow", "check-benchmark", "--directory", str(directory)])
+    settings = load_config(root=root)
+    release_workflow.run_workflow(settings, args)
     original = accepted.read_bytes()
     with monkeypatch.context() as changed:
 
-        def changed_native(*_args: object, expected: bytes, reproduced_archive: Path, reproduced_tools: dict[str, str], **_kwargs: object) -> bytes:
+        def changed_native(*_args: object, expected: bytes, collect_crate: Callable[[bytes], None], **_kwargs: object) -> bytes:
             assert expected == deterministic_json(json.loads(original)["native"])
-            assert reproduced_archive == crate
-            assert reproduced_archive.read_bytes() == crate_bytes
-            assert reproduced_tools == {
-                "cargo": run_command("cargo", ["--version"], cwd=root).stdout.strip(),
-                "rustc": run_command("rustc", ["--version", "--verbose"], cwd=root).stdout.strip(),
-            }
+            collect_crate(crate_bytes)
+            with pytest.raises(ValueError, match="differs from the independently signed native artifact"):
+                collect_crate(b"different signed crate")
             message = "approved native attempt changed"
             raise ValueError(message)
 
         changed.setattr("research_repo_tools.candidate_reuse.verify_release_evidence", changed_native)
         with pytest.raises(ValueError, match="approved native attempt changed"):
-            verify_staged(root, directory)
-    (directory / "acceptance.json").write_bytes(original + b" ")
-    with pytest.raises(ValueError, match="staged asset differs"):
-        verify_staged(root, directory)
+            release_workflow.run_workflow(settings, args)
+    (directory / "acceptance.json").write_bytes(b" " + original[1:])
+    with pytest.raises(ValueError, match="staged bytes differ"):
+        release_workflow.run_workflow(settings, args)
     assert accepted.read_bytes() == original
 
 
@@ -970,7 +968,7 @@ def series_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Pa
 
     monkeypatch.setattr("research_repo_tools.release_validation.api", provider)
     monkeypatch.setattr("research_repo_tools.release_interfaces.api", provider)
-    monkeypatch.setattr(release_candidate, "api", provider)
+    monkeypatch.setattr("research_repo_tools.staged_benchmark.api", provider)
     monkeypatch.setattr("research_repo_tools.dependency_provenance.check_release_dependencies", lambda *_args, **_kwargs: ())
     return root, published
 

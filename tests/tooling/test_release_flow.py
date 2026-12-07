@@ -17,18 +17,56 @@ from typing import Any
 
 import pytest
 import yaml
-from research_repo_tools import draft_workflow, release_assets, release_drafts, release_evidence, release_publishing, release_validation
+from research_repo_tools import changelog, draft_workflow, release_assets, release_drafts, release_evidence, release_publishing, release_validation
 from research_repo_tools.cli import main as shared_main, parser
 from research_repo_tools.evidence import deterministic_json
 from research_repo_tools.just_inspect import dry_run
 from research_repo_tools.process import run_command
 from research_repo_tools.release_backup import evidence_directory
 
-from tests.tooling.support_evidence import COMMIT, POLICY, REPOSITORY, EvidenceProvider, run_asset_step, run_bash_fixture
+from tests.tooling.support_evidence import COMMIT, ISOLATED_RELEASE_PREFIX, POLICY, REPOSITORY, EvidenceProvider, run_bash_fixture, run_release_step
 
 ROOT = Path(__file__).resolve().parents[2]
 TAG = "v0.5.42"
 WORKFLOW = ROOT / ".github/workflows/prepare-release.yml"
+
+
+@pytest.mark.parametrize(
+    ("filename", "resource", "producer", "consumers"),
+    [
+        ("prepare-release.yml", "prepare-draft.yml", "verify", ("prepare",)),
+        ("release-benchmarks.yml", "release-benchmarks.yml", "runtime", ("fetch", "verify")),
+        ("publish-crates.yml", "publish-crates.yml", "verify", ("publish",)),
+    ],
+)
+def test_hosted_release_jobs_install_the_runtime_recorded_from_the_lock(filename: str, resource: str, producer: str, consumers: tuple[str, ...]) -> None:
+    jobs = yaml.safe_load((WORKFLOW.parent / filename).read_bytes())["jobs"]
+    template = yaml.safe_load(changelog.template(resource, owner="acgetchell", repository="la-stack"))["jobs"]
+    outputs = jobs[producer]["outputs"]
+    for name in ("runtime-id", "runtime-digest", "runtime-policy", "runtime-uv"):
+        assert outputs[name] == template[producer]["outputs"][name]
+    for name in (producer, *consumers):
+        actual = {step.get("name"): step for step in jobs[name]["steps"]}
+        expected = {step.get("name"): step for step in template[name]["steps"]}
+        names = (
+            ("Record and test the minimal locked runtime", "Retain reviewed wheels and source-build evidence")
+            if name == producer
+            else ("Authenticate the original runtime producer", "Download the authenticated runtime bundle", "Install the producer's exact runtime wheels")
+        )
+        for step in names:
+            observed = actual[step].copy()
+            shipped = expected[step].copy()
+            for definition in (observed, shipped):
+                if "run" in definition:
+                    # Allow wrapping of shell arguments and jq conditionals for the YAML line limit.
+                    definition["run"] = re.sub(r" \\\n +|\n +(?=then error\()", " ", definition["run"])
+            assert observed == shipped
+        if name != producer:
+            for key in ("HANDOFF_PREFIX", "HANDOFF_ID", "HANDOFF_DIGEST", "RUNTIME_DIGEST", "RUNTIME_UV"):
+                assert jobs[name]["env"][key] == template[name]["env"][key]
+            attempt_output = "validated-attempt" if filename == "prepare-release.yml" else "attempt"
+            assert jobs[name]["env"]["HANDOFF_ATTEMPT"] == "${{ needs." + producer + ".outputs." + attempt_output + " }}"
+            assert outputs[attempt_output] == "${{ github.run_attempt }}"
 
 
 def test_draft_verification_handoff_uses_the_installed_cli_path_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -56,11 +94,9 @@ def test_draft_verification_handoff_uses_the_installed_cli_path_contract(tmp_pat
     )
     workflow = yaml.safe_load(WORKFLOW.read_bytes())
     step = next(step for step in workflow["jobs"]["verify"]["steps"] if step.get("id") == "source")
-    shell = (
-        'git() { if [[ "$2" == rev-parse ]]; then printf "%s\\n" "$GITHUB_SHA"; '
-        'else [[ "$2" == merge-base && "$3" == --is-ancestor ]]; fi; }\n'
-        f'uv() {{ {shlex.quote(Path(sys.executable).as_posix())} {shlex.quote(recorder.as_posix())} "$@"; }}\n' + step["run"]
-    )
+    shell = 'git() { if [[ "$2" == rev-parse ]]; then printf "%s\\n" "$GITHUB_SHA"; else [[ "$2" == merge-base && "$3" == --is-ancestor ]]; fi; }\n' + step[
+        "run"
+    ].replace('"$RUNNER_TEMP/test-runtime/bin/python"', f"{shlex.quote(Path(sys.executable).as_posix())} {shlex.quote(recorder.as_posix())}")
     output = runner / "github-output"
     output.touch()
     result = run_bash_fixture(
@@ -81,7 +117,10 @@ def test_draft_verification_handoff_uses_the_installed_cli_path_contract(tmp_pat
     assert result.returncode == 0, result.stderr
     invocations = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
     assert len(invocations) == 1
-    arguments = invocations[0][invocations[0].index("--root") :]
+    assert invocations[0][: len(ISOLATED_RELEASE_PREFIX)] == ISOLATED_RELEASE_PREFIX
+    arguments = invocations[0][len(ISOLATED_RELEASE_PREFIX) :]
+    assert arguments[0] == "--root"
+    assert Path(arguments[1]) == checkout
     assert arguments[2:5] == ["release", "assets", "plan"]
     provider = EvidenceProvider(checkout)
     provider.install(monkeypatch)
@@ -110,12 +149,21 @@ def test_draft_verification_handoff_uses_the_installed_cli_path_contract(tmp_pat
     ("recipe", "args", "command"),
     [
         ("release-evidence", [], ["release", "evidence", "accept"]),
+        ("release-preflight", [], ["release", "workflow", "preflight"]),
         ("release-stage", [], ["release", "workflow", "stage", "--approve"]),
+        ("release-stage", ["--recover-draft", "77", "42"], ["release", "workflow", "stage", "--recover-draft", "77", "42", "--approve"]),
         ("release-benchmarks", [TAG], ["release", "workflow", "benchmarks", TAG]),
         ("release-benchmarks", [TAG, "--recover-run", "42"], ["release", "workflow", "benchmarks", TAG, "--recover-run", "42"]),
         ("release-inspect", [TAG], ["release", "workflow", "inspect", TAG]),
         ("release-review", [TAG], ["release", "workflow", "review", TAG]),
+        ("release-review", [TAG, "--recover-draft", "77", "42"], ["release", "workflow", "review", TAG, "--recover-draft", "77", "42"]),
         ("release-publish", [TAG], ["release", "workflow", "publish", TAG, "--approve"]),
+        ("release-publish", [TAG, "--recover-draft", "77", "42"], ["release", "workflow", "publish", TAG, "--recover-draft", "77", "42", "--approve"]),
+        (
+            "release-recover-event",
+            [TAG, "--run-id", "31", "--target-dir", "cargo target"],
+            ["release", "workflow", "recover-event", TAG, "--run-id", "31", "--target-dir", "cargo target"],
+        ),
         ("release-upload", [TAG, "41"], ["release", "workflow", "upload", TAG, "41", "--approve"]),
         ("release-verify", [TAG], ["release", "workflow", "verify", TAG]),
         ("tag", [TAG], ["changelog", "tag", TAG]),
@@ -130,7 +178,30 @@ def test_shared_release_recipes_preserve_order_and_approvals(tmp_path: Path, rec
     shim = f'\n[positional-arguments]\nrelease-run +args:\n    {python} {shlex.quote(recorder.name)} "$@"\n'
     (tmp_path / "justfile").write_text("set allow-duplicate-recipes\n" + source + shim, encoding="utf-8")
     result = run_command("just", [recipe, *args], cwd=tmp_path)
-    assert json.loads(result.stdout) == ["_release-controller", *command]
+    invocation = json.loads(result.stdout)
+    assert invocation[0] == "--exec-uv"
+    controller = Path(invocation[1])
+    assert controller.parent == tmp_path.parent / "release-handoffs/.controllers"
+    assert re.fullmatch(r"[0-9a-f]{64}", controller.name)
+    assert invocation[2:] == [
+        "run",
+        "--locked",
+        "--active",
+        "--only-group",
+        "tooling",
+        "--no-python-downloads",
+        "python",
+        "-I",
+        "-m",
+        "research_repo_tools",
+        "toolchain",
+        "run",
+        "--tool",
+        "cargo",
+        "--",
+        "research-repo-tools",
+        *command,
+    ]
     parser().parse_args(command)
 
 
@@ -152,16 +223,23 @@ def test_release_status_reopens_original_commit_handoff_in_a_fresh_process(tmp_p
     }
 
     def status() -> str:
-        return run_command("just", ["release-status"], cwd=checkout, env=environment, timeout=180).stdout
+        result = run_command("just", ["release-status"], cwd=checkout, env=environment, timeout=180, check=False)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
 
     empty = status()
     assert commit in empty
     assert "missing   evidence/acceptance.json" in empty
+    controllers = tmp_path / "release-handoffs/.controllers"
+    (installed,) = controllers.iterdir()
+    assert (installed / "pyvenv.cfg").is_file()
     evidence.mkdir(parents=True)
     (evidence / "acceptance.json").write_bytes(b"original")
     resumed = status()
     assert str(evidence.parent) in resumed
     assert "retained  evidence/acceptance.json" in resumed
+    assert list(controllers.iterdir()) == [installed]
+    assert not (checkout / ".venv").exists()
     assert (evidence / "acceptance.json").read_bytes() == b"original"
 
 
@@ -324,7 +402,7 @@ def draft_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
         "research_repo_tools.common_measurement.run_command_live", lambda *_args, **_kwargs: pytest.fail("draft preparation started acquisition")
     )
     workflow = yaml.safe_load(WORKFLOW.read_bytes())
-    step = next(step for step in workflow["jobs"]["prepare"]["steps"] if "run" in step)
+    step = next(step for step in workflow["jobs"]["prepare"]["steps"] if "HANDOFF_POLICY" in step.get("env", {}))
     monkeypatch.setenv("HANDOFF_POLICY", step["env"]["HANDOFF_POLICY"])
     return {**state, "state": state, "provider": provider, "script": step["run"]}
 
@@ -343,11 +421,11 @@ def test_actual_writer_creates_once_and_retains_exact_draft(
         observed.append(receipt.read_bytes())
 
     monkeypatch.setattr(release_drafts.time, "sleep", observe_receipt)
-    assert run_asset_step(script, tmp_path, "prepare-authenticated") == 0
+    assert run_release_step(script, tmp_path, ("assets", "prepare-authenticated")) == 0
     original = receipt.read_bytes()
     assert observed == [original]
     assert json.loads(original)["state"] == "captured"
-    assert run_asset_step(script, tmp_path, "prepare-authenticated") == 0
+    assert run_release_step(script, tmp_path, ("assets", "prepare-authenticated")) == 0
     assert len(draft_handoff["posts"]) == 1
     assert receipt.read_bytes() == original
     assert {path.name for path in (tmp_path / "draft-state").iterdir()} == {"producer.json", "handoff.json", "draft-receipt.json", "target.json"}
@@ -355,19 +433,29 @@ def test_actual_writer_creates_once_and_retains_exact_draft(
     assert (target.tag, target.commit, target.release_id, target.expected_title) == (TAG, COMMIT, 42, TAG)
 
 
-def test_release_launcher_selects_the_manifest_uv_and_preserves_arguments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("use_pinned_uv", [True, False])
+def test_release_launcher_selects_the_manifest_uv_and_preserves_arguments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_pinned_uv: bool) -> None:
     arguments = ["release-stage", "", (tmp_path / "a target's $literal.json").as_posix(), "renewed-ci"]
     script = tmp_path / "launch.py"
     script.write_text(dry_run(ROOT, "release-run", arguments).stderr, encoding="utf-8")
     monkeypatch.chdir(ROOT)
     monkeypatch.setattr(sys, "argv", [str(script), *arguments])
     pin = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"]["required-version"]
+    monkeypatch.setenv("RRT_RELEASE_JUSTFILE", str(ROOT / "justfile"))
+    for name in ("PATH", "UV", "UV_RUN_RECURSION_DEPTH", "VIRTUAL_ENV"):
+        monkeypatch.setenv("RRT_RELEASE_" + name, os.environ.get(name, ""))
 
-    def launch(args: list[str], *, check: bool) -> subprocess.CompletedProcess[None]:
-        assert args == ["uvx", "--no-config", "--isolated", "--from", f"uv{pin}", "just", *arguments]
-        assert not check
+    def observed(args: list[str], *, text: bool) -> str:
+        assert args == ["uv", "--version"]
+        assert text
+        return f"uv {pin[2:] if use_pinned_uv else '0.1.0'}"
+
+    def launch(args: list[str]) -> subprocess.CompletedProcess[None]:
+        prefix = [] if use_pinned_uv else ["uv", "tool", "run", "--no-config", "--isolated", "--from", f"uv{pin}", "--"]
+        assert args == [*prefix, "just", "--justfile", str(ROOT / "justfile"), *arguments]
         return subprocess.CompletedProcess(args, 17)
 
+    monkeypatch.setattr(subprocess, "check_output", observed)
     monkeypatch.setattr(subprocess, "run", launch)
     with pytest.raises(SystemExit) as failure:
         runpy.run_path(str(script), run_name="__main__")
@@ -400,7 +488,7 @@ def test_writer_rejects_changed_handoff_without_creating_a_draft(
         if failure in {"ref", "commit", "attempt", "attempt-spelling", "validated-attempt"}
         else "handoff|original tag-push|artifact|workflow|did not succeed"
     )
-    assert run_asset_step(draft_handoff["script"], tmp_path, "prepare-authenticated") != 0
+    assert run_release_step(draft_handoff["script"], tmp_path, ("assets", "prepare-authenticated")) != 0
     assert re.search(diagnostic, capsys.readouterr().err)
     assert draft_handoff["posts"] == []
     assert not (tmp_path / "draft-state").exists()
@@ -414,7 +502,7 @@ def test_draft_workflow_keeps_the_writer_isolated_and_recovery_explicit() -> Non
     assert writer["needs"] == "verify"
     assert writer["permissions"] == {"actions": "read", "contents": "write"}
     assert all(not step.get("uses", "").startswith("./") and "checkout@" not in step.get("uses", "") for step in writer["steps"])
-    step = writer["steps"][1]
+    step = next(step for step in writer["steps"] if "HANDOFF_POLICY" in step.get("env", {}))
     assert step["shell"] == "bash"
     assert step["working-directory"] == "${{ runner.temp }}"
     assert writer["steps"][-1]["if"] == "always()"

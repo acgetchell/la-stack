@@ -191,35 +191,37 @@ def test_fresh_acquisition_preserves_existing_owner_with_recovery_guidance(
     assert not (consumer / "target/checkpoint").exists()
 
 
-@pytest.mark.parametrize("retained", ["payload", "manifest", "owner"])
+@pytest.mark.parametrize("retained", ["payload", "manifest", "owner", "checkpoint"])
 def test_fresh_recipe_preserves_configured_acquisition(consumer: Path, tmp_path: Path, retained: str) -> None:
-    for name in ("justfile", ".python-version", "pyproject.toml", "uv.lock"):
-        (consumer / name).write_bytes((ROOT / name).read_bytes())
+    (consumer / "justfile").write_bytes((ROOT / "justfile").read_bytes())
     config = consumer / "tooling/performance-release.toml"
     config.write_bytes(config.read_bytes().replace(b"target/bench-reports", b"target/successor series"))
     plan = settings(consumer)
     owner = tmp_path / "external owner"
-    env = os.environ | {"RRT_RELEASE_ACQUISITION": str(owner), "UV_NO_SYNC": "1", "UV_PROJECT_ENVIRONMENT": sys.prefix}
+    env = os.environ | {"RRT_RELEASE_ACQUISITION": str(owner), "UV_NO_SYNC": "1", "UV_PROJECT_ENVIRONMENT": sys.prefix, "GIT_ALLOW_PROTOCOL": "file"}
     prior = consumer / "target/bench-reports/full/run.json"
     prior.parent.mkdir(parents=True)
     prior.write_bytes(b"prior series")
-    # Trace both supplier phases without fetching tags or collecting measurements.
-    command = ["--no-deps", "--set", "_run", "echo", "performance-release"]
-    fresh = run_command("just", command, cwd=consumer, env=env)
-    assert "performance prepare tooling/performance-release.toml" in fresh.stdout
-    assert "performance release tooling/performance-release.toml --owner " in fresh.stdout
-
     preparation = consumer / plan.preparation
     preparation.parent.mkdir(parents=True)
     preparation.write_bytes(b"original preparation")
-    target = {"owner": owner / "run.json", "payload": consumer / plan.payload, "manifest": consumer / plan.manifest}[retained]
+    checkpoint = consumer / "target/custom checkpoint"
+    retained_paths = {
+        "owner": owner / "run.json",
+        "payload": consumer / plan.payload,
+        "manifest": consumer / plan.manifest,
+        "checkpoint": checkpoint / "journal",
+    }
+    target = retained_paths[retained]
     target.parent.mkdir(parents=True)
     target.write_bytes(b"retained bytes")
+    # Run the installed prepare command against the fixture. Retained inputs must stop it before its tag fetch.
+    command = ["--no-deps", "--set", "_run", "", "performance-release", "human", "300", "target/custom checkpoint"]
     result = run_command("just", command, cwd=consumer, env=env, check=False)
-    assert result.returncode == 2
-    assert "Use performance-capture" in result.stderr
-    assert "performance prepare" not in result.stdout
-    assert "performance release" not in result.stdout
+    assert result.returncode == 1, result.stderr
+    existing = target.parent if retained in {"owner", "checkpoint"} else target
+    assert f"existing acquisition at {existing}" in result.stderr
+    assert "resume or capture the original" in result.stderr
     assert prior.read_bytes() == b"prior series"
     assert target.read_bytes() == b"retained bytes"
     assert preparation.read_bytes() == b"original preparation"
@@ -232,7 +234,7 @@ def test_release_prepares_before_measurement_and_readme_remains_separate() -> No
     assert "git fetch" not in preparation
     measurement = dry_run(ROOT, "performance-release").stderr
     assert measurement.count("performance prepare tooling/performance-release.toml --fetch-tags --allow-git-mutations") == 1
-    assert measurement.count("--release-intent") == 1
+    assert measurement.count("--release-intent") == 2
     assert measurement.count("research-repo-tools performance release") == 1
     assert measurement.index("performance prepare") < measurement.index("research-repo-tools performance release")
     assert "performance readme" not in measurement
@@ -255,7 +257,7 @@ def test_release_recipe_stops_on_failure_without_publishing_readme(tmp_path: Pat
     """Execute the real Bash recipe with a bounded CLI substitute, never fetching or timing."""
     root = tmp_path / "release with spaces"
     root.mkdir()
-    (root / "justfile").write_text("_performance-owner mode:\n    @echo /fixture-owner\n", encoding="utf-8")
+    (root / "justfile").write_text("_performance-owner:\n    @echo /fixture-owner\n", encoding="utf-8")
     directory = tmp_path / "fixture bin"
     directory.mkdir()
     launcher = directory / "uv"
@@ -289,14 +291,17 @@ def test_release_recipe_stops_on_failure_without_publishing_readme(tmp_path: Pat
     for command in commands:
         assert command[:9] == ["run", "--locked", "--no-sync", "--no-python-downloads", "research-repo-tools", "toolchain", "run", "--", "uv"]
     phases = [command[command.index("performance") + 1 :] for command in commands]
-    expected = [["prepare", "tooling/performance-release.toml", "--fetch-tags", "--allow-git-mutations", "--release-intent"]] if mode == "fresh" else []
+    expected = (
+        [["prepare", "tooling/performance-release.toml", "--fetch-tags", "--allow-git-mutations", "--release-intent", "--checkpoint", "target/checkpoint"]]
+        if mode == "fresh"
+        else []
+    )
     if failed_phase != "prepare":
         expected.append(
             [
                 "release",
                 "tooling/performance-release.toml",
-                "--owner",
-                "/fixture-owner",
+                "--release-intent",
                 "--allow-git-mutations",
                 "--progress",
                 "human",

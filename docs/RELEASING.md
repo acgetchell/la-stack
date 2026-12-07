@@ -220,11 +220,11 @@ records. Use the [draft asset digest check](RECOVERING_RELEASES.md#inspect-the-d
 After inspecting the inventory, ensure all draft writers have finished and retain exclusive control through confirmation:
 
 ```bash
-just release-review "$TAG" release-publish "$TAG"
+just release-review "$TAG" && just release-publish "$TAG"
 ```
 
-The review freezes the verified inventory digest. Publication
-checks current source, required checks and asset identities immediately before changing the release and verifies the response.
+The review records the successful benchmark verifier run, attempt, job and dispatch receipt for the staged transfer.
+Publication rechecks that selection, the inventory digest, current source and required checks before changing the release, then verifies the response.
 To pause after review, run the recipes separately. On resumption, publication revalidates the original inputs.
 If either command fails or the result is uncertain, [recover GitHub publication](RECOVERING_RELEASES.md#recover-github-publication).
 

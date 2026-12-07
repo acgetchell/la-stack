@@ -71,6 +71,7 @@ Final acceptance binds the frozen evidence to the reviewed candidate.
 
 Tag-triggered preparation uses RRT's draft planner before passing its inert
 `handoff.json` through an authenticated artifact to the shared isolated writer.
+The writer installs the producer’s authenticated runtime wheels offline. The benchmark verifier and protected publisher use the same handoff procedure.
 The complete `draft-state` directory retains original producer, handoff, journal
 and target records for recovery. Asset staging uses the shared durable batch
 journal and RRT's complete asset transfer.

@@ -44,11 +44,8 @@ exit alone also accepts a broken import or shell. When quiet mode hides
 diagnostics, retain the verifier's arguments, exit status and diagnostic in a
 fixture-owned result file.
 
-The candidate recipes use Just's isolated uvx/Python script interpreter
-and the shared `isolated_release_runtime` context manager. Asset operations use
-the shared `release --isolated-runtime` CLI. The supplier owns managed-tool
-selection, checkout-path exclusion, and environment restoration; local recipes
-only pass release arguments or invoke the candidate controller.
+The candidate and asset recipes use the locked RRT CLI with `release --isolated-runtime`.
+RRT selects managed tools, excludes checkout paths and restores the environment.
 MSYS applies shell-like argument expansion when started by a native Windows
 program, which can corrupt JSON passed as Bash positional arguments; see
 [MSYS2 #522](https://github.com/msys2/MSYS2-packages/issues/522). The integration
@@ -71,25 +68,16 @@ the scanner-backed gates on a supported Linux host or in CI.
 
 ## Shared capability adoption
 
-The tooling group and isolated Python 3.15 runtimes select the same RRT supplier.
-Integration checks verify its declared source, lock entry and installed identity,
-including the pins used by the isolated workflow steps.
-For development rehearsal, an exact full-commit uv Git source override remains
-supported; keep the isolated runtime pins aligned and do not float on `main`.
-Consumer identity tests derive the selected requirement from the manifest and
-use RRT to verify Git declarations against the lock and installed provenance.
-Both registry and verified Git selections can run full `just ci`; only the
-published selection is eligible for release evidence and publication.
-Before an actual release, replace any override and isolated Git pins with the
-supplying published version, resolve/sync the lock and revalidate affected
-evidence. The configured `release.published-dependencies` policy requires a
-published supplier at each release boundary.
-`just release-dependencies` checks that transition before release work. It
-rejects development pins; ordinary checks and bounded acquisition remain
-available during rehearsal. Release evidence and publication enforce the
-same policy again, including the actual isolated runtime.
+The tooling group selects the RRT version used by local recipes and release workflows.
+A read-only job records and tests the runtime from the consumer lock, including a verified wheel and build receipt for source-built PyYAML.
+The draft writer, benchmark retrieval and verification jobs, and protected crates.io publisher authenticate the original artifact
+and install its wheels offline using their recorded hashes. The Cargo CI signer verifies the producer artifact without a checkout.
 
-The source-built dependencies `actionlint-py`, `pyyaml`, and `ruamel-yaml-clib`
+Consumer tests cover the source declaration, lock entry and installed distribution.
+An exact Git revision can be used for development rehearsal. Release evidence and publication require a published supplier.
+Use `just release-dependencies` to verify the published selection before release work.
+
+The source-built dependencies `actionlint-py` and `pyyaml`
 require native preparation with `just release-dependency-builds` before
 `just release-dependencies`. The separate locked `build` group supplies their
 build tools without adding those tools to `dev`. `dependency-sources.toml`
@@ -105,47 +93,37 @@ locks, source policy, interpreter, or builder invalidate them. Rebuild before
 the next release check after such changes. These receipts establish observed
 source/build provenance, not reproducible builds or publisher-signed wheels.
 See the supplier's
-[source-build contract](https://github.com/acgetchell/research-repo-tools/blob/v0.3.5/docs/UPDATING_DEPENDENCIES.md#source-built-python-dependencies).
+[source-build contract](https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/docs/UPDATING_DEPENDENCIES.md#source-built-python-dependencies).
 
 Native CI runs `just ci-dependencies` in each `native-dependencies (OS)`
 job after shared policy checks. Signed release evidence requires these jobs and
 the Rust, Python, and candidate-acceptance jobs on all supported OSes. A
 verified exact development tooling pin skips this release-only preparation.
-Invalid pins and failed builds or verification still fail. Hosted release
-verification jobs prepare their own receipts before checking acceptance.
+Invalid pins and failed builds or verification still fail. Hosted release producers prepare receipts before recording the runtime for jobs that consume it.
 Local `just ci` retains its ordinary validation scope.
 
 Both `just update` and `just update-python-dependencies` run the locked tooling
 group in isolation. The shared updater selects an eligible non-yanked PyPI version
 for `sources.tooling`, updates the source selection, exact requirement and lock,
 and preserves the requirement's extras. When the current version is already the
-newest eligible release, ordinary dependency updates still run. Review independent
-workflow controller pins alongside a supplier change.
+newest eligible release, ordinary dependency updates still run. The hosted release runtime is derived from the same lock.
 
-RRT 0.3.5 can finish the ordinary update when the supplier is current. When a newer supplier is eligible,
-its adoption planner snapshots the checkout and rejects files larger than 32 MiB. Two retained la-stack benchmark runs exceed that limit.
-Keep the evidence intact and use explicit adoption until the supplier supports this checkout.
-For an explicit bootstrap to a chosen version, use the exact uv declared in the checkout:
+With an exact Git pin, the updater checks signed release evidence for a PyPI
+distribution containing that commit. Until a release qualifies, it retains the
+Git selection and updates other dependencies. The adoption planner streams the
+retained benchmark files into its temporary checkout and verifies their hashes.
+See the supplier's [promotion procedure][rrt-promotion] for explicit version selection.
 
-```bash
-uvx --no-config --isolated --managed-python --python 3.15 --from research-repo-tools==0.3.5 research-repo-tools toolchain adopt --dry-run
-uvx --no-config --isolated --managed-python --python 3.15 --from research-repo-tools==0.3.5 research-repo-tools toolchain adopt --apply
-```
-
-The adopter reconciles requirements, lock and environment. Align the declared
-source in `dependency-sources.toml`, isolated recipe/workflow pins and consumer
-identity tests with that target, then run the normal checks. For an exact Git
-development pin, use the supplier's explicit attested
-[promotion](https://github.com/acgetchell/research-repo-tools/blob/v0.3.5/docs/UPDATING_DEPENDENCIES.md#promoting-an-exact-development-pin)
-to verify that the published source includes the selected commit.
+[rrt-promotion]:
+  https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/docs/UPDATING_DEPENDENCIES.md#promoting-an-exact-development-pin
 
 For a deliberate source transition, edit `[sources.tooling]` in
 `dependency-sources.toml`, then run `just dependency-source tooling` to preview
 the shared resolver's manifest/lock changes. Add `--apply` only to apply that
 selection. A published source uses `version`; a development source uses
 `github`, a full `commit`, and `directory` instead. The helper supports both
-Python and Cargo selections. After applying, sync the environment and reconcile
-isolated runtime pins and identity tests; the helper does not rewrite workflows
+Python and Cargo selections. After applying, sync the environment and verify
+its installed identity and release runtime; the helper does not rewrite workflows
 or automatically promote a development pin when a release appears.
 
 The root `dependency-sources.toml` declares both dependency graphs for shared
@@ -156,7 +134,7 @@ come from their registries for release. The file is retained in source exports
 and both benchmark harness declarations, so policy changes invalidate evidence.
 
 The capability inventory below uses the pinned CLI and
-its [v0.3.5 contracts](https://github.com/acgetchell/research-repo-tools/blob/v0.3.5/README.md#common-workflows).
+its [documented commands](https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/README.md#common-workflows).
 The shared updater installs and verifies candidate Cargo tools before publishing
 new pins; no local updater implementation is needed.
 Native Rust algorithms, assertions, benchmark selection and release decisions
@@ -217,9 +195,8 @@ Neither command changes the selected-actions allowlist or approval requirements.
 
 `tools-sync`, `tools-check`, `tools-export` and `tools-run` accept RRT's repeatable
 `--tool` selection. The crates.io workflow follows the supplying
-[publication template](https://github.com/acgetchell/research-repo-tools/blob/v0.3.5/src/research_repo_tools/templates/publish-crates.yml)
-by selecting only minimal Rust/Cargo. Locked `dev` still supplies Just and the
-native Python dependency provenance requirements. Cargo owns upload; the shared
+[publication template](https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/src/research_repo_tools/templates/publish-crates.yml)
+by selecting minimal Rust/Cargo. The read-only job records the verified runtime for the protected publisher. Cargo owns upload; the shared
 release gates enforce the configured evidence and registry policy.
 
 ## Performance ownership
@@ -240,7 +217,6 @@ There is no runtime configuration generator.
 | `criterion-saved.toml` | Required IDs, canonical paths, 100 samples and exact saved raw JSON bytes |
 | `performance-report.toml` | Independent release eligibility, current report and immutable run history |
 | `performance-release.toml` | Preparation storage, publication chronology and separate phase declarations |
-| `release_candidate.py` | Verify staged draft assets against the dispatched tag, frozen candidate and signed Cargo evidence |
 | `performance-readme.toml` | Canonical README selection, formatter, source freshness and tagged links |
 | `plots/{non-exact,retained,scratch}/*.toml` | Named metric/statistic/axis selections with explicit input ownership |
 
@@ -291,7 +267,8 @@ before measurement and report promotion. It stops if preparation fails;
 `performance-readme` remains a separate publication step. `performance-resume`
 reuses the same preparation and checkpoint; it preserves completed suite pairs
 inside an interrupted trial. A fresh acquisition refuses an existing checkpoint.
-RRT's `performance release --owner` freezes the original bytes and digests in the external acquisition directory before promotion.
+Preparation and measurement pass `--release-intent` and the same checkpoint to RRT. RRT checks the selected owner, scratch and checkpoint before fetching tags.
+It freezes the original bytes and digests in the external acquisition directory before promotion.
 `just performance-capture "$owner"` calls RRT's capture command on retained measurements.
 Add `--promote` to finish the report in the same retry.
 For preparation alone, `just performance-prepare` uses local tags;
@@ -349,22 +326,23 @@ The publishing declaration selects `la-stack`, the exact-commit native checks, t
 `tooling/release-workflow.toml` connects RRT's commands to the native policy, original draft receipt, benchmark asset and registry workflow.
 `just release-evidence` retains the native artifact ZIP and binds its signed package selection to the original benchmark acquisition.
 Staging, draft inspection, approval, immutable publication and dispatch recovery use that same commit-specific handoff in every shell.
-The tag-push writer calls RRT's `release assets prepare-authenticated`. The benchmark retrieval job uses `release assets receive`.
-Both consume inert artifacts outside the checkout.
+The tag-push writer calls RRT's `release assets prepare-authenticated`. The benchmark retrieval job uses `release workflow receive-benchmark`.
+Both consume inert artifacts outside the checkout. The read-only job runs `release workflow check-benchmark` against the original dispatch
+and compares the staged crate with the independently signed CI bytes.
 The registry workflow verifies the original published-event receipt and reproduces the signed crate before and after deployment approval.
 The [release checklist](../docs/RELEASING.md) and [recovery guide](../docs/RECOVERING_RELEASES.md) describe those operations.
 
-`tests/tooling/test_toolchain_integration.py` owns the package-identity check:
-manifest requirement, registry lock and installed published version, including
-the isolated runtime. Negative fixtures retain the development-source rejection
-at release boundaries. The shared package pin advances deliberately with its
-lockfile and isolated requirements; no sibling checkout supplies runtime code.
+`tests/tooling/test_toolchain_integration.py` checks that the named source,
+manifest, lockfile and installed package agree for both Git and PyPI selections,
+including the isolated runtime. Release gates require a published supplier.
 
 Setup, managed execution, dependency updates, Markdown checks, Semgrep,
 security scans and opt-in CodeRabbit review also use shared commands.
 
-RRT tracks the remaining consumer adapters for
-[acquisition path selection](https://github.com/acgetchell/research-repo-tools/issues/306),
-[staged draft verification](https://github.com/acgetchell/research-repo-tools/issues/307),
-[the Cargo CI signer handoff](https://github.com/acgetchell/research-repo-tools/issues/308)
-and [the pinned uv launcher](https://github.com/acgetchell/research-repo-tools/issues/310).
+The release recipes use RRT's exact-uv launcher template and keep the locked
+controller in a checkout-specific environment under `../release-handoffs/.controllers/`.
+A fresh shell reopens that environment when resuming an interrupted stage.
+
+The local acquisition helper prints RRT's selected directory for diagnostics, explicit preflight and scratch capture.
+CI passes the validated crate to RRT's `release cargo-handoff`.
+After all native jobs pass, the signer rechecks the producer, archive and manifest before attesting.

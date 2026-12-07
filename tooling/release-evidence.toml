@@ -24,7 +24,7 @@ runner-labels = [ "windows-latest" ]
 
 [[jobs]]
 name = "release-package"
-steps = [ "Verify default and exact Cargo packages", "Verify the uploaded package handoff" ]
+steps = [ "Verify default and exact Cargo packages", "Prepare signing inputs from the validated package", "Retain original package and validation manifest" ]
 
 [[jobs]]
 name = "native-rust (ubuntu-latest)"
