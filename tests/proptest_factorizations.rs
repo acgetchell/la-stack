@@ -82,6 +82,7 @@ fn matvec<const D: usize>(rows: &[[f64; D]; D], vector: &[f64; D]) -> [f64; D] {
 fn check_lu<const D: usize>(
     mut rows: [[f64; D]; D],
     determinant: f64,
+    det_abs_tol: f64,
     x_true: &[f64; D],
     swap_rows: bool,
 ) {
@@ -108,7 +109,7 @@ fn check_lu<const D: usize>(
     let b_arr = matvec(&rows, x_true);
     let a = Matrix::try_from_rows(rows).unwrap();
     let lu = a.lu(DEFAULT_SINGULAR_TOL).unwrap();
-    assert_abs_diff_eq!(lu.det().unwrap(), expected_det, epsilon = 1e-8);
+    assert_abs_diff_eq!(lu.det().unwrap(), expected_det, epsilon = det_abs_tol);
 
     let b = Vector::try_new(b_arr).unwrap();
     let x = lu.solve(b).unwrap().into_array();
@@ -153,8 +154,11 @@ fn lu_solve_with_ill_conditioned_rounded_rhs() {
         let difference = BigRational::from_integer(99.into()) - &exact.as_array()[0];
         assert!(difference > BigRational::new(1.into(), 100_000_000.into()));
     }
+    let determinant = 0.1_f64.powi(8);
+    // The exact determinant of the stored rows differs from the factor product
+    // by 2.3e-12 in relative terms. Allow 1e-11 including LU roundoff.
     for swap_rows in [false, true] {
-        check_lu(rows, 0.1_f64.powi(8), &nominal, swap_rows);
+        check_lu(rows, determinant, 1e-11 * determinant, &nominal, swap_rows);
     }
 }
 
@@ -226,7 +230,7 @@ macro_rules! gen_factorization_proptests {
                 ) {
                     let a_rows = lu_product(&l_raw, &u_raw, &u_diag);
                     let expected_det = u_diag.iter().fold(1.0, |acc, &value| acc * value);
-                    check_lu(a_rows, expected_det, &x_true, false);
+                    check_lu(a_rows, expected_det, 1e-8, &x_true, false);
                 }
 
                 #[test]
@@ -243,7 +247,7 @@ macro_rules! gen_factorization_proptests {
                     // A = P^{-1} * L * U: swapping rows 0 and 1 flips det(LU)'s sign.
                     let a_rows = lu_product(&l_raw, &u_raw, &u_diag);
                     let expected_det = u_diag.iter().fold(1.0, |acc, &value| acc * value);
-                    check_lu(a_rows, expected_det, &x_true, true);
+                    check_lu(a_rows, expected_det, 1e-8, &x_true, true);
                 }
             }
         }
