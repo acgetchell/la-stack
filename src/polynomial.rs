@@ -219,7 +219,7 @@ pub fn polynomial_determinant<const D: usize>(
             continue;
         }
         for (col, entry) in matrix[row].iter().enumerate() {
-            if mask & (1 << col) != 0 {
+            if mask & (1 << col) != 0 || entry.is_zero() {
                 continue;
             }
             let negative = (mask >> (col + 1)).count_ones() % 2 != 0;

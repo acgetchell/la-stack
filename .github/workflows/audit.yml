@@ -11,6 +11,7 @@ on:
       - "**/pyproject.toml"
       - "**/uv.lock"
       - .github/actions/setup-tools/action.yml
+      - osv-scanner.toml
   pull_request:
     paths:
       - .github/workflows/audit.yml
@@ -20,6 +21,7 @@ on:
       - "**/pyproject.toml"
       - "**/uv.lock"
       - .github/actions/setup-tools/action.yml
+      - osv-scanner.toml
   schedule:
     - cron: "0 6 * * 1" # Monday at 6 AM UTC
   workflow_dispatch:

@@ -240,7 +240,7 @@ proptest! {
             ));
         }
 
-        if !right.contains(0.0) {
+        if right_lower > 0.0 || right_upper < 0.0 {
             let quotient = left.try_div(&right)?;
             let reciprocal = right.try_recip()?;
             for denominator in [right_lower, right_upper] {
@@ -251,6 +251,16 @@ proptest! {
                     prop_assert!(interval_contains_exact(
                         quotient, &(exact_f64(numerator) / exact_f64(denominator)),
                     ));
+                }
+            }
+        } else {
+            for result in [left.try_div(&right), right.try_recip()] {
+                match result {
+                    Err(LaError::IntervalZeroDivisor { lower, upper, .. }) => {
+                        prop_assert_eq!(lower.to_bits(), right_lower.to_bits());
+                        prop_assert_eq!(upper.to_bits(), right_upper.to_bits());
+                    }
+                    other => prop_assert!(false, "expected zero-divisor error, got {other:?}"),
                 }
             }
         }

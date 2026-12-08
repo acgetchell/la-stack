@@ -8,6 +8,73 @@
 //! [scaled determinant product description](https://github.com/acgetchell/la-stack/blob/main/docs/mathematical_basis.md#scaled-determinant-products)
 //! for the replay policy and deferred final-factor rounding.
 
+use core::hint::cold_path;
+
+use crate::{ArithmeticOperation, LaError};
+
+/// Multiply validated LU or LDLT pivots, applying the factorization's permutation sign.
+#[inline]
+pub(crate) const fn diagonal_determinant<const D: usize>(
+    rows: &[[f64; D]; D],
+    negative: bool,
+) -> Result<f64, LaError> {
+    let mut det = if negative { -1.0 } else { 1.0 };
+    let mut i = 0;
+
+    if D <= 4 {
+        // Tiny determinants compose better with factorization when range
+        // loss exits immediately instead of carrying an aggregate proof.
+        while i < D {
+            let step = range_checked_product(det, rows[i][i]);
+            if !step.range_preserved() {
+                cold_path();
+                return scaled_diagonal_determinant(rows, negative);
+            }
+            det = step.product();
+            i += 1;
+        }
+        return Ok(det);
+    }
+
+    let mut range_preserved = true;
+    while i < D {
+        let factor = rows[i][i];
+        let step = range_checked_product(det, factor);
+        det = step.product();
+        range_preserved &= step.range_preserved();
+        i += 1;
+    }
+    if range_preserved {
+        Ok(det)
+    } else {
+        cold_path();
+        scaled_diagonal_determinant(rows, negative)
+    }
+}
+
+/// Recompute the determinant with normalized mantissa/exponent scaling.
+#[cold]
+const fn scaled_diagonal_determinant<const D: usize>(
+    rows: &[[f64; D]; D],
+    negative: bool,
+) -> Result<f64, LaError> {
+    let mut product = ScaledProduct::new(negative);
+    let mut i = 0;
+    while i < D {
+        product.multiply(rows[i][i]);
+        i += 1;
+    }
+
+    if let Some(det) = product.finish() {
+        Ok(det)
+    } else {
+        Err(LaError::non_finite_computation_step(
+            ArithmeticOperation::Determinant,
+            D.saturating_sub(1),
+        ))
+    }
+}
+
 const SIGN_MASK: u64 = 1_u64 << 63;
 const FRACTION_BITS: u32 = 52;
 const FRACTION_MASK: u64 = (1_u64 << FRACTION_BITS) - 1;
@@ -18,7 +85,7 @@ const MIN_SUBNORMAL_EXPONENT: i128 = -1074;
 
 /// One direct product step with its range proof attached.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct RangeCheckedProduct {
+struct RangeCheckedProduct {
     product: f64,
     range_preserved: bool,
 }
@@ -26,13 +93,13 @@ pub(crate) struct RangeCheckedProduct {
 impl RangeCheckedProduct {
     /// Return the directly accumulated product.
     #[inline]
-    pub(crate) const fn product(self) -> f64 {
+    const fn product(self) -> f64 {
         self.product
     }
 
     /// Return whether direct accumulation preserved the non-zero product's range.
     #[inline]
-    pub(crate) const fn range_preserved(self) -> bool {
+    const fn range_preserved(self) -> bool {
         self.range_preserved
     }
 }
@@ -46,7 +113,7 @@ impl RangeCheckedProduct {
 /// with scaling if any step fails, keeping the success path branch-free between
 /// factors.
 #[inline]
-pub(crate) const fn range_checked_product(accumulator: f64, factor: f64) -> RangeCheckedProduct {
+const fn range_checked_product(accumulator: f64, factor: f64) -> RangeCheckedProduct {
     let product = accumulator * factor;
     let product_exponent = (product.to_bits() >> FRACTION_BITS) & EXPONENT_MASK;
     // Subtracting one maps the valid normal fields 1..=0x7fe to
@@ -106,7 +173,7 @@ enum ProductMagnitude {
 /// rounded result is finite. The most recent factor stays deferred so a final
 /// subnormal product can be formed directly in the binary64 destination range
 /// without first rounding it as a normal mantissa.
-pub(crate) struct ScaledProduct {
+struct ScaledProduct {
     negative: bool,
     magnitude: ProductMagnitude,
 }
@@ -114,7 +181,7 @@ pub(crate) struct ScaledProduct {
 impl ScaledProduct {
     /// Start an empty product with the requested initial sign.
     #[inline]
-    pub(crate) const fn new(negative: bool) -> Self {
+    const fn new(negative: bool) -> Self {
         Self {
             negative,
             magnitude: ProductMagnitude::Empty,
@@ -126,7 +193,7 @@ impl ScaledProduct {
     /// A non-finite factor is recorded so [`Self::finish`] returns `None`,
     /// even if another factor is zero.
     #[inline]
-    pub(crate) const fn multiply(&mut self, factor: f64) {
+    const fn multiply(&mut self, factor: f64) {
         let bits = factor.to_bits();
         self.negative ^= bits & SIGN_MASK != 0;
 
@@ -191,7 +258,7 @@ impl ScaledProduct {
         clippy::cast_sign_loss,
         reason = "the preceding bounds prove the normal and deferred-final biased exponents fit u64"
     )]
-    pub(crate) const fn finish(self) -> Option<f64> {
+    const fn finish(self) -> Option<f64> {
         let sign = if self.negative { SIGN_MASK } else { 0 };
         let (mut prefix, pending) = match self.magnitude {
             ProductMagnitude::Empty => return Some(f64::from_bits(sign | 1.0_f64.to_bits())),

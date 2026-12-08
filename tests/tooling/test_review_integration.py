@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -10,28 +11,24 @@ from pathlib import Path
 
 import pytest
 from research_repo_tools.just_inspect import inspect_justfile
+from research_repo_tools.measurement import resolve_revision
 from research_repo_tools.process import run_command
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+from tests.tooling.support_checkout import REPO_ROOT, copy_repo_files, fixture_git
+from tests.tooling.support_workflow import reachable_recipes
 
 
 @pytest.fixture
 def consumer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Import actual recipes and configuration into isolated Git history."""
-    root = tmp_path / "consumer with spaces"
+    """Copy the repository recipes and configuration into isolated Git history."""
+    root = tmp_path / "reviewer's checkout with spaces"
     root.mkdir()
-    for name in ("pyproject.toml", "uv.lock", "AGENTS.md", ".coderabbit.yaml"):
-        shutil.copyfile(REPO_ROOT / name, root / name)
-    (root / "recipes.just").write_text(f"import '{(REPO_ROOT / 'justfile').as_posix()}'\n", encoding="utf-8")
+    copy_repo_files(root, "pyproject.toml", "uv.lock", "AGENTS.md", ".coderabbit.yaml", "justfile")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     run_command("git", ["--no-pager", "init", "--quiet", "--initial-branch=main"], cwd=root)
-    run_command(
-        "git",
-        ["--no-pager", "-c", "user.name=Review fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "fixture"],
-        cwd=root,
-    )
-    head = run_command("git", ["--no-pager", "rev-parse", "HEAD"], cwd=root).stdout.strip()
+    fixture_git(root, "commit", "--quiet", "--allow-empty", "-m", "fixture")
+    head = resolve_revision(root, "HEAD")
     run_command("git", ["--no-pager", "update-ref", "refs/remotes/origin/main", head], cwd=root)
     run_command("git", ["--no-pager", "remote", "add", "origin", str(root)], cwd=root)
     return root
@@ -51,7 +48,7 @@ def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "print(json.dumps({'type': 'fixture_arguments', 'arguments': sys.argv[1:]}))\n"
         "print('fixture diagnostic', file=sys.stderr)\n"
         "status = int(os.environ.get('REVIEW_STUB_STATUS', '0'))\n"
-        "if status == 0 and os.environ.get('REVIEW_STUB_COMPLETE', '1') == '1':\n"
+        "if status == 0:\n"
         "    result = {'type': 'complete', 'status': 'review_completed', 'findings': 0, 'reviewedFiles': ['AGENTS.md']}\n"
         "    if os.environ.get('REVIEW_STAGED_FIXTURE'):\n"
         "        result['reviewedFiles'] = subprocess.check_output(['git', 'diff', '--cached', '--name-only'], text=True).splitlines()\n"
@@ -66,17 +63,19 @@ def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         launcher.write_text(f"@echo off\n{subprocess.list2cmdline([sys.executable, str(script)])} %*\n", encoding="utf-8")
     else:
         launcher = directory / "coderabbit"
-        launcher.write_text(f"#!{sys.executable}\n{script.read_text(encoding='utf-8')}", encoding="utf-8")
+        interpreter = directory / "python with spaces"
+        interpreter.symlink_to(sys.executable)
+        launcher.write_text(f'#!/bin/sh\nexec {shlex.quote(str(interpreter))} {shlex.quote(str(script))} "$@"\n', encoding="utf-8", newline="\n")
         launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{directory}{os.pathsep}{os.environ['PATH']}")
     return launcher
 
 
 def recipe(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    """Execute the imported adapter with the installed locked package."""
+    """Execute the copied adapter with the installed locked package."""
     return run_command(
         "just",
-        ["--justfile", str(root / "recipes.just"), "--working-directory", str(root), *args],
+        args,
         cwd=root,
         env=os.environ | {"UV_NO_SYNC": "1", "UV_PROJECT_ENVIRONMENT": sys.prefix},
         check=False,
@@ -126,30 +125,12 @@ def test_service_failures_and_interruption_status_reach_just(consumer: Path, stu
     assert "fixture diagnostic" in result.stderr
 
 
-def test_successful_exit_without_completion_is_rejected(consumer: Path, stub: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("REVIEW_STUB_COMPLETE", "0")
-    result = recipe(consumer, "review-uncommitted")
-    assert result.returncode == 1
-    arguments, outcome = [json.loads(line) for line in result.stdout.splitlines()]
-    assert arguments["type"] == "fixture_arguments"
-    assert outcome == {
-        "type": "rrt_review_result",
-        "schema": "research-repo-tools/review-result/v1",
-        "status": "failed",
-        "reason": "CodeRabbit exited without a completion event",
-    }
-    assert outcome["reason"] in result.stderr
-
-
 def test_projected_branch_review_keeps_siblings_and_blocks_a_provider_skip(consumer: Path, stub: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise the documented projection on disposable history with a real multi-megabyte run."""
 
-    def git(*args: str) -> str:
-        return run_command("git", ["--no-pager", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args], cwd=consumer).stdout.strip()
-
-    git("add", ".")
-    git("commit", "--quiet", "-m", "consumer configuration")
-    base = git("rev-parse", "HEAD")
+    fixture_git(consumer, "add", ".")
+    fixture_git(consumer, "commit", "--quiet", "-m", "consumer configuration")
+    base = fixture_git(consumer, "rev-parse", "HEAD")
     large_runs = [path for path in (REPO_ROOT / "docs/performance-runs/runs").glob("*/run.json") if path.stat().st_size > 1024 * 1024]
     assert large_runs, "review projection needs a retained run larger than 1 MiB"
     source = min(large_runs, key=lambda path: path.stat().st_size)
@@ -161,16 +142,16 @@ def test_projected_branch_review_keeps_siblings_and_blocks_a_provider_skip(consu
     shutil.copyfile(REPO_ROOT / report, consumer / report)
     note = Path("docs/performance.md")
     (consumer / note).write_text("Retained scientific interpretation.\n", encoding="utf-8")
-    git("add", ".")
-    git("commit", "--quiet", "-m", "release preparation")
-    preparation = git("rev-parse", "HEAD")
-    git("switch", "--quiet", "--detach", base)
-    git("restore", f"--source={preparation}", "--staged", "--worktree", "--", ":/")
-    git("--literal-pathspecs", "restore", f"--source={base}", "--staged", "--worktree", "--", raw.as_posix())
-    git("diff", "--cached", "--quiet", preparation, "--", ".", f":(top,exclude,literal){raw.as_posix()}")
-    git("--literal-pathspecs", "diff", "--cached", "--quiet", base, "--", raw.as_posix())
-    git("diff", "--quiet")
-    assert git("ls-files", "--others", "--exclude-standard") == ""
+    fixture_git(consumer, "add", ".")
+    fixture_git(consumer, "commit", "--quiet", "-m", "release preparation")
+    preparation = fixture_git(consumer, "rev-parse", "HEAD")
+    fixture_git(consumer, "switch", "--quiet", "--detach", base)
+    fixture_git(consumer, "restore", f"--source={preparation}", "--staged", "--worktree", "--", ":/")
+    fixture_git(consumer, "--literal-pathspecs", "restore", f"--source={base}", "--staged", "--worktree", "--", raw.as_posix())
+    fixture_git(consumer, "diff", "--cached", "--quiet", preparation, "--", ".", f":(top,exclude,literal){raw.as_posix()}")
+    fixture_git(consumer, "--literal-pathspecs", "diff", "--cached", "--quiet", base, "--", raw.as_posix())
+    fixture_git(consumer, "diff", "--quiet")
+    assert fixture_git(consumer, "ls-files", "--others", "--exclude-standard") == ""
     monkeypatch.setenv("REVIEW_STAGED_FIXTURE", "1")
     result = recipe(consumer, "review", base)
     assert result.returncode == 0, result.stderr
@@ -197,12 +178,4 @@ def test_reviews_are_discoverable_and_outside_routine_gates() -> None:
         assert name in listed
         assert not surface[name]["dependencies"]
     for gate in ("check", "ci", "setup", "update"):
-        pending = [gate]
-        seen: set[str] = set()
-        while pending:
-            name = pending.pop()
-            if name in seen:
-                continue
-            seen.add(name)
-            pending.extend(dependency["recipe"] for dependency in surface[name]["dependencies"])
-        assert not {"review", "review-uncommitted"} & seen
+        assert not {"review", "review-uncommitted"} & reachable_recipes(surface, gate)

@@ -791,10 +791,10 @@ impl<const D: usize> Vector<D> {
     /// Overflow- and underflow-safe Euclidean norm.
     ///
     /// This computes `sqrt(Σᵢ self[i]²)` with a deterministic left-to-right
-    /// scaled sum-of-squares recurrence. Each non-zero magnitude is divided by
-    /// the largest magnitude seen so far before it is squared, so intermediate
-    /// squares cannot overflow and an all-subnormal vector is scaled into the
-    /// normal range. See `REFERENCES.md` \[15\].
+    /// scaled sum-of-squares recurrence. A new largest magnitude rescales the
+    /// accumulated sum. Each smaller magnitude is divided by that scale before
+    /// squaring. Both updates square ratios of at most one and follow
+    /// [LAPACK 3.8.0 `DLASSQ`](https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#ref-22).
     ///
     /// The divisions, fused multiply-adds, square root, and final rescaling are
     /// rounded in binary64. This method does not claim correct rounding or

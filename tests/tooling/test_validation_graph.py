@@ -7,19 +7,20 @@ import sys
 from email.message import Message
 from io import BytesIO
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from urllib.error import HTTPError
 
 import pytest
-import yaml
 from research_repo_tools import prebuilt_tools
 from research_repo_tools.just_inspect import inspect_justfile
 from research_repo_tools.process import run_command
 
+from tests.tooling.support_checkout import REPO_ROOT as ROOT
+from tests.tooling.support_workflow import reachable_recipes, read_workflow
+
 if TYPE_CHECKING:
     from urllib.request import Request
 
-ROOT = Path(__file__).resolve().parents[2]
 POLICY = {
     "action-lint",
     "actions-check",
@@ -48,11 +49,6 @@ POLICY = {
 RUST = {"clippy-all-targets", "doc-check", "test-rust-ci", "test-doc", "test-doc-exact", "bench-compile", "test-bench-exact", "examples"}
 
 
-def reachable(recipes: dict[str, dict[str, Any]], name: str) -> set[str]:
-    """Find prerequisite owners from native Just metadata."""
-    return {name}.union(*(reachable(recipes, dependency["recipe"]) for dependency in recipes[name]["dependencies"]))
-
-
 @pytest.fixture
 def graph(tmp_path: Path) -> tuple[Path, set[str]]:
     """Keep the real dependency graph, replacing only validator command bodies."""
@@ -61,7 +57,7 @@ def graph(tmp_path: Path) -> tuple[Path, set[str]]:
     assert {item["recipe"] for item in recipes["_ci-rust"]["dependencies"]} == RUST
     assert recipes["_ci-execution"]["attributes"] == ["parallel", "private"]
     assert [item["recipe"] for item in recipes["_ci-execution"]["dependencies"]] == ["_ci-rust", "test-python"]
-    selected = reachable(recipes, "ci") - {"ci", "_ci-policy", "_ci-rust", "_ci-execution"}
+    selected = reachable_recipes(recipes, "ci") - {"ci", "_ci-policy", "_ci-rust", "_ci-execution"}
     marker = tmp_path / "step.py"
     marker.write_text(
         "import json, os, pathlib, sys, time\n"
@@ -118,7 +114,7 @@ def test_real_graph_runs_each_validator_once_and_propagates_failures(graph: tupl
 
 
 def test_managed_cache_contains_compilation_only_and_release_jobs_disable_it() -> None:
-    action = yaml.safe_load((ROOT / ".github/actions/setup-tools/action.yml").read_bytes())
+    action = read_workflow(ROOT / ".github/actions/setup-tools/action.yml")
     steps = action["runs"]["steps"]
     cache = next(step for step in steps if step.get("uses", "").startswith("actions/cache@"))
     assert cache["if"] == "inputs.cache == 'true'"
@@ -133,8 +129,8 @@ def test_managed_cache_contains_compilation_only_and_release_jobs_disable_it() -
         "RESEARCH_REPO_TOOLS_HOME": "${{ runner.temp }}/rrt",
         "RESEARCH_REPO_TOOLS_CARGO_BUILD_HOME": cache["with"]["path"],
     }
-    for filename in ("ci.yml", "release-benchmarks.yml", "publish-crates.yml", "prepare-release.yml"):
-        workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_bytes())
+    for filename in ("ci.yml", "release-benchmarks.yml", "publish-crates.yml", "prepare-release.yml", "verify-release.yml"):
+        workflow = read_workflow(ROOT / ".github/workflows" / filename)
         for name, job in workflow["jobs"].items():
             if filename == "ci.yml" and name in {"prepare", "native", "build"}:
                 continue
@@ -156,9 +152,10 @@ def test_hosted_python_jobs_partition_the_complete_collection() -> None:
         if name != "test-python":
             assert [item["recipe"] for item in recipes[name]["dependencies"]] == ["test-python"]
         result = run_command(
-            "uv",
-            ["run", "--locked", "--no-sync", "pytest", "--collect-only", "-q", "--color=no", "-n", "0", *arguments],
+            "just",
+            ["--no-deps", "test-python", *arguments],
             cwd=ROOT,
+            env={**os.environ, "PYTEST_ADDOPTS": "--collect-only --color=no", "LA_STACK_TEST_WORKERS": "0"},
             timeout=90,
         )
         selections[name] = {line for line in result.stdout.splitlines() if line.startswith("tests/") and "::" in line}
@@ -175,7 +172,7 @@ def test_hosted_python_jobs_partition_the_complete_collection() -> None:
 @pytest.mark.parametrize("authenticated", [False, True], ids=["rate-limited-anonymous", "authenticated-setup"])
 def test_setup_token_authenticates_installed_binary_release_lookup(monkeypatch: pytest.MonkeyPatch, authenticated: bool) -> None:
     """Exercise the real client's credential boundary using the action's mapping."""
-    action = yaml.safe_load((ROOT / ".github/actions/setup-tools/action.yml").read_bytes())
+    action = read_workflow(ROOT / ".github/actions/setup-tools/action.yml")
     setup = next(step for step in action["runs"]["steps"] if step.get("run", "").endswith("research-repo-tools setup"))
     credential = next(name for name, value in setup["env"].items() if value == "${{ github.token }}")
     for name in ("GH_TOKEN", "GITHUB_TOKEN"):

@@ -148,6 +148,6 @@ Record the PR, head, approval, workflow-run, and merge links.
 Merges using `GITHUB_TOKEN` may not trigger push workflows. A manual `ci.yml`
 dispatch against `main` can diagnose the merged commit, but cannot produce
 release-eligible signed evidence. Before selecting a release commit, require a
-successful main-push run as described in [Releasing](../RELEASING.md#2-accept-the-evidence-and-push-the-annotated-tag).
+successful main-push run as described in [Releasing](../RELEASING.md#22-wait-for-ci-on-the-merge-commit).
 The CI signer and crates.io publishing workflows require manual dependency review.
 Local opt-in CodeRabbit CLI review remains separate.

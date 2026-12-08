@@ -21,15 +21,16 @@ from research_repo_tools.process import run_command
 from research_repo_tools.release_assets import ReleaseTarget, serialize_release_target
 from research_repo_tools.release_interfaces import load_evidence_policy
 
+from tests.tooling.support_checkout import REPO_ROOT
+
 if TYPE_CHECKING:
     import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 ISOLATED_RELEASE_PREFIX = ["-I", "-B", "-m", "research_repo_tools"]
 
 
 def run_bash_fixture(source: str, cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    """Run a literal workflow script outside the checkout without inheriting shell startup hooks."""
+    """Write a temporary script and run it in cwd without inheriting shell startup hooks."""
     environment = {key: value for key, value in (os.environ | (env or {})).items() if key not in {"BASH_ENV", "SHELLOPTS", "BASHOPTS"}}
     with TemporaryDirectory() as directory:
         script = Path(directory) / "workflow step.sh"
@@ -148,10 +149,6 @@ SIGNING_STEPS = (
     "Sign original main validation evidence",
     "Upload signed validation evidence",
 )
-REQUIRED_STEPS = (
-    *((index, step) for index, (_, steps, _) in enumerate(NATIVE_GATES) for step in range(len(steps))),
-    *((len(NATIVE_GATES), index) for index in range(len(SIGNING_STEPS))),
-)
 
 
 def install_clean_checkout(patch: pytest.MonkeyPatch, checkout: Path, commit: str) -> None:
@@ -258,7 +255,7 @@ class EvidenceProvider:
                 "repository_id": 11,
                 "head_repository_id": 11,
             },
-            "archive": {"file": CRATE, "sha256": hashlib.sha256(self.crate).hexdigest(), "tools": TOOLS},
+            "archive": {"file": CRATE, "sha256": hashlib.sha256(self.crate).hexdigest(), "tools": TOOLS.copy()},
             "package": {"name": "la-stack", "version": "0.5.42"},
         }
         self.signature = [{"verificationResult": {"signature": {"certificate": {"runInvocationURI": INVOCATION, "buildTrigger": "push"}}}}]

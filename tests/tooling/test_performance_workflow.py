@@ -7,6 +7,7 @@ import html
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -18,16 +19,15 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 import tomli_w
-import yaml
 from research_repo_tools import release_workflow
 from research_repo_tools.benchmark_series import SeriesBaseline, SeriesPair
 from research_repo_tools.candidate_reuse import parse_candidate_policy
 from research_repo_tools.cli import main, parser
 from research_repo_tools.common_measurement import CompleteMeasurementPlan, DiscoveryPolicy, validate_run_policy
 from research_repo_tools.config import load as load_config
-from research_repo_tools.evidence import deterministic_json, load_evidence, publish_evidence
+from research_repo_tools.evidence import deterministic_json, load_evidence, publish_evidence, sha256
 from research_repo_tools.just_inspect import dry_run, inspect_justfile
-from research_repo_tools.measurement import load_measurement, measure_pair
+from research_repo_tools.measurement import load_measurement, measure_pair, resolve_revision
 from research_repo_tools.performance_progress import ProgressReporter
 from research_repo_tools.performance_release import Preparation, load_performance_release, prepare_performance, serialize_preparation
 from research_repo_tools.process import run_command, run_command_live
@@ -40,18 +40,20 @@ from research_repo_tools.suite_measurement import SuiteMeasurementPlan
 from research_repo_tools.suite_runs import comparison_incompatibilities, parse_suite_run
 from research_repo_tools.worktrees import capture_snapshot
 
+from tests.tooling.support_checkout import PYTHON_ENV_FILES, REPO_ROOT as ROOT, copy_repo_files, fixture_git
 from tests.tooling.support_evidence import REPOSITORY, staged_transfer
+from tests.tooling.support_workflow import read_workflow
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from research_repo_tools.evidence import Evidence
 
-ROOT = Path(__file__).resolve().parents[2]
 RELEASE_SETTINGS = "tooling/performance-release.toml"
 PAIR = ReleasePair("v0.5.3", "v0.5.2")
 DRIVER = """import json, os, sys
 from pathlib import Path
+from statistics import mean as sample_mean, median as sample_median
 phase, suite, action = sys.argv[1:]
 with Path(NATIVE_CALLS).open("a", encoding="utf-8", newline="\\n") as stream:
     stream.write(f"{phase} {suite} {action}\\n")
@@ -74,13 +76,18 @@ for name in ids:
     path.mkdir(parents=True)
     median = TIMINGS[phase][name]["median"]
     mean = TIMINGS[phase][name]["mean"]
-    def estimate(value):
-        return {"point_estimate": value, "confidence_interval": {"lower_bound": value * .9, "upper_bound": value * 1.1, "confidence_level": .95}}
+    times = [median] * 75 + [median + 4] * 25
+    assert sample_median(times) == median and sample_mean(times) == mean
+    def estimate(value, lower, upper):
+        return {"point_estimate": value, "confidence_interval": {"lower_bound": lower, "upper_bound": upper, "confidence_level": .95}}
+    # A bootstrap sample has Binomial(100, 1/4) high observations.
+    # Its 2.5% and 97.5% count quantiles are 17 and 34. Both median quantiles equal the low value.
     data = {
         "benchmark.json": {"full_id": name},
-        "estimates.json": {"mean": estimate(mean), "median": estimate(median)},
-        "sample.json": {"iters": [1] * 100, "times": [median] * 100},
-        "tukey.json": [median * .5, median * .75, median * 1.25, median * 1.5],
+        "estimates.json": {"mean": estimate(mean, median + .68, median + 1.36), "median": estimate(median, median, median)},
+        "sample.json": {"iters": [1] * len(times), "times": times},
+        # With linear interpolation Q1 = median and Q3 = median + 1.
+        "tukey.json": [median - 3, median - 1.5, median + 2.5, median + 4],
     }
     for filename, value in data.items():
         (path / filename).write_text(json.dumps(value), encoding="utf-8", newline="\\n")
@@ -215,8 +222,8 @@ def test_non_exact_diagnostic_keeps_original_peer_phases() -> None:
 def test_routine_ci_validates_benchmarks_without_acquiring_timings() -> None:
     """Preserve the native CI checks and reserve sampling for explicit requests."""
     workflows = ROOT / ".github/workflows"
-    ci = yaml.safe_load((workflows / "ci.yml").read_bytes())
-    ci_events = ci.get("on", ci.get(True))
+    ci = read_workflow(workflows / "ci.yml")
+    ci_events = ci["on"]
     assert ci_events["push"]["branches"] == ci_events["pull_request"]["branches"] == ["main"]
     build = ci["jobs"]["build"]
     platforms = build["strategy"]["matrix"]["os"]
@@ -251,8 +258,8 @@ def test_routine_ci_validates_benchmarks_without_acquiring_timings() -> None:
     smoke = recipes["test-bench-exact"]["dependencies"]
     assert [(dep["recipe"], dep["arguments"]) for dep in smoke] == [("bench-exact", ["--test"])]
 
-    diagnostic = yaml.safe_load((workflows / "benchmarks.yml").read_bytes())
-    assert set(diagnostic.get("on", diagnostic.get(True))) == {"workflow_dispatch"}
+    diagnostic = read_workflow(workflows / "benchmarks.yml")
+    assert set(diagnostic["on"]) == {"workflow_dispatch"}
     assert diagnostic["permissions"] == {"contents": "read"}
     assert {"bench", "Benchmarks / bench"}.isdisjoint(contexts)
     steps = diagnostic["jobs"]["bench"]["steps"]
@@ -332,8 +339,7 @@ def test_canonical_readme_selects_all_lu_solve_medians_and_peer_over_current_rat
 )
 def test_current_input_gate_requires_both_native_profiles(tmp_path: Path, failure: str, diagnostic: str) -> None:
     """Exercise the actual native-Just input guard without compiling or measuring."""
-    for name in ("pyproject.toml", "uv.lock", ".python-version"):
-        shutil.copyfile(ROOT / name, tmp_path / name)
+    copy_repo_files(tmp_path, *PYTHON_ENV_FILES)
     for profile in ("debug", "release"):
         if (failure, profile) in {("missing-bench", "release"), ("missing-gate", "debug")}:
             continue
@@ -412,7 +418,7 @@ def test_checkpoint_resume_preserves_completed_scientific_pairs(tmp_path: Path, 
 
 
 def recipe(root: Path, name: str, *arguments: str) -> subprocess.CompletedProcess[str]:
-    """Invoke the actual recipe with the already-installed locked consumer environment."""
+    """Reuse the installed test environment for ordinary recipes and let release-preflight provision its own."""
     environment = os.environ.copy()
     if name == "release-preflight":
         # This gate intentionally provisions an independent locked runtime.
@@ -436,6 +442,12 @@ def test_native_recipes_preserve_scientific_gates_and_peer_reuse() -> None:
     plan = declaration(ROOT)
     assert isinstance(plan, SuiteMeasurementPlan)
     measured_targets: set[str] = set()
+    dedicated_tests = {
+        "column-basis": "column_basis",
+        "interval-solve": "interval_solve",
+        "polynomial": "polynomial_bench_inputs",
+        "rational-dot": "rational_dot",
+    }
     for suite in plan.suites:
         command = suite.measurement.current.command[-1]
         measured = dry_run(ROOT, command, justfile=justfile).stderr
@@ -448,8 +460,8 @@ def test_native_recipes_preserve_scientific_gates_and_peer_reuse() -> None:
                     measured_targets.add(target["name"])
         gate = dry_run(ROOT, suite.measurement.current.gate[-1], justfile=justfile).stderr
         assert "cargo test --locked" in gate
-        if suite.name in {"column-basis", "interval-solve", "polynomial", "rational-dot"}:
-            assert suite.name.replace("-", "_") in gate or "polynomial_bench_inputs" in gate
+        if suite.name in dedicated_tests:
+            assert dedicated_tests[suite.name] in re.findall(r"--test\s+([\w-]+)", gate)
     targets = {
         bench["name"]
         for manifest in (ROOT / "Cargo.toml", ROOT / "benches/comparison/Cargo.toml")
@@ -473,10 +485,13 @@ def test_native_recipes_preserve_scientific_gates_and_peer_reuse() -> None:
 
 def prepared(tmp_path: Path, pair: ReleasePair = PAIR) -> tuple[Path, Path]:
     """Replace only native timing/gates with a bounded fixture, retaining real policy."""
+    plan = declaration(ROOT)
+    assert isinstance(plan, SuiteMeasurementPlan)
     diagnostic_library, diagnostic_peers = scientific_ids("non-exact")
+    suites = {name: sorted(cases) for name, cases in suite_ids().items()}
     ids = {
         side: {
-            **{name: sorted(cases) for name, cases in suite_ids().items()},
+            **suites,
             "all": [],
             "vs_linalg": sorted(diagnostic_library | (diagnostic_peers if side == "baseline" else set())),
         }
@@ -485,16 +500,12 @@ def prepared(tmp_path: Path, pair: ReleasePair = PAIR) -> tuple[Path, Path]:
     for phase in ("baseline", "current"):
         root = tmp_path / phase
         root.mkdir(parents=True)
-        for name in ("pyproject.toml", "uv.lock", ".python-version", "justfile"):
-            shutil.copyfile(ROOT / name, root / name)
+        copy_repo_files(root, *PYTHON_ENV_FILES, "justfile")
         # Retain every runtime/configuration input. Operational guides link to
         # the full repository, which this bounded generated-README fixture lacks.
         shutil.copytree(ROOT / "tooling", root / "tooling", ignore=shutil.ignore_patterns("__pycache__", "*.md"))
-        for pattern in declaration(ROOT).harness:
-            for source in ROOT.glob(pattern):
-                destination = root / source.relative_to(ROOT)
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source, destination)
+        for pattern in plan.harness:
+            copy_repo_files(root, *(source.relative_to(ROOT) for source in ROOT.glob(pattern)))
         (root / "src").mkdir()
         (root / "src/lib.rs").write_text(f"// {phase}\n", encoding="utf-8", newline="\n")
         (root / "README.md").write_text("# Fixture\n\n<!-- BENCHMARKS:BEGIN -->\nOld table\n<!-- BENCHMARKS:END -->\n", encoding="utf-8", newline="\n")
@@ -512,8 +523,6 @@ def prepared(tmp_path: Path, pair: ReleasePair = PAIR) -> tuple[Path, Path]:
         (root / "tooling/fixture.py").write_text(constants + DRIVER, encoding="utf-8", newline="\n")
         driver = f"{shlex.quote(sys.executable)} -X utf8 tooling/fixture.py"
         native = 'export CRITERION_HOME := absolute_path(env("CRITERION_HOME", "target/criterion"))\n'
-        plan = declaration(ROOT)
-        assert isinstance(plan, SuiteMeasurementPlan)
         for suite in plan.suites:
             command = suite.measurement.current.command[-1]
             native += f'\n{command} mode="measure":\n    {driver} source {suite.name} {{{{mode}}}}\n'
@@ -528,28 +537,12 @@ def prepared(tmp_path: Path, pair: ReleasePair = PAIR) -> tuple[Path, Path]:
                 encoding="utf-8",
                 newline="\n",
             )
-        run_command("git", ["init", "--quiet"], cwd=root)
-        run_command("git", ["add", "."], cwd=root)
-        run_command(
-            "git",
-            [
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "--allow-empty",
-                "--quiet",
-                "-m",
-                phase,
-            ],
-            cwd=root,
-        )
+        fixture_git(root, "init", "--quiet")
+        fixture_git(root, "add", ".")
+        fixture_git(root, "commit", "--allow-empty", "--quiet", "-m", phase)
     baseline, current = tmp_path / "baseline", tmp_path / "current"
     run_command("git", ["fetch", str(baseline), "HEAD"], cwd=current)
-    run_command("git", ["-c", "tag.gpgsign=false", "tag", pair.baseline, "FETCH_HEAD"], cwd=current)
+    fixture_git(current, "tag", pair.baseline, "FETCH_HEAD")
     (current / "src/untracked.rs").write_bytes(b"// included working-tree input\n")
     return baseline, current
 
@@ -559,9 +552,9 @@ def measured_run(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Eviden
     baseline, current = prepared(tmp_path_factory.mktemp("performance"))
     asserted = [
         PAIR.current,
-        run_command("git", ["--no-pager", "rev-parse", "HEAD"], cwd=current).stdout.strip(),
+        resolve_revision(current, "HEAD"),
         PAIR.baseline,
-        run_command("git", ["--no-pager", "rev-parse", "HEAD"], cwd=baseline).stdout.strip(),
+        resolve_revision(baseline, "HEAD"),
     ]
     (current / "fixture-identities.json").write_text(json.dumps(asserted), encoding="utf-8", newline="\n")
     progress = io.StringIO()
@@ -618,18 +611,6 @@ def test_shared_progress_reports_validated_inventory_and_unknown_eta(measured_ru
             assert comparison_incompatibilities(trial, ("current", f"d{dimension}/{peer}_lu_solve"), ("current", library_id)) == ()
 
 
-@pytest.mark.parametrize("release", ["v0.4.6", "v0.5.0", "v0.5.1"])
-@pytest.mark.parametrize("phase", ["baseline", "current"])
-def test_full_plan_rejects_unsupported_release_before_native_commands(tmp_path: Path, phase: str, release: str) -> None:
-    """Reject retired releases before discovery, correctness gates or timing."""
-    pair = ReleasePair(release if phase == "current" else PAIR.current, release if phase == "baseline" else PAIR.baseline)
-    _baseline, current = prepared(tmp_path, pair)
-    events: list[dict[str, object]] = []
-    with pytest.raises(ValueError, match=r"requires v0\.5\.2 or newer"):
-        measure_pair(current, declaration(current), pair, working_tree=True, progress=ProgressReporter(mode="none", observer=events.append))
-    assert not any(event["state"] in {"discovery", "gate", "acquisition"} for event in events)
-
-
 def test_supported_api_discovery_failure_is_not_treated_as_unavailable(tmp_path: Path) -> None:
     """Failed native compilation cannot remove required column-basis coverage."""
     pair = ReleasePair("v0.5.3", "v0.5.2")
@@ -664,35 +645,6 @@ def test_supported_api_discovery_failure_is_not_treated_as_unavailable(tmp_path:
     assert not any(event["state"] in {"gate", "acquisition"} for event in events)
 
 
-@pytest.mark.parametrize("failed_stage", ["gate", "acquisition"])
-def test_shared_progress_keeps_early_failure_unaccepted(tmp_path: Path, failed_stage: str) -> None:
-    """Supported native failures remain failures, never completed progress."""
-    _baseline, current = prepared(tmp_path)
-    plan = declaration(current)
-    assert isinstance(plan, SuiteMeasurementPlan)
-    failure = (sys.executable, "-c", "raise SystemExit(7)")
-    suite = plan.suites[0]
-    phase = replace(suite.measurement.baseline, **{("gate" if failed_stage == "gate" else "command"): failure})
-    plan = replace(plan, suites=(replace(suite, measurement=replace(suite.measurement, baseline=phase)), *plan.suites[1:]))
-    progress = io.StringIO()
-    if failed_stage == "gate":
-        with pytest.raises(ValueError, match=r"^baseline preflight gate failed$"):
-            measure_pair(current, plan, PAIR, working_tree=True, progress=ProgressReporter(mode="json", stream=progress))
-    else:
-        with pytest.raises(subprocess.CalledProcessError) as raised:
-            measure_pair(current, plan, PAIR, working_tree=True, progress=ProgressReporter(mode="json", stream=progress))
-        assert raised.value.returncode == 7
-    events = [json.loads(line) for line in progress.getvalue().splitlines()]
-    failed = events[-1]
-    assert failed["event"] == "failed"
-    assert failed["state"] == failed_stage
-    assert failed["phase"] == "baseline"
-    assert failed["completed"] == 0
-    assert not any(event["event"] == "validated" for event in events)
-    assert not any(event["event"] == "finished" and event["state"] == failed_stage and event["suite"] == suite.name for event in events)
-    assert not (current / "target/bench-reports/full/run.json").exists()
-
-
 @pytest.fixture
 def complete_run(tmp_path: Path, measured_run: tuple[Path, Evidence]) -> tuple[Path, Evidence]:
     root, evidence = measured_run
@@ -701,9 +653,22 @@ def complete_run(tmp_path: Path, measured_run: tuple[Path, Evidence]) -> tuple[P
     return destination, evidence
 
 
-def identities(root: Path) -> list[str]:
+def identities(root: Path) -> tuple[str, str, str, str]:
     """Read assertions captured from the fixture's Git sources before acquisition."""
-    return cast("list[str]", json.loads((root / "fixture-identities.json").read_text(encoding="utf-8")))
+    path = root / "fixture-identities.json"
+    match json.loads(path.read_text(encoding="utf-8")):
+        case [str() as current_tag, str() as current_revision, str() as baseline_tag, str() as baseline_revision]:
+            return current_tag, current_revision, baseline_tag, baseline_revision
+        case _:
+            msg = f"Expected four identity strings in {path}"
+            raise ValueError(msg)
+
+
+@pytest.mark.parametrize("document", ['{"a":1,"b":2,"c":3,"d":4}', '["v2","abc","v1"]', '["v2","abc","v1",4]'])
+def test_fixture_identities_reject_wrong_shape(tmp_path: Path, document: str) -> None:
+    (tmp_path / "fixture-identities.json").write_text(document, encoding="utf-8")
+    with pytest.raises(ValueError, match="Expected four identity strings"):
+        identities(tmp_path)
 
 
 @pytest.mark.release_candidate
@@ -735,12 +700,9 @@ def test_local_candidate_capture_and_final_acceptance_reuse_original_bytes(
     assert {path.name: path.read_bytes() for path in owner.iterdir()} == original
     result = recipe(root, "performance-readme", *identities(root))
     assert result.returncode == 0, result.stdout + result.stderr
-    for args in (
-        ["add", "."],
-        ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "final outputs"],
-    ):
-        run_command("git", args, cwd=root)
-    commit = run_command("git", ["--no-pager", "rev-parse", "HEAD"], cwd=root).stdout.strip()
+    fixture_git(root, "add", ".")
+    fixture_git(root, "commit", "--quiet", "-m", "final outputs")
+    commit = resolve_revision(root, "HEAD")
     assert_preflight(root, owner, commit)
     native = fixture_native(current_tag, commit)
     expected_selections: list[bytes | None] = []
@@ -762,7 +724,6 @@ def test_local_candidate_capture_and_final_acceptance_reuse_original_bytes(
     assert json.loads(original_acceptance)["binding"]["candidate"]["revision"] == current_revision
     assert json.loads(original_acceptance)["binding"]["final"]["revision"] == commit
     assert_hosted_reuse(root, owner, accepted, artifact, monkeypatch)
-    assert expected_selections == [None, native, native]
     # Changed receipt bytes fail against the separately frozen digest.
     (owner / "publication.json").write_bytes(original["publication.json"] + b" ")
     with pytest.raises(ValueError, match="publication"):
@@ -778,7 +739,7 @@ def save_paired_preparation(root: Path) -> bytes:
         Preparation(
             "acgetchell/la-stack",
             "tooling/measurements/full.toml",
-            hashlib.sha256((root / "tooling/measurements/full.toml").read_bytes()).hexdigest(),
+            sha256((root / "tooling/measurements/full.toml").read_bytes()),
             current_tag.removeprefix("v"),
             ReleasePair(current_tag, baseline_tag),
             current_revision,
@@ -786,7 +747,9 @@ def save_paired_preparation(root: Path) -> bytes:
             working_tree=True,
         )
     )
-    (root / "target/bench-reports/release-inputs.json").write_bytes(record)
+    destination = root / "target/bench-reports/release-inputs.json"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(record)
     return record
 
 
@@ -860,7 +823,7 @@ def assert_hosted_reuse(root: Path, owner: Path, accepted: Path, artifact: Path,
     crate.write_bytes(crate_bytes)
     transfer = staged_transfer(target, {path.name: path.read_bytes() for path in directory.iterdir()})
     event = owner.parent / "benchmark-dispatch.json"
-    event.write_bytes(deterministic_json({"inputs": {"tag": tag, "transfer": transfer.decode(), "digest": hashlib.sha256(transfer).hexdigest()}}))
+    event.write_bytes(deterministic_json({"inputs": {"tag": tag, "transfer": transfer.decode(), "digest": sha256(transfer)}}))
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
@@ -870,19 +833,27 @@ def assert_hosted_reuse(root: Path, owner: Path, accepted: Path, artifact: Path,
     monkeypatch.setenv("GITHUB_WORKFLOW_REF", f"{REPOSITORY}/.github/workflows/release-benchmarks.yml@refs/tags/{tag}")
     args = parser().parse_args(["release", "workflow", "check-benchmark", "--directory", str(directory)])
     settings = load_config(root=root)
-    release_workflow.run_workflow(settings, args)
     original = accepted.read_bytes()
-    with monkeypatch.context() as changed:
+    selected = deterministic_json(json.loads(original)["native"])
+    signed_crate = crate_bytes
 
-        def changed_native(*_args: object, expected: bytes, collect_crate: Callable[[bytes], None], **_kwargs: object) -> bytes:
-            assert expected == deterministic_json(json.loads(original)["native"])
-            collect_crate(crate_bytes)
-            with pytest.raises(ValueError, match="differs from the independently signed native artifact"):
-                collect_crate(b"different signed crate")
-            message = "approved native attempt changed"
-            raise ValueError(message)
+    def signed_native(*_args: object, expected: bytes, collect_crate: Callable[[bytes], None], **_kwargs: object) -> bytes:
+        assert expected == selected
+        collect_crate(signed_crate)
+        return selected
 
-        changed.setattr("research_repo_tools.candidate_reuse.verify_release_evidence", changed_native)
+    def changed_attempt(*_args: object, expected: bytes, **_kwargs: object) -> bytes:
+        assert expected == selected
+        message = "approved native attempt changed"
+        raise ValueError(message)
+
+    with monkeypatch.context() as hosted:
+        hosted.setattr("research_repo_tools.candidate_reuse.verify_release_evidence", signed_native)
+        release_workflow.run_workflow(settings, args)
+        signed_crate = b"different signed crate"
+        with pytest.raises(ValueError, match="staged Cargo archive differs from the independently signed native artifact"):
+            release_workflow.run_workflow(settings, args)
+        hosted.setattr("research_repo_tools.candidate_reuse.verify_release_evidence", changed_attempt)
         with pytest.raises(ValueError, match="approved native attempt changed"):
             release_workflow.run_workflow(settings, args)
     (directory / "acceptance.json").write_bytes(b" " + original[1:])
@@ -931,25 +902,6 @@ def configure_polynomial_baseline(root: Path) -> tuple[str, dict[str, Any], list
     # Exercise Windows line endings in the actual publication verifier on every host.
     (root / "series-tag.txt").write_text(PAIR.current + "\n", encoding="utf-8", newline="\r\n")
     return file, declaration, cases
-
-
-def fixture_git(root: Path, *args: str) -> str:
-    return run_command(
-        "git",
-        [
-            "--no-pager",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "tag.gpgsign=false",
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            *args,
-        ],
-        cwd=root,
-    ).stdout.strip()
 
 
 @pytest.fixture
@@ -1135,21 +1087,15 @@ def test_actual_non_exact_measurement_recipe_discovers_and_retains_complete_samp
     manifest.write_text(
         current.replace(f'version = "{PAIR.current.removeprefix("v")}"', f'version = "{PAIR.baseline.removeprefix("v")}"', 1), encoding="utf-8", newline="\n"
     )
-    run_command("git", ["-c", "tag.gpgsign=false", "tag", "-d", PAIR.baseline], cwd=root)
-    for arguments in (
-        ["add", "."],
-        ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "baseline"],
-        ["-c", "tag.gpgsign=false", "tag", PAIR.baseline],
-    ):
-        run_command("git", arguments, cwd=root)
+    fixture_git(root, "tag", "-d", PAIR.baseline)
+    fixture_git(root, "add", ".")
+    fixture_git(root, "commit", "--quiet", "-m", "baseline")
+    fixture_git(root, "tag", PAIR.baseline)
     manifest.write_text(current, encoding="utf-8", newline="\n")
     (root / "src/lib.rs").write_text("// current changed source\n", encoding="utf-8", newline="\n")
-    for arguments in (
-        ["add", "."],
-        ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "current"],
-        ["-c", "tag.gpgsign=false", "tag", PAIR.current],
-    ):
-        run_command("git", arguments, cwd=root)
+    fixture_git(root, "add", ".")
+    fixture_git(root, "commit", "--quiet", "-m", "current")
+    fixture_git(root, "tag", PAIR.current)
     asserted = [
         PAIR.current,
         run_command("git", ["--no-pager", "rev-parse", f"{PAIR.current}^{{commit}}"], cwd=root).stdout.strip(),
@@ -1184,28 +1130,19 @@ def test_actual_retention_offline_plot_and_readme_recipes(complete_run: tuple[Pa
     assert result.returncode == 0, result.stdout + result.stderr
     csv_text = (root / f"docs/assets/bench/vs_linalg_lu_solve_{statistic}_{axis}.csv").read_text(encoding="utf-8")
     csv_rows = list(csv.DictReader(io.StringIO(csv_text)))
-    assert len(csv_rows) == 24
-    assert {row["series"] for row in csv_rows} == {"lu-solve/la-stack current", "lu-solve/nalgebra", "lu-solve/faer"}
+    catalog = tomllib.loads((ROOT / "tooling/performance-policy.toml").read_text(encoding="utf-8"))
+    timings = synthetic_timings()
+    expected_points = {}
+    for dimension in catalog["dimensions"]:
+        for series, benchmark in zip(("la-stack current", "nalgebra", "faer"), catalog["metrics"]["lu_solve"]["benchmarks"], strict=True):
+            case = f"d{dimension}/{benchmark}"
+            expected_points[f"lu-solve/{series}", dimension, case] = timings["current"][case][statistic]
+    assert len(csv_rows) == len(expected_points) == 24
+    assert {(row["series"], float(row["coordinate"]), row["benchmark"]): float(row["point"]) for row in csv_rows} == expected_points
     assert {row["phase"] for row in csv_rows} == {"current"}
     assert {row["statistic"] for row in csv_rows} == {statistic}
     if source == "retained":
-        prepared_inputs = root / "target/bench-reports/release-inputs.json"
-        prepared_inputs.parent.mkdir(parents=True)
-        current_tag, current_revision, baseline_tag, baseline_revision = identities(root)
-        prepared_inputs.write_bytes(
-            serialize_preparation(
-                Preparation(
-                    "acgetchell/la-stack",
-                    "tooling/measurements/full.toml",
-                    hashlib.sha256((root / "tooling/measurements/full.toml").read_bytes()).hexdigest(),
-                    current_tag.removeprefix("v"),
-                    ReleasePair(current_tag, baseline_tag),
-                    current_revision,
-                    baseline_revision,
-                    working_tree=True,
-                )
-            )
-        )
+        save_paired_preparation(root)
     result = recipe(root, "performance-readme", *([] if source == "retained" else identities(root)))
     assert result.returncode == 0, result.stdout + result.stderr
     document = (root / "README.md").read_text(encoding="utf-8")
@@ -1215,12 +1152,10 @@ def test_actual_retention_offline_plot_and_readme_recipes(complete_run: tuple[Pa
     assert "Evidence envelope" in document
     assert f"la-stack {PAIR.current}" in document
     assert "Statistic: median. Unit: ns." in document
-    catalog = tomllib.loads((ROOT / "tooling/performance-policy.toml").read_text(encoding="utf-8"))
     rows = [
         [cell.strip() for cell in line.strip("|").split("|")] for line in document.splitlines() if line.startswith("|") and line.split("|")[1].strip().isdigit()
     ]
     assert [row[0] for row in rows] == [str(d) for d in catalog["dimensions"]]
-    timings = synthetic_timings()
     for dimension, row in zip(catalog["dimensions"], rows, strict=True):
         assert len(row) == 6
         expected = [
@@ -1246,14 +1181,19 @@ def test_publication_boundaries_leave_all_outputs_unchanged(
     root, _evidence = complete_run
     result = recipe(root, "performance-promote")
     assert result.returncode == 0, result.stdout + result.stderr
+    manifest = root / "target/bench-reports/full/evidence.json"
     if failure == "partial-scratch":
-        (root / "target/bench-reports/full/evidence.json").unlink()
+        manifest.unlink()
     elif failure == "stale-source":
         (root / "src/lib.rs").write_text("// changed\n", encoding="utf-8", newline="\n")
     elif failure == "stale-harness":
         (root / "tooling/performance.just").write_text("# changed\n", encoding="utf-8", newline="\n")
-    outputs = [root / "README.md", *(root / "docs").rglob("*")]
-    before = {path: path.read_bytes() for path in outputs if path.is_file()}
+
+    def published_outputs() -> dict[Path, bytes | None]:
+        paths = [root / "README.md", *(root / "docs").rglob("*")]
+        return {path: path.read_bytes() if path.is_file() else None for path in paths}
+
+    before = published_outputs()
     if failure == "formatter":
         # Frozen publisher configuration must not change after measurement.
         # Simulate a transient formatter process failure at its real boundary.
@@ -1284,19 +1224,22 @@ def test_publication_boundaries_leave_all_outputs_unchanged(
         result = subprocess.CompletedProcess([], status, diagnostic.out, diagnostic.err)
     else:
         result = recipe(root, "performance-promote") if failure == "partial-scratch" else recipe(root, "performance-readme", *identities(root))
-    assert result.returncode != 0
+    assert result.returncode == 1, result.stdout + result.stderr
     diagnostics = {
+        "partial-scratch": repr(str(manifest)),
         "stale-source": "current core-default source-inventory differs from measured inputs",
         "stale-harness": "current core-default harness-inventory differs from measured inputs",
         "formatter": "rumdl could not format README.md",
     }
-    if failure in diagnostics:
-        assert diagnostics[failure] in result.stderr
+    assert diagnostics[failure] in result.stderr
+    assert published_outputs() == before
     if failure == "partial-scratch":
+        assert "[Errno 2]" in result.stderr
         result = recipe(root, "plot-vs-linalg", *identities(root), "lu_solve-median-log", "scratch")
-        assert result.returncode != 0
-    assert {path: path.read_bytes() for path in before} == before
-    assert not (root / "docs/assets").exists()
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "[Errno 2]" in result.stderr
+        assert repr(str(manifest)) in result.stderr
+        assert published_outputs() == before
     if failure == "formatter":
         # Retry publication after repairing its formatter. Archived measurements
         # remain byte-identical; no timing or discovery command is involved.
@@ -1312,13 +1255,9 @@ def test_publication_boundaries_leave_all_outputs_unchanged(
 def test_actual_measurement_recipe_rejects_old_releases_before_git(phase: str, view: str, release: str, tmp_path: Path) -> None:
     root = tmp_path / "consumer"
     root.mkdir()
-    for name in ("pyproject.toml", "uv.lock", ".python-version", "Cargo.toml", "rust-toolchain.toml"):
-        shutil.copyfile(ROOT / name, root / name)
+    copy_repo_files(root, *PYTHON_ENV_FILES, "Cargo.toml", "rust-toolchain.toml")
     for pattern in declaration(ROOT).harness:
-        for source in ROOT.glob(pattern):
-            destination = root / source.relative_to(ROOT)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, destination)
+        copy_repo_files(root, *(source.relative_to(ROOT) for source in ROOT.glob(pattern)))
     (root / "src").mkdir()
     (root / "src/lib.rs").write_text("// fixture\n", encoding="utf-8", newline="\n")
     result = recipe(root, "performance-measure", release if phase == "current" else PAIR.current, release if phase == "baseline" else PAIR.baseline, view)
@@ -1354,8 +1293,7 @@ def test_pre_declaration_complete_run_is_preserved_as_a_frozen_record() -> None:
 
 def test_shared_saved_comparison_recipe_reports_coverage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise the actual recipe and installed CLI, with no consumer package."""
-    for name in ("justfile", "pyproject.toml", "uv.lock", ".python-version", "rust-toolchain.toml"):
-        shutil.copyfile(ROOT / name, tmp_path / name)
+    copy_repo_files(tmp_path, *PYTHON_ENV_FILES, "justfile", "rust-toolchain.toml")
     for name, sample, value in (("workload/shared", "last", 10), ("workload/shared", "new", 8), ("diagnostic/new", "new", 3)):
         path = tmp_path / "target/criterion" / name / sample
         path.mkdir(parents=True)

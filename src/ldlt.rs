@@ -20,7 +20,7 @@
 use core::hint::cold_path;
 
 use crate::matrix::SymmetricMatrix;
-use crate::scaled_product::{ScaledProduct, range_checked_product};
+use crate::scaled_product::diagonal_determinant;
 use crate::vector::Vector;
 use crate::{ArithmeticOperation, FactorizationKind, LaError, Tolerance};
 
@@ -259,58 +259,7 @@ impl<const D: usize> Ldlt<D> {
     /// represented as a finite `f64`.
     #[inline]
     pub const fn det(&self) -> Result<f64, LaError> {
-        let mut det = 1.0;
-        let mut i = 0;
-
-        if D <= 4 {
-            // Tiny determinants compose better with factorization when range
-            // loss exits immediately instead of carrying an aggregate proof.
-            while i < D {
-                let step = range_checked_product(det, self.factors.diag(i));
-                if !step.range_preserved() {
-                    cold_path();
-                    return self.scaled_det();
-                }
-                det = step.product();
-                i += 1;
-            }
-            return Ok(det);
-        }
-
-        let mut range_preserved = true;
-        while i < D {
-            let factor = self.factors.diag(i);
-            let step = range_checked_product(det, factor);
-            det = step.product();
-            range_preserved &= step.range_preserved();
-            i += 1;
-        }
-        if range_preserved {
-            Ok(det)
-        } else {
-            cold_path();
-            self.scaled_det()
-        }
-    }
-
-    /// Recompute the determinant with normalized mantissa/exponent scaling.
-    #[cold]
-    const fn scaled_det(&self) -> Result<f64, LaError> {
-        let mut product = ScaledProduct::new(false);
-        let mut i = 0;
-        while i < D {
-            product.multiply(self.factors.diag(i));
-            i += 1;
-        }
-
-        if let Some(det) = product.finish() {
-            Ok(det)
-        } else {
-            Err(LaError::non_finite_computation_step(
-                ArithmeticOperation::Determinant,
-                D.saturating_sub(1),
-            ))
-        }
+        diagonal_determinant(&self.factors.storage, false)
     }
 
     /// Solve `A x = b` using this LDLT factorization.

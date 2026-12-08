@@ -5,6 +5,11 @@ the last published report preserved before adopting the shared report format.
 `docs/performance.md` remains the current report. New complete runs use the
 shared history described in [Benchmarking](../../BENCHMARKING.md).
 
+In the first two comparisons below, a ratio above 1 means the recorded median
+fell. Those reports omit uncertainty intervals and matched hardware, toolchain,
+and benchmark harness identities. Their ratios alone cannot establish an
+implementation speedup.
+
 - [v0.4.1-vs-v0.4.0](v0.4.1-vs-v0.4.0.md)
 - [v0.4.2-vs-v0.4.1](v0.4.2-vs-v0.4.1.md)
 - [v0.4.3-vs-v0.4.2](v0.4.3-vs-v0.4.2.md)

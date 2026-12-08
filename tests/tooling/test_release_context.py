@@ -2,23 +2,23 @@
 
 import os
 import sys
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from research_repo_tools.process import run_command
 from research_repo_tools.release_backup import handoff_directory
 
-ROOT = Path(__file__).resolve().parents[2]
+from tests.tooling.support_checkout import PYTHON_ENV_FILES, REPO_ROOT as ROOT, copy_repo_files
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 @pytest.mark.parametrize("selection", ["default", "external", "relative"])
 def test_release_acquisition_selects_the_workflow_owner(tmp_path: Path, selection: str) -> None:
     root = tmp_path / "checkout"
     root.mkdir()
-    for name in ("pyproject.toml", "uv.lock", ".python-version"):
-        (root / name).write_bytes((ROOT / name).read_bytes())
-    (root / "tooling").mkdir()
-    (root / "tooling/performance-release.toml").write_bytes((ROOT / "tooling/performance-release.toml").read_bytes())
+    copy_repo_files(root, *PYTHON_ENV_FILES, "tooling/performance-release.toml")
     (root / "Cargo.toml").write_text('[package]\nname = "la-stack"\nversion = "0.5.42"\n', encoding="utf-8")
     environment = os.environ | {"UV_NO_SYNC": "1", "UV_PROJECT_ENVIRONMENT": sys.prefix}
     environment.pop("RRT_RELEASE_ACQUISITION", None)

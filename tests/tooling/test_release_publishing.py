@@ -8,19 +8,23 @@ import subprocess
 import sys
 import tomllib
 from dataclasses import replace
-from pathlib import Path
-from typing import Any
+from importlib.metadata import version
+from typing import TYPE_CHECKING, Any
+from unittest.mock import Mock
 
 import pytest
-import yaml
-from research_repo_tools import cargo_handoff, changelog, config, dependency_provenance, registry, release_publishing
+from research_repo_tools import cargo_handoff, changelog, config, dependency_provenance, registry, registry_dispatch, release_publishing, release_workflow
 from research_repo_tools.cli import main
 from research_repo_tools.just_inspect import dry_run
 from research_repo_tools.release_assets import ReleaseTarget, serialize_release_target
 
+from tests.tooling.support_checkout import REPO_ROOT
 from tests.tooling.support_evidence import COMMIT, REPOSITORY, EvidenceProvider, artifact_api_fixture, install_clean_checkout, run_bash_fixture
+from tests.tooling.support_workflow import read_workflow
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+if TYPE_CHECKING:
+    from pathlib import Path
+
 WORKFLOW = REPO_ROOT / ".github/workflows/publish-crates.yml"
 SHA = "a" * 40
 POLICY = config.load(root=REPO_ROOT)
@@ -80,7 +84,7 @@ def release_event(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
     def published(root: Path, *, packages: tuple[str, ...] | None = None) -> tuple[dependency_provenance.DependencyIdentity, ...]:
         assert root == REPO_ROOT
         assert packages == ("research-repo-tools",)
-        return (dependency_provenance.DependencyIdentity("research-repo-tools", "0.2.8", "https://pypi.org/simple"),)
+        return (dependency_provenance.DependencyIdentity("research-repo-tools", version("research-repo-tools"), "https://pypi.org/simple"),)
 
     monkeypatch.setattr(dependency_provenance, "check_release_dependencies", published)
     install_clean_checkout(monkeypatch, REPO_ROOT, SHA)
@@ -161,10 +165,32 @@ def test_release_notes_stdout_excludes_setup_diagnostics() -> None:
     assert "fixture setup diagnostic" in result.stderr
 
 
-def test_workflow_requires_approval_revalidation_and_absence_before_oidc() -> None:
-    workflow = yaml.safe_load(WORKFLOW.read_bytes())
-    assert set(workflow[True]) == {"workflow_dispatch"}
-    assert set(workflow[True]["workflow_dispatch"]["inputs"]) == {"tag", "transfer", "proof"}
+@pytest.mark.parametrize("key", ["on", '"on"', "true"])
+def test_workflow_trigger_preserves_spelling_and_boolean_settings(tmp_path: Path, key: str) -> None:
+    path = tmp_path / "workflow.yml"
+    path.write_text(f"{key}: workflow_dispatch\njobs: {{build: {{continue-on-error: false}}}}\n", encoding="utf-8", newline="\n")
+    workflow = read_workflow(path)
+    if key == "true":
+        assert workflow[True] == "workflow_dispatch"
+        assert "on" not in workflow
+    else:
+        assert workflow["on"] == "workflow_dispatch"
+    assert workflow["jobs"]["build"]["continue-on-error"] is False
+
+
+@pytest.mark.parametrize("document", ["", "- jobs", "true"])
+def test_workflow_rejects_nonmapping_root(tmp_path: Path, document: str) -> None:
+    path = tmp_path / "workflow.yml"
+    path.write_text(document, encoding="utf-8")
+    with pytest.raises(TypeError, match="Expected a workflow mapping") as failure:
+        read_workflow(path)
+    assert str(path) in str(failure.value)
+
+
+def test_workflow_requires_approval_revalidation_and_absence_before_oidc(monkeypatch: pytest.MonkeyPatch) -> None:
+    workflow = read_workflow(WORKFLOW)
+    assert set(workflow["on"]) == {"workflow_dispatch"}
+    assert set(workflow["on"]["workflow_dispatch"]["inputs"]) == {"tag", "transfer", "proof"}
     assert workflow["concurrency"] == {"group": "publish-crates-la-stack", "cancel-in-progress": False}
     verify, publish = (workflow["jobs"][name] for name in ("verify", "publish"))
     assert publish["needs"] == "verify"
@@ -192,8 +218,13 @@ def test_workflow_requires_approval_revalidation_and_absence_before_oidc() -> No
     assert "cargo publish --locked --no-verify" in steps[oidc + 1]["run"]
     assert "--require-crate-asset --publication-only" in steps[oidc + 2]["run"]
     assert steps[oidc + 2]["if"] == "${{ !cancelled() && steps.auth.outcome == 'success' }}"
-    event = yaml.safe_load((REPO_ROOT / ".github/workflows/verify-release.yml").read_bytes())
-    assert event[True] == {"release": {"types": ["published"]}}
+    released_policy = Mock(return_value=(REPO_ROOT / "tooling/release-workflow.toml").read_bytes())
+    monkeypatch.setattr(release_workflow, "_released_workflow_policy", released_policy)
+    validation = registry_dispatch._policy(POLICY, SHA).validation
+    released_policy.assert_called_once_with(REPO_ROOT, SHA)
+    assert (validation.repository, validation.workflow) == (REPOSITORY, ".github/workflows/verify-release.yml")
+    event = read_workflow(REPO_ROOT / validation.workflow)
+    assert event["on"] == {"release": {"types": ["published"]}}
     receipt = event["jobs"]["published-release"]
     assert receipt["runs-on"] == "ubuntu-24.04"
     assert receipt["permissions"] == read_permissions
@@ -203,7 +234,7 @@ def test_workflow_requires_approval_revalidation_and_absence_before_oidc() -> No
 
 @pytest.mark.parametrize("attempt", ["", "1", "2"])
 def test_registry_requires_verification_from_this_attempt(tmp_path: Path, attempt: str) -> None:
-    workflow = yaml.safe_load(WORKFLOW.read_bytes())
+    workflow = read_workflow(WORKFLOW)
     guard = workflow["jobs"]["publish"]["steps"][0]["run"]
     result = run_bash_fixture(guard, tmp_path, {"VERIFIED_ATTEMPT": attempt, "GITHUB_RUN_ATTEMPT": "2"})
     assert result.returncode == (0 if attempt == "2" else 1)
@@ -211,7 +242,7 @@ def test_registry_requires_verification_from_this_attempt(tmp_path: Path, attemp
 
 
 def test_main_ci_seals_only_complete_native_and_cargo_validation() -> None:
-    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_bytes())
+    workflow = read_workflow(REPO_ROOT / ".github/workflows/ci.yml")
     jobs = workflow["jobs"]
     platforms = ["ubuntu-latest", "macos-latest", "windows-latest"]
     for job in ("prepare", "native", "build"):
@@ -265,7 +296,7 @@ def test_main_ci_seals_only_complete_native_and_cargo_validation() -> None:
 
 @pytest.mark.parametrize("mismatch", ["none", "missing-id", "several-ids", "producer-attempt", "current-attempt", "digest", "artifact-commit"])
 def test_signer_checks_original_identity_before_attestation(tmp_path: Path, mismatch: str) -> None:
-    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_bytes())
+    workflow = read_workflow(REPO_ROOT / ".github/workflows/ci.yml")
     signer = {step["name"]: step for step in workflow["jobs"]["release-evidence"]["steps"]}
     provider, env = artifact_api_fixture("cargo-producer", workflow="ci.yml", event="push", ref="refs/heads/main")
     expected_error = ""
@@ -320,7 +351,7 @@ def test_signer_checks_original_identity_before_attestation(tmp_path: Path, mism
 
 @pytest.mark.parametrize("outcome", ["complete", "missing", "earlier-attempt", "failed", "duplicate"])
 def test_signer_requires_native_jobs_in_the_package_attempt(tmp_path: Path, outcome: str) -> None:
-    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_bytes())
+    workflow = read_workflow(REPO_ROOT / ".github/workflows/ci.yml")
     steps = [step["name"] for step in workflow["jobs"]["release-evidence"]["steps"]]
     index = steps.index("Require successful native jobs from this attempt")
     assert steps.index("Download the verified package artifact") < index < steps.index("Sign original main validation evidence")
@@ -365,7 +396,7 @@ def test_signer_requires_native_jobs_in_the_package_attempt(tmp_path: Path, outc
     ],
 )
 def test_main_ci_required_checks_reject_incomplete_native_stages(tmp_path: Path, prepare: str, native: str) -> None:
-    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_bytes())
+    workflow = read_workflow(REPO_ROOT / ".github/workflows/ci.yml")
     step = workflow["jobs"]["build"]["steps"][0]
     assert step["env"] == {"PREPARE_RESULT": "${{ needs.prepare.result }}", "NATIVE_RESULT": "${{ needs.native.result }}"}
     environment = {**os.environ, "PREPARE_RESULT": prepare, "NATIVE_RESULT": native}
@@ -376,7 +407,7 @@ def test_main_ci_required_checks_reject_incomplete_native_stages(tmp_path: Path,
 @pytest.mark.parametrize("source", ["development", "published", "rejected"])
 def test_main_ci_creates_no_release_evidence_for_development_pins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
     """Only a published supplier on the selected CI push can produce signing inputs."""
-    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_bytes())
+    workflow = read_workflow(REPO_ROOT / ".github/workflows/ci.yml")
     step = next(item for item in workflow["jobs"]["release-package"]["steps"] if item.get("id") == "producer")
     validated, handoff, output = tmp_path / "validated", tmp_path / "cargo-producer", tmp_path / "github output"
     validated.mkdir()

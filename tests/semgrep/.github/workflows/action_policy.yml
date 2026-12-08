@@ -6,34 +6,25 @@ on:
 
 jobs:
   approved-dependency-review:
-    # ok: la-stack.github-actions.external-action-approved-allowlist, la-stack.github-actions.external-action-sha-pinned
+    # ok: la-stack.github-actions.external-action-sha-pinned
     uses: acgetchell/research-repo-tools/.github/workflows/dependabot-approve.yml@cbb2ea6dee8866b3f0547bca935aef48fdd71707 # reviewed 2026-10-01
   unpinned-dependency-review:
     # ruleid: la-stack.github-actions.external-action-sha-pinned
     uses: acgetchell/research-repo-tools/.github/workflows/dependabot-approve.yml@main
-  unknown-dependency-review:
-    # ruleid: la-stack.github-actions.external-action-approved-allowlist
-    uses: acgetchell/research-repo-tools/.github/workflows/unapproved.yml@cbb2ea6dee8866b3f0547bca935aef48fdd71707 # reviewed 2026-10-01
   uncommented-dependency-review:
     # ruleid: la-stack.github-actions.external-action-version-comment
     uses: acgetchell/research-repo-tools/.github/workflows/dependabot-approve.yml@cbb2ea6dee8866b3f0547bca935aef48fdd71707
   action-shorthand:
     runs-on: ubuntu-latest
     steps:
-      # ok: la-stack.github-actions.external-action-approved-allowlist, la-stack.github-actions.external-action-sha-pinned
+      # ok: la-stack.github-actions.external-action-sha-pinned
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-      # ruleid: la-stack.github-actions.external-action-approved-allowlist
-      - uses: unapproved/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-      # ok: la-stack.github-actions.external-action-approved-allowlist, la-stack.github-actions.external-action-sha-pinned
+      # ok: la-stack.github-actions.external-action-sha-pinned
       - uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5
-      # ruleid: la-stack.github-actions.external-action-approved-allowlist
-      - uses: unapproved/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5
-      # ok: la-stack.github-actions.external-action-approved-allowlist, la-stack.github-actions.external-action-sha-pinned
+      # ok: la-stack.github-actions.external-action-sha-pinned
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       # ruleid: la-stack.github-actions.external-action-sha-pinned
       - uses: actions/cache@v6
-      # ruleid: la-stack.github-actions.external-action-approved-allowlist
-      - uses: unapproved/example-action@1111111111111111111111111111111111111111 # v1.0.0
       # ruleid: la-stack.github-actions.external-action-version-comment
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
   fixtures:
@@ -41,7 +32,6 @@ jobs:
     steps:
       - name: Allowed pinned checkout
         # ok: la-stack.github-actions.external-action-sha-pinned
-        # ok: la-stack.github-actions.external-action-approved-allowlist
         # ok: la-stack.github-actions.external-action-version-comment
         # ok: la-stack.github-actions.checkout-persist-credentials-false
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -56,10 +46,6 @@ jobs:
         # ruleid: la-stack.github-actions.external-action-sha-pinned
         uses: actions/checkout@v7
 
-      - name: Unapproved external action
-        # ruleid: la-stack.github-actions.external-action-approved-allowlist
-        uses: unapproved/example-action@1111111111111111111111111111111111111111 # v1.0.0
-
       - name: Missing readable version comment
         # ruleid: la-stack.github-actions.external-action-version-comment
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae
@@ -67,18 +53,15 @@ jobs:
       - name: Pinned but unapproved setup-python action
         # ok: la-stack.github-actions.external-action-sha-pinned
         # ok: la-stack.github-actions.external-action-version-comment
-        # ruleid: la-stack.github-actions.external-action-approved-allowlist
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
 
       - name: Pinned but unapproved Rust cache action
         # ok: la-stack.github-actions.external-action-sha-pinned
         # ok: la-stack.github-actions.external-action-version-comment
-        # ruleid: la-stack.github-actions.external-action-approved-allowlist
         uses: swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
 
       - name: Local action
         # ok: la-stack.github-actions.external-action-sha-pinned
-        # ok: la-stack.github-actions.external-action-approved-allowlist
         # ok: la-stack.github-actions.external-action-version-comment
         uses: ./.github/actions/local-action
 

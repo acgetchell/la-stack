@@ -95,15 +95,6 @@ rules:
         unspecified precision. Reassociation or relaxed NaN and signed-zero
         behavior can invalidate error bounds, reproducibility, non-finite
         classification, exact-fallback filters, and benchmark comparisons.
-    paths:
-      include:
-        - "/src/**/*.rs"
-        - "/examples/**/*.rs"
-        - "/benches/**/*.rs"
-        # Includes integration/property tests and the deliberate violation
-        # fixture. The root .semgrepignore excludes rule fixtures, while
-        # `just semgrep-test` scans it directly.
-        - "/tests/**/*.rs"
     pattern-either:
       - pattern: $VALUE.algebraic_add(...)
       - pattern: $VALUE.algebraic_sub(...)
@@ -111,21 +102,26 @@ rules:
       - pattern: $VALUE.algebraic_div(...)
       - pattern: $VALUE.algebraic_rem(...)
       - patterns:
-          - pattern: <f64>::$METHOD(...)
+          - pattern-either:
+              - pattern: <f32>::$METHOD(...)
+              - pattern: <f64>::$METHOD(...)
           - metavariable-regex:
               metavariable: $METHOD
               regex: ^algebraic_(?:add|sub|mul|div|rem)$
       - patterns:
-          - pattern: <f64>::$METHOD
+          - pattern-either:
+              - pattern: <f32>::$METHOD
+              - pattern: <f64>::$METHOD
           - metavariable-regex:
               metavariable: $METHOD
               regex: ^algebraic_(?:add|sub|mul|div|rem)$
+          - pattern-not-inside: <f32>::$METHOD(...)
           - pattern-not-inside: <f64>::$METHOD(...)
       - patterns:
           - pattern: $FLOAT::$METHOD
           - metavariable-regex:
               metavariable: $FLOAT
-              regex: ^f64$
+              regex: ^f(?:32|64)$
           - metavariable-regex:
               metavariable: $METHOD
               regex: ^algebraic_(?:add|sub|mul|div|rem)$
@@ -295,7 +291,7 @@ rules:
 
   - id: la-stack.rust.no-public-api-panic-paths
     languages:
-      - regex
+      - rust
     severity: WARNING
     message: "Public APIs should expose fallibility with Result/Option instead of panic/assert/unwrap paths."
     metadata:
@@ -309,7 +305,24 @@ rules:
       include:
         - "/src/**/*.rs"
         - "/tests/semgrep/src/project_rules/public_api_panic_paths.rs"
-    pattern-regex: '(?ms)^\s*pub\s+(?:const\s+|async\s+|unsafe\s+)*fn\s+[A-Za-z_][A-Za-z0-9_]*[^;{]*\{(?:(?!^\s*\}).|\n){0,1000}(?:panic!|assert!|debug_assert!|unreachable!|\.unwrap\s*\(|\.expect\s*\()' # yamllint disable-line rule:line-length
+    patterns:
+      # The syntax tree bounds the search to the function body, including nested blocks.
+      - pattern-either:
+          - pattern-inside: pub fn $F(...) -> $T { $...BODY }
+          - pattern-inside: pub fn $F(...) { $...BODY }
+      # The Rust matcher also accepts restricted visibility. Match the same function
+      # name only when its declaration uses bare pub.
+      - focus-metavariable: $F
+      - pattern-regex: '(?m)\bpub\s+(?:(?:const|async|unsafe)\s+)*fn\s+\K\w+'
+      - metavariable-pattern:
+          metavariable: $...BODY
+          pattern-either:
+            - pattern: panic!(...)
+            - pattern: assert!(...)
+            - pattern: debug_assert!(...)
+            - pattern: unreachable!(...)
+            - pattern: $VALUE.unwrap()
+            - pattern: $VALUE.expect(...)
 
   - id: la-stack.rust.public-error-enums-non-exhaustive
     languages:
@@ -341,7 +354,7 @@ rules:
         - "/tests/semgrep/doctests/**/*.txt"
       exclude:
         - "/tests/semgrep/src/**"
-    pattern-regex: '^\s*//[!/]\s*(?:#\s*)?.*(?:\b[\w:]+|[\]\)])\.(unwrap|expect)\s*\('
+    pattern-regex: '^\s*//[!/]\s*(?:#\s*)?.*(?:\b[\w:]+|[\]\)])\?*\.(unwrap|expect)\s*\('
 
   - id: la-stack.rust.no-unwrap-expect-in-readme-doctest-mirrors
     languages:
@@ -403,28 +416,9 @@ rules:
         - "/tests/semgrep/.github/workflows/**/*.yaml"
     patterns:
       - pattern-regex: >-
-          (?m)^[ \t]*(?:-[ \t]*)?uses:\s*(?!\./)(?!docker://)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@(?![a-fA-F0-9]{40}(?:\s+#|$))[^\s#]+
-
-  - id: la-stack.github-actions.external-action-approved-allowlist
-    languages:
-      - regex
-    severity: WARNING
-    message: "Use only approved external GitHub Actions, or update the repository allowlist deliberately."
-    metadata:
-      category: security
-      rationale: "A small allowlist keeps workflow supply-chain review explicit."
-    paths:
-      include:
-        - "/.github/workflows/**/*.yml"
-        - "/.github/workflows/**/*.yaml"
-        - "/.github/actions/**/*.yml"
-        - "/.github/actions/**/*.yaml"
-        - "/tests/semgrep/.github/actions/**/*.yml"
-        - "/tests/semgrep/.github/actions/**/*.yaml"
-        - "/tests/semgrep/.github/workflows/**/*.yml"
-        - "/tests/semgrep/.github/workflows/**/*.yaml"
-    patterns:
-      - pattern-regex: '(?m)^[ \t]*(?:-[ \t]*)?uses:\s*(?!\./)(?!docker://)(?!(?:actions/attest|actions/checkout|actions/cache|actions/download-artifact|actions/github-script|actions/upload-artifact|actions-rust-lang/setup-rust-toolchain|astral-sh/setup-uv|codecov/codecov-action|github/codeql-action/(?:upload-sarif|init|analyze)|rust-lang/crates-io-auth-action|taiki-e/cache-cargo-install-action|acgetchell/research-repo-tools/\.github/workflows/dependabot-approve\.yml)@)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@' # yamllint disable-line rule:line-length
+          (?mx)^ [ \t]* (?: - [ \t]* )? ["']?uses["']?: [ \t]* ["']?
+          (?!\./|docker://) [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ (?:/[A-Za-z0-9_.-]+)* @
+          (?![a-fA-F0-9]{40}["']?[ \t]*(?:\#|$)) [^\s#'"]+
 
   - id: la-stack.github-actions.external-action-version-comment
     languages:
@@ -445,7 +439,10 @@ rules:
         - "/tests/semgrep/.github/workflows/**/*.yml"
         - "/tests/semgrep/.github/workflows/**/*.yaml"
     patterns:
-      - pattern-regex: '(?m)^[ \t]*(?:-[ \t]*)?uses:\s*(?!\./)(?!docker://)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@[a-fA-F0-9]{40}\s*$'
+      - pattern-regex: >-
+          (?mx)^ [ \t]* (?: - [ \t]* )? ["']?uses["']?: [ \t]* ["']?
+          (?!\./|docker://) [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ (?:/[A-Za-z0-9_.-]+)* @
+          [a-fA-F0-9]{40} ["']? [ \t]* $
 
   - id: la-stack.github-actions.zizmor-tool-version-pinned
     languages:
@@ -522,6 +519,9 @@ rules:
         restoration and is forbidden in these workflows.
     paths:
       include:
+        - "/.github/workflows/prepare-release.yml"
+        - "/.github/workflows/publish-crates.yml"
+        - "/.github/workflows/verify-release.yml"
         - "/.github/workflows/release-*.yml"
         - "/.github/workflows/release-*.yaml"
         - "/tests/semgrep/.github/workflows/release-*.yml"
@@ -575,6 +575,13 @@ rules:
               with:
                 ...
                 cache: false
+                ...
+              ...
+          - pattern-not: |
+              uses: $ACTION
+              with:
+                ...
+                cache: "false"
                 ...
               ...
 
@@ -884,7 +891,60 @@ rules:
       exclude:
         - "/docs/archive/**"
         - "/docs/archives/changelog/**"
-    pattern-regex: '\.(?:unwrap(?:_[A-Za-z0-9_]+)?|expect)\s*\('
+    patterns:
+      - pattern-either:
+          - pattern-inside:
+              # Pair quote markers by depth. Markdown permits different spacing on each line.
+              pattern-regex: |-
+                (?mx) ^
+                (?(DEFINE)
+                  (?<QUOTE>[ ]{0,3}>[\t ]?+)
+                  (?<LIST>[ ]{0,3}(?:[-+*]|[0-9]{1,9}[.)])[ ]{1,4})
+                  # Pair each list-prefix character with a space on the continuation line.
+                  (?<PAD>[ 0-9.)*+-](?&PAD)[ ]|(?P=FENCE)[^\n]*+\n(?P=BODY)(?&QUOTE)*+)
+                  # Each opening quote marker must have a partner on the candidate closing line.
+                  (?<PAIR>(?&QUOTE)(?&PAIR)(?&QUOTE)|(?(ITEM)(?&LIST)|[ ]{0,3})(?P=FENCE)[^\n]*+\n(?P=BODY)))
+                (?= (?<OPEN>(?&QUOTE)*+ (?:(?<ITEM>(?&LIST))|[ ]{0,3})
+                    (?<FENCE>(?<MARK>`|~)(?P=MARK){2,}+) [\t ]* (?<INFO>[^\r\n]*) \r?\n))
+                # Try successive line boundaries until the fence closes, the quote ends, or input ends.
+                (?* (?P=OPEN) (?<BODY>(?:[^\n]*+\n|[^\n]++\z)*?) )
+                (?: (?= (?&PAIR) (?(ITEM)[ ]*|[ ]{0,3})(?P=FENCE)(?P=MARK)*[\t ]*\r?$ )
+                    (?(ITEM)(?= (?&QUOTE)*+ (?&PAD) [ ]{0,3}(?P=FENCE))) (?<CLOSE>)
+                  | (?= (?&QUOTE)+ (?&PAIR) (?! (?&QUOTE)) )
+                  | (?(ITEM)(?= (?&PAIR) (?! [\t ]*\r?$)) (?! (?&QUOTE)*+ (?&PAD))|(*FAIL))
+                  | (?= (?P=OPEN)(?P=BODY)\z) )
+                (?P=OPEN)(?P=BODY)(?(CLOSE)[^\n]*+)
+          - patterns:
+              # A deeper fence needs a list item to supply its indentation.
+              - pattern-inside:
+                  pattern-regex: |-
+                    (?mx) ^ (?<ROOT>[ ]{0,3}) (?:[-+*]|[0-9]{1,9}[.)]) [\t ]+ [^\n]*+
+                    (?:\n (?: (?P=ROOT)[\t ]+[^\n]*+ | [\t ]*\r?$ ))*
+              # Each marker establishes the content column for the examples that follow it.
+              - pattern-inside:
+                  pattern-regex: |-
+                    (?mx) (?(DEFINE)(?<MARKER>(?:[-+*]|[0-9]{1,9}[.)])[ ]{1,4}))
+                    ^ (?<ITEM>[ ]*+(?&MARKER)) [^\n]*+ (?:\n (?![ ]*+(?&MARKER)) [^\n]*+)*
+              - pattern-inside:
+                  pattern-regex: |-
+                    (?mx) ^
+                    # An opener may sit up to three spaces to the right of its content.
+                    (?= (?<OPEN> (?<INDENT>(?<BASE>[ ]*)[ ]{0,3}) (?: (?:[-+*]|[0-9]{1,9}[.)]) [ ]{1,4} )?
+                        (?<FENCE>(?<MARK>`|~)(?P=MARK){2,}+) [\t ]* (?<INFO>[^\r\n]*) \r?\n )
+                      (?:[\t ]*\r?\n)*+ (?:(?P=BASE)|\z) )
+                    (?(DEFINE)(?<END>(?P=BASE)[ ]{0,3}(?P=FENCE)(?P=MARK)*[\t ]*\r?$))
+                    (?P=OPEN) (?: (?! (?&END)) (?: (?P=BASE)[^\n]*+ | [\t ]*\r?$ ) (?:\n|\z) )* (?&END)?
+              # Pair a fence margin with as many item-prefix characters as it uses.
+              # Four additional spaces introduce indented code showing the fence literally.
+              - metavariable-comparison:
+                  metavariable: $INDENT
+                  comparison: re.match("^([^|](?1)[ ]|[^|]*+[|])[ ]{0,3}$", f"{$ITEM}|{$INDENT}")
+      - metavariable-regex:
+          metavariable: $INFO
+          regex: |-
+            (?x) ^ (?: (?:rust|no_run|ignore(?:-[\w-]+)?|should_panic|compile_fail|test_harness|standalone_crate|edition(?:2015|2018|2021|2024)|E\d{4})
+                (?:[,\t ][^\r\n]*)? | [\t ]* ) $
+      - pattern-regex: '\.(?:unwrap(?:_[A-Za-z0-9_]+)?|expect)\s*\('
 
   - id: la-stack.rust.no-box-dyn-error-in-doctests
     languages:

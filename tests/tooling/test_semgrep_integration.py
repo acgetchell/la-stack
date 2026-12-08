@@ -2,13 +2,15 @@
 
 import json
 import os
-import shutil
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from research_repo_tools.process import run_command
 
-ROOT = Path(__file__).resolve().parents[2]
+from tests.tooling.support_checkout import PYTHON_ENV_FILES, REPO_ROOT as ROOT, copy_repo_files
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 @pytest.mark.parametrize(
@@ -17,8 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 )
 def test_real_fixture_checker_keeps_positive_negative_gates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str, diagnostic: str) -> None:
     """Actual native scans accept a match and reject missing or extra findings."""
-    for name in ("pyproject.toml", "uv.lock", ".python-version"):
-        shutil.copyfile(ROOT / name, tmp_path / name)
+    copy_repo_files(tmp_path, *PYTHON_ENV_FILES)
     (tmp_path / "semgrep.yaml").write_text(
         json.dumps(
             {"rules": [{"id": "la-stack.fixture", "languages": ["python"], "message": "fixture violation", "severity": "ERROR", "pattern": "print('blocked')"}]}

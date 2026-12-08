@@ -3,16 +3,17 @@
 import base64
 import hashlib
 import json
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 from research_repo_tools.process import run_command
 
+from tests.tooling.support_checkout import REPO_ROOT
+
 if TYPE_CHECKING:
     import subprocess
+    from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 FROZEN_RUN = "docs/performance-runs/runs/2e55909621d0aacbfa7670f678574ae750311ba29353e6e9ebb11461414876a2/run.json"
 V054_RUN = "docs/performance-runs/runs/c71813e122e5fde26d26511b6a57ca21e5a24ed1b03bce2905029cf518ffd29e/run.json"
 LEAK_FOUND = 3

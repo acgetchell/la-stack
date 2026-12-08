@@ -192,8 +192,9 @@ for floating-point and conditioning background.
 `Interval` uses IEEE-754 round-to-nearest binary64 operations plus adjacent
 representable values to enclose exact-real addition, subtraction,
 multiplication, and square results \[[9], [10], [11]\]. Addition and subtraction
-use a magnitude-ordered `FastTwoSum` residual \[[17]\]. This ordering prevents
-internal overflow when the rounded sum is finite, including opposite-sign inputs
+use Dekker's magnitude-ordered `FastTwoSum` residual \[[21]\]. Boldo, Graillat, and
+Muller prove in Theorem 5.1 \[[17]\] that this ordering prevents internal
+overflow when the rounded sum is finite, including opposite-sign inputs
 at the maximum finite magnitude. Multiplication uses `TwoProductFMA` \[[18]\]
 when its residual is representable, with an exact integer-significand comparison
 for the underflow-sensitive range. The
@@ -296,7 +297,8 @@ parity. See the [scaled-product description](docs/mathematical_basis.md#scaled-d
 
 `Vector::norm` maintains a scale and a sum of squares relative to that scale,
 avoiding raw coordinate squares that would overflow or underflow. This follows
-the scaled safe-norm approach described by Blue \[[15]\]. The implementation retains
+the running-maximum recurrence in LAPACK's `DLASSQ` \[[22]\]. Blue \[[15]\]
+describes a related algorithm with three accumulators. The implementation retains
 a deterministic coordinate order and documents its binary64 rounding contract;
 it does not generally claim a certified error bound or correct rounding. A
 fixed-size integer sum of exact binary64 squares handles the upper range, using
@@ -355,8 +357,9 @@ alphabetized for navigation without renumbering citations.
 9. <a name="ref-9"></a> IEEE Computer Society. "IEEE Standard for Floating-Point Arithmetic." *IEEE Std 754-2019*
    (Revision of IEEE 754-2008), 2019.
    [DOI](https://doi.org/10.1109/IEEESTD.2019.8766229)
-   Section 3.4 (binary64 format): 1 sign bit, 11 exponent bits (bias 1023), 52 trailing
-   significand bits; subnormals have biased exponent 0 with implicit leading 0.
+   Section 3.4 defines the binary interchange encoding. Section 3.6, Table 3.5 gives
+   the binary64 parameters of 1 sign bit, 11 exponent bits (bias 1023), and 52 trailing
+   significand bits. Subnormals have biased exponent 0 and an implicit leading 0.
 10. <a name="ref-10"></a> Goldberg, David. "What Every Computer Scientist Should Know About Floating-Point
     Arithmetic." *ACM Computing Surveys* 23.1 (1991): 5–48.
     [DOI](https://doi.org/10.1145/103162.103163) ·
@@ -402,6 +405,10 @@ alphabetized for navigation without renumbering citations.
     4, "Further Properties of Interval Arithmetic," and 7, "Interval Matrices."
     [DOI](https://doi.org/10.1137/1.9780898717716) ·
     [Chapter record](https://epubs.siam.org/doi/10.1137/1.9780898717716.ch7)
+21. <a name="ref-21"></a> Dekker, T. J. “A floating-point technique for extending the available precision.”
+    *Numerische Mathematik* 18 (1971), 224–242. [DOI](https://doi.org/10.1007/BF01397083)
+22. <a name="ref-22"></a> LAPACK. `DLASSQ`, version 3.8.0. Scaled sum of squares with a running maximum.
+    [Reference implementation](https://github.com/Reference-LAPACK/lapack/blob/v3.8.0/SRC/dlassq.f#L138-L146)
 
 [1]: #ref-1
 [2]: #ref-2
@@ -422,3 +429,5 @@ alphabetized for navigation without renumbering citations.
 [18]: #ref-18
 [19]: #ref-19
 [20]: #ref-20
+[21]: #ref-21
+[22]: #ref-22

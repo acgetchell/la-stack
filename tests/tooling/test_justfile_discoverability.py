@@ -5,32 +5,30 @@ import re
 import shlex
 import tomllib
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-import yaml
 from research_repo_tools.cargo_examples import discover_examples
+from research_repo_tools.cli import main
 from research_repo_tools.just_inspect import dry_run, inspect_justfile
 from research_repo_tools.process import run_command
 from research_repo_tools.selection import select_files
+from research_repo_tools.workflow_uses import workflow_paths
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+from tests.tooling.support_checkout import REPO_ROOT
+from tests.tooling.support_workflow import read_workflow
 
 if TYPE_CHECKING:
     import subprocess
+
+    import pytest
 
 
 def run_just(
     *args: str,
     check: bool = True,
-    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run the repository's installed Just executable without a shell."""
-    return run_command("just", args, cwd=REPO_ROOT, check=check, env=env)
-
-
-def just_recipes() -> dict[str, dict[str, Any]]:
-    """Return parsed recipe metadata from the pinned Just executable."""
-    return inspect_justfile(REPO_ROOT).recipes
+    return run_command("just", args, cwd=REPO_ROOT, check=check)
 
 
 def test_exact_benchmark_package_excludes_peer_libraries() -> None:
@@ -56,6 +54,25 @@ def test_exact_benchmark_package_excludes_peer_libraries() -> None:
     assert "vs_linalg" in {target["name"] for target in comparison["targets"]}
 
 
+def test_cargo_lock_check_rejects_stale_package_version(tmp_path: Path) -> None:
+    """Resolving a new package version must fail without changing the lockfile."""
+    manifest = tmp_path / "Cargo.toml"
+    manifest.write_text('[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2024"\n', encoding="utf-8", newline="\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/lib.rs").touch()
+    run_command("cargo", ["generate-lockfile", "--offline"], cwd=tmp_path)
+    args = ["--justfile", str(REPO_ROOT / "justfile"), "--working-directory", str(tmp_path), "--set", "_run", "", "cargo-lock-check"]
+    lock = tmp_path / "Cargo.lock"
+    original = lock.read_bytes()
+    assert run_just(*args).returncode == 0
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace("0.1.0", "0.2.0"), encoding="utf-8", newline="\n")
+    rejected = run_just(*args, check=False)
+    assert rejected.returncode != 0
+    assert "--locked" in rejected.stderr
+    assert "lock file" in rejected.stderr.lower()
+    assert lock.read_bytes() == original
+
+
 def test_saved_release_baseline_selects_only_public_workloads() -> None:
     baseline = dry_run(REPO_ROOT, "bench-save-baseline", ["v0.4.5", "all"])
     # Stub the nested driver itself: a shell-local Cargo stub cannot intercept
@@ -76,7 +93,7 @@ def test_saved_release_baseline_selects_only_public_workloads() -> None:
 
 def test_ci_enforces_full_python_fixture_lint_policy() -> None:
     """Canonical CI should lint fixtures without narrowing the Ruff configuration."""
-    recipes = just_recipes()
+    recipes = inspect_justfile(REPO_ROOT).recipes
     ci_dependencies = {dependency["recipe"] for dependency in recipes["_ci-policy"]["dependencies"]}
     python_body = json.dumps(recipes["python-check"]["body"])
 
@@ -105,7 +122,7 @@ def test_example_policy_covers_cargo_targets_and_required_features() -> None:
 
 def test_bare_just_lists_the_complete_documented_surface_after_source_sorting() -> None:
     """Discover new recipes from Just metadata without another maintained help list."""
-    recipes = just_recipes()
+    recipes = inspect_justfile(REPO_ROOT).recipes
     listed = run_just().stdout
     assert listed == run_just("--list").stdout
     assert recipes["_default"]["private"]
@@ -125,8 +142,8 @@ def test_bare_just_lists_the_complete_documented_surface_after_source_sorting() 
 
 def test_dependabot_shared_caller_covers_dependencies_with_explicit_manual_review() -> None:
     """Every dependency file has an explicit automatic or manual review policy."""
-    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/dependabot-auto-merge.yml").read_bytes())
-    events = workflow.get("on", workflow.get(True))
+    workflow = read_workflow(REPO_ROOT / ".github/workflows/dependabot-auto-merge.yml")
+    events = workflow["on"]
     assert set(events) == {"pull_request_target"}
     assert events["pull_request_target"]["branches"] == ["main"]
     assert workflow["permissions"] == {}
@@ -143,12 +160,7 @@ def test_dependabot_shared_caller_covers_dependencies_with_explicit_manual_revie
     assert set(policy) == {"cargo", "uv", "github_actions"}
     assert set(policy["cargo"]["files"]) == {"Cargo.toml", "Cargo.lock", "benches/comparison/Cargo.toml"}
     assert set(policy["uv"]["files"]) == {"pyproject.toml", "uv.lock"}
-    actions = {
-        path.relative_to(REPO_ROOT).as_posix()
-        for directory in (REPO_ROOT / ".github/workflows", REPO_ROOT / ".github/actions")
-        for path in directory.rglob("*")
-        if path.suffix in {".yml", ".yaml"}
-    }
+    actions = {path.relative_to(REPO_ROOT).as_posix() for path in workflow_paths(REPO_ROOT, [".github/workflows", ".github/actions"])}
     # Publication and signed evidence production retain maintainer review.
     manual_review = {
         ".github/workflows/publish-crates.yml",
@@ -162,9 +174,9 @@ def test_dependabot_shared_caller_covers_dependencies_with_explicit_manual_revie
 
 def test_zizmor_workflow_separates_findings_from_sarif_export() -> None:
     """SARIF's successful exit cannot mask findings in the blocking audit."""
-    recipes = just_recipes()
+    recipes = inspect_justfile(REPO_ROOT).recipes
     assert "research-repo-tools zizmor check" in json.dumps(recipes["zizmor"]["body"])
-    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/zizmor.yml").read_bytes())
+    workflow = read_workflow(REPO_ROOT / ".github/workflows/zizmor.yml")
     steps = workflow["jobs"]["analyze"]["steps"]
     audit = next(step for step in steps if step.get("id") == "audit")
     sarif = next(step for step in steps if step.get("id") == "sarif")
@@ -177,27 +189,32 @@ def test_zizmor_workflow_separates_findings_from_sarif_export() -> None:
     assert "github.actor != 'dependabot[bot]'" in upload["if"]
 
 
-def test_composite_allowlist_agrees_with_repository_policy() -> None:
-    """Pinned references need approval in both workflow and composite checks."""
-    policy = json.loads((REPO_ROOT / ".github/actions-allowlist.json").read_bytes())
-    approved = {pattern.removesuffix("@*") for pattern in policy["patterns_allowed"]}
-    rules = yaml.safe_load((REPO_ROOT / "semgrep.yaml").read_bytes())["rules"]
-    rule = next(rule for rule in rules if rule["id"] == "la-stack.github-actions.external-action-approved-allowlist")
-    pattern = re.compile(rule["patterns"][0]["pattern-regex"])
-    unapproved = {"actions/setup-python", "swatinem/rust-cache", "zizmorcore/zizmor-action", "unapproved/setup-uv"}
-    candidates = approved | unapproved | {f"{action}/unapproved" for action in approved}
-    for action in candidates:
-        for prefix in ("        uses: ", "    - uses: "):
-            reference = f"{prefix}{action}@{'a' * 40} # v1.0.0"
-            assert bool(pattern.search(reference)) == (action not in approved), reference
-    commands = dry_run(REPO_ROOT, "workflow-allowlist-check").stderr
-    assert "--policy .github/actions-allowlist.json .github/workflows" in commands
-    assert "--config semgrep.yaml .github/actions" in commands
+def test_composite_allowlist_reads_quoted_uses_from_repository_policy(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Exercise the deployed recipe arguments against a quoted composite dependency."""
+    args = shlex.split(dry_run(REPO_ROOT, "workflow-allowlist-check").stderr)
+    args = args[args.index("actions") :]
+    assert args[-2:] == [".github/workflows", ".github/actions"]
+    workflow = tmp_path / ".github/workflows/ci.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("jobs: {ci: {runs-on: ubuntu-latest, steps: [{run: echo ok}]}}\n", encoding="utf-8", newline="\n")
+    action = tmp_path / ".github/actions/example/action.yml"
+    action.parent.mkdir(parents=True)
+    policy_path = Path(".github/actions-allowlist.json")
+    policy = json.loads((REPO_ROOT / policy_path).read_bytes())
+    approved = "astral-sh/setup-uv"
+    pin = "a" * 40
+    action.write_text(f'runs:\n  using: composite\n  steps:\n    - uses: "{approved}@{pin}"\n', encoding="utf-8", newline="\n")
+    (tmp_path / policy_path).write_text(json.dumps(policy), encoding="utf-8", newline="\n")
+    assert main(["--root", str(tmp_path), *args]) == 0
+    policy["patterns_allowed"].remove(f"{approved}@*")
+    (tmp_path / policy_path).write_text(json.dumps(policy), encoding="utf-8", newline="\n")
+    assert main(["--root", str(tmp_path), *args]) == 1
+    assert f"unapproved reference '{approved}@{pin}'" in capsys.readouterr().err
 
 
 def test_semgrep_sarif_upload_honors_only_in_source_suppressions() -> None:
     """GitHub receives actionable findings with their original metadata across every run."""
-    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/semgrep-sarif.yml").read_bytes())
+    workflow = read_workflow(REPO_ROOT / ".github/workflows/semgrep-sarif.yml")
     steps = workflow["jobs"]["semgrep-sarif"]["steps"]
     scan = next(step for step in steps if step.get("id") == "semgrep")
     assert "uv run --locked --group dev semgrep" in scan["run"]

@@ -76,7 +76,7 @@ by the automatic benchmark job.
 | Former automatic action | Validator or current owner |
 | --- | --- |
 | Install and verify the locked tools | The same `setup-tools` action runs in every native CI job. |
-| Run `just test-bench-inputs` on Linux | `test-rust-ci` runs the ordinary all-feature workspace suite, including `vs_linalg_inputs`, `exact_bench_config`, `column_basis`, `rational_dot`, `interval_solve`, and `polynomial_bench_inputs`. |
+| Run `just test-bench-inputs` on Linux | `test-rust-ci` runs the ordinary all-feature workspace suite, including `angle_bench_inputs`, `vs_linalg_inputs`, `exact_bench_config`, `column_basis`, `rational_dot`, `interval_solve`, and `polynomial_bench_inputs`. |
 | Build the exact harness for timing | `bench-compile` builds the workspace benchmark targets and exact-feature targets with warnings denied. |
 | Execute the full exact harness and its fixture checks | `test-bench-exact` runs every exact case in Criterion's `--test` mode without timing samples. |
 | Save or download a main baseline, sample a PR, and report cross-runner regressions | The manual workflow collects one exploratory run. Accepted release evidence is attached through [Releasing](RELEASING.md#step-2-publish-after-the-pr-is-merged). |
@@ -157,7 +157,7 @@ acquisition; only the precise declared outputs may change afterward.
 | Interval arithmetic, assembly, determinant and sign | `interval` and `public_api`, default; scalar edge regimes, storage at D=2–5, sign filters at D=3–7 |
 | Interval division, reciprocal and solve enclosures | `interval_solve`, default, 5 scalar cases and 30 batches at D=1–6, including typed fallback outcomes |
 | LU/LDLT, factorization-inclusive and prepared solves/determinants, norms and dot products | `vs_linalg` la-stack rows, default, D=2–64, with norm scenarios and D=8 stress inputs |
-| Direct determinant, error bound and paired result access | `public_api`, default, D=2–5; `exact` retains its existing exact-feature baseline rows |
+| Direct determinant, error bound and paired result access | `public_api`, default. D=2–4 measure computation. The three D=5 rows measure returning `Ok(None)` for an unsupported dimension. The `exact` suite retains its exact-feature baseline rows. |
 | Rational construction, storage, mutation, determinant/sign/solve and dispatch | `public_api`, `exact`, `rational_solve`, exact; small/wide inputs and structured dyadic/non-dyadic systems through D=8 |
 | Rational dot products | `rational_dot`, exact, 54 prepared/slice cases at lengths 2–8, 14 and 22 |
 | Sparse polynomial determinants | `polynomial`, exact, 5 coincident lifted fixtures at orders 4–8, including borrowed leading-term extraction |

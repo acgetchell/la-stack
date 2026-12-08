@@ -1,8 +1,8 @@
 # Keep existing solve finalization (#234)
 
-**Decision:** retain the existing LU and LDLT result finalization. The safe
-alternative provided no repeatable solve speedup at D=2, 3, 4, 5, 8, 16, 32,
-or 64, so the prototype was removed.
+**Decision:** retain the existing LU and LDLT result finalization.
+The maintainer reported no repeatable solve speedup from the prototype at
+D=2, 3, 4, 5, 8, 16, 32, or 64 and removed it.
 
 The experiment measured solves using precomputed factors, with identical
 inputs and Criterion settings for both implementations and a reverse-order
@@ -29,6 +29,7 @@ The existing benchmark suite can measure current precomputed-factor solves:
 just bench-vs-linalg 'la_stack_solve_from_(lu|ldlt)$'
 ```
 
-Tests verify correctness; benchmarks measure performance on the current
-toolchain and machine. The original prototype and measurement evidence are
-local experimental artifacts rather than required repository files.
+The original prototype, per-dimension timings, and compiler output are
+unavailable in the retained study. The commands above exercise the surviving
+implementation. Repeating the original comparison would require recovering
+the prototype and its measurement settings.

@@ -259,7 +259,7 @@ fn register_exact<const D: usize>(c: &mut Criterion) {
 }
 
 #[cfg(feature = "exact")]
-fn register_scalar(c: &mut Criterion) {
+fn register_exact_scalar_conversions(c: &mut Criterion) {
     use la_stack::{BigRational, ExactF64Conversion};
     let scalar = BigRational::new(1.into(), 2.into());
     assert_eq!(scalar.try_to_f64().or_abort("exact scalar fixture"), 0.5);
@@ -290,7 +290,7 @@ fn main() {
     register::<5>(&mut c);
     #[cfg(feature = "exact")]
     {
-        register_scalar(&mut c);
+        register_exact_scalar_conversions(&mut c);
         register_exact::<2>(&mut c);
         register_exact::<3>(&mut c);
         register_exact::<4>(&mut c);

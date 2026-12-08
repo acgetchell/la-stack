@@ -111,9 +111,9 @@ The [Cargo manifest](../Cargo.toml) owns feature and dependency declarations.
   runnable API examples.
 - Python tests live under `tests/tooling/` and run with pytest through
   `just test-python` or the aggregate validation workflows.
+  `support_checkout.py` copies selected inputs and builds disposable Git histories.
   `support_evidence.py` owns shared provider fixtures and the subprocess verifier
-  bootstrap; `support_toolchain.py` owns fixture supplier selection. Tests import
-  these support modules rather than other test modules.
+  bootstrap. The toolchain integration tests verify the installed supplier against the manifest and lockfile.
 - `examples/` contains complete runnable workflows. README mirrors and public
   guide doctests live in `src/lib.rs`.
 - `tooling/examples.toml` owns the Cargo example package, feature overrides and
@@ -134,8 +134,8 @@ Use [Testing guidance](dev/testing.md) for dimension coverage and test design,
 and [Documentation guidance](dev/docs.md) for executable-example ownership.
 Standalone integration and support-tool tests belong under the owning package's
 `tests/` directory; inline Rust unit tests and doctests stay with their code.
-`tests/__init__.py` keeps the `tests.tooling` package distinct from the
-production `tooling` adapters during pytest collection.
+`tests/__init__.py` lets the Python consumer tests import shared fixtures from `tests.tooling`.
+`tooling/` contains configuration consumed by the installed tooling.
 
 ## Benchmarks and support tooling
 
@@ -285,10 +285,10 @@ the measurement, report and README policies. Installed `performance prepare`,
 RRT's `performance release --owner` and `performance capture` commands own acquisition,
 checkpoint recovery and pre-promotion capture. RRT also owns final acceptance, archive derivation and staging.
 The hosted benchmark workflow uses RRT to verify the staged archive and crate against the original dispatch and signed CI artifact.
-`tests/tooling/test_candidate_transfer.py` exercises actual privileged workflow
-blocks and exact selection/credential boundaries.
+`tests/tooling/test_candidate_transfer.py` exercises the deployed benchmark fetch step with the original dispatch and selected asset IDs.
 `tests/tooling/test_release_flow.py` exercises canonical dispatch and automated
-draft preparation through the installed shared API. `tests/tooling/test_validation_graph.py`
+draft preparation through the installed shared API. `tests/tooling/support_workflow.py`
+reads workflow declarations and walks Just recipe prerequisites. `tests/tooling/test_validation_graph.py`
 checks parallel/serial validator ownership, shared setup, failure propagation
 and the managed compilation-cache boundary.
 `tests/tooling/test_release_context.py` checks that acquisition selects the same external directory as the release workflow.

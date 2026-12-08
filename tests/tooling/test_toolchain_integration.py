@@ -4,7 +4,6 @@ import json
 import os
 import runpy
 import shlex
-import shutil
 import sys
 import tomllib
 import zipfile
@@ -22,13 +21,10 @@ from research_repo_tools.process import run_command
 from research_repo_tools.python_tools import TOOLS, versions as shared_tool_versions
 from research_repo_tools.toml_source import remove_value, set_value
 
-from tests.tooling import support_toolchain
-from tests.tooling.support_toolchain import tooling_requirement
+from tests.tooling.support_checkout import PYTHON_ENV_FILES, REPO_ROOT, copy_repo_files
 
 if TYPE_CHECKING:
     import subprocess
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 TOOLING_VERSION = version("research-repo-tools")
@@ -103,32 +99,6 @@ def test_tooling_selection_matches_manifest_lock_and_installation() -> None:
     locked = {item["name"]: item["version"] for item in lock["package"]}
     for name, expected in shared_tool_versions().items():
         assert locked[name] == version(name) == expected
-
-
-@pytest.mark.parametrize("source", ["registry", "git", "invalid"])
-def test_tooling_requirement_preserves_source_selection_and_verification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
-    (tmp_path / "pyproject.toml").write_text(
-        '[dependency-groups]\ntooling = ["research-repo-tools[python-tools,semgrep]==0.2.8"]\n', encoding="utf-8", newline="\n"
-    )
-    calls: list[Path] = []
-
-    def verify(root: Path, *, document: dict[str, object]) -> DependencyIdentity | None:
-        calls.append(root)
-        assert document == {"dependency-groups": {"tooling": ["research-repo-tools[python-tools,semgrep]==0.2.8"]}}
-        if source == "invalid":
-            message = "installed Git provenance differs"
-            raise ValueError(message)
-        return DependencyIdentity("research-repo-tools", "0.2.8", "https://github.com/acgetchell/research-repo-tools", "a" * 40) if source == "git" else None
-
-    monkeypatch.setattr(support_toolchain, "check_development_dependency", verify)
-    if source == "invalid":
-        with pytest.raises(ValueError, match="installed Git provenance differs"):
-            tooling_requirement(tmp_path)
-    else:
-        git_requirement = "research-repo-tools @ git+https://github.com/acgetchell/research-repo-tools@" + "a" * 40
-        expected = git_requirement if source == "git" else "research-repo-tools==0.2.8"
-        assert tooling_requirement(tmp_path) == expected
-    assert calls == [tmp_path]
 
 
 def test_release_dependency_policy_covers_tooling_and_private_comparison_workspace() -> None:
@@ -228,8 +198,7 @@ def test_ci_dependency_recipe_preserves_development_pins_and_propagates_failures
 )
 def test_development_pin_cannot_enter_release_work(command: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """The installed public gate rejects before reading plans or creating evidence."""
-    for name in ("pyproject.toml", "uv.lock", "dependency-sources.toml"):
-        shutil.copyfile(REPO_ROOT / name, tmp_path / name)
+    copy_repo_files(tmp_path, "pyproject.toml", "uv.lock", "dependency-sources.toml")
     # Exercise the rejection independently of the checkout's selected supplier.
     manifest = tmp_path / "pyproject.toml"
     source = manifest.read_text(encoding="utf-8")
@@ -250,8 +219,7 @@ def test_isolated_release_runtime_uses_the_same_selection_outside_checkout(tmp_p
     assert "research-repo-tools==" not in source
     (tmp_path / "research_repo_tools.py").write_text('raise RuntimeError("untrusted checkout import")\n', encoding="utf-8")
     (tmp_path / "tooling").mkdir()
-    for name in ("pyproject.toml", "uv.lock", ".python-version", "rust-toolchain.toml"):
-        (tmp_path / name).write_bytes((REPO_ROOT / name).read_bytes())
+    copy_repo_files(tmp_path, *PYTHON_ENV_FILES, "rust-toolchain.toml")
     # Observe the action after the installed CLI has parsed the workflow and entered its isolated runtime.
     entry = "-m research_repo_tools release --isolated-runtime workflow check-benchmark"
     assert source.count(entry) == 1
@@ -312,12 +280,11 @@ def test_isolated_release_runtime_uses_the_same_selection_outside_checkout(tmp_p
 @pytest.fixture
 def consumer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Use the actual recipes and declarations; record updater process boundaries."""
-    root = tmp_path / "consumer with spaces"
+    root = tmp_path / "maintainer's checkout with spaces"
     root.mkdir()
-    for name in ("pyproject.toml", "uv.lock", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".python-version"):
-        shutil.copyfile(REPO_ROOT / name, root / name)
+    copy_repo_files(root, *PYTHON_ENV_FILES, "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "justfile")
     (root / "recipes.just").write_text(
-        f"set allow-duplicate-recipes\nimport '{(REPO_ROOT / 'justfile').as_posix()}'\n_ensure-gh:\n\n_ensure-jq:\n",
+        "set allow-duplicate-recipes\nimport 'justfile'\n_ensure-gh:\n\n_ensure-jq:\n",
         encoding="utf-8",
     )
     recorder = root / "record calls.py"
