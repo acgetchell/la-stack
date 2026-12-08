@@ -27,10 +27,9 @@ adoption; local macOS results do not establish the other platforms.
 
 After shared setup and fast policy checks, `just ci` overlaps Python consumer
 tests with a single sequential Cargo lane. `just --jobs 1 ci` preserves serial
-execution. No measurement recipes join either lane. The shared managed Cargo
-build cache retains compilation separately from exact-version installations;
-ordinary CI caches only that compilation directory, with exact OS/architecture
-and tool/lock keys. Release jobs disable caches. See
+execution. No measurement recipes join either lane. Ordinary CI caches uv dependencies
+and managed Cargo compilation. The Cargo cache key includes the OS, architecture and
+exact tool declarations. Release jobs disable both caches. See
 [validation integration](../docs/dev/release-flow-integration.md).
 
 For subprocess fixtures, run Bash and Python source from files, and pass paths
@@ -176,9 +175,8 @@ validation. Workflows retain full commit pins. This source policy
 is separate from the historical GitHub settings payloads under `.github/settings/`,
 which also constrain the publishing action to a specific commit. Reconcile live
 settings before deploying a pin update; the local updater does not change them.
-The allowlist recipe remains scoped to workflows. Semgrep rules check
-composite actions under `.github/actions/`, including their
-external dependencies and commit pins.
+The shared allowlist checker reads both workflows and composite actions from YAML.
+Semgrep checks SHA pins and readable version comments in both directories.
 
 `.github/action-updates.toml` separately owns update targets and offline pin
 consistency. `actions-check` and `update-actions` share both `.github/workflows`
@@ -186,10 +184,9 @@ and `.github/actions`; the check runs in `github-actions-check` and hosted
 `ci-policy`. It uses the provisioned environment without syncing or network
 lookups. The maintainer owns coupled `astral-sh/setup-uv` and CodeQL bumps through
 `just update-actions --dry-run`, then `just update-actions`. Advance all three
-CodeQL target tags together before that command; the explicit common release
-also catches a partial sub-action version bump. The offline check verifies
-declared comments and repeated identities, not the remote tag-to-SHA mapping.
-The updater resolves that mapping. Dependabot excludes these two groups and
+CodeQL target tags and the reviewed commit in `consistency.releases` together.
+The offline check compares each subaction with the reviewed tag and commit.
+The updater verifies that the tag still resolves to that commit. Dependabot excludes these two groups and
 continues proposing other Actions updates under the existing approval policy.
 Neither command changes the selected-actions allowlist or approval requirements.
 
@@ -308,6 +305,13 @@ raw-file digests, and original host retention in `public_suites_consumer.py`.
 Releases derive archives from the original candidate through shared APIs.
 Consumer tests cover independent scientific selections, actual recipe wiring,
 saved-baseline verification, publication boundaries and historical hashes.
+
+The pinned RRT release also tests [citation date parsing][rrt-dates], [release evidence verification][rrt-evidence] and
+[staging and registry recovery][rrt-release]. Local tests exercise those commands with la-stack's release policies and deployed workflow steps.
+
+[rrt-dates]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/tests/changelog/public_dates_consumer.py
+[rrt-evidence]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/tests/releases/public_evidence_consumer.py
+[rrt-release]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/tests/releases/public_workflow_consumer.py
 
 ## Changelog and release tooling
 

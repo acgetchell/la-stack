@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use num_traits::NumCast;
 
 pub fn stdio_diagnostic_fixture() {

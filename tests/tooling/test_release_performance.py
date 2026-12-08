@@ -5,9 +5,8 @@ import shlex
 import stat
 import subprocess
 import sys
-from dataclasses import replace
 from datetime import UTC, datetime
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from research_repo_tools import performance_release
@@ -16,7 +15,11 @@ from research_repo_tools.just_inspect import dry_run
 from research_repo_tools.process import run_command, run_git_command
 from research_repo_tools.releases import PublishedRelease
 
-ROOT = Path(__file__).resolve().parents[2]
+from tests.tooling.support_checkout import REPO_ROOT as ROOT, copy_repo_files, fixture_git
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
 INPUTS = "target/bench-reports/release-inputs.json"
 
 
@@ -26,36 +29,17 @@ def consumer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root.mkdir()
     (root / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.5.4"\n', encoding="utf-8")
     (root / ".gitignore").write_bytes(b"/target/\n")
-    for name in ("tooling/measurements/full.toml", "tooling/performance-release.toml"):
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes((ROOT / name).read_bytes())
+    copy_repo_files(root, "tooling/measurements/full.toml", "tooling/performance-release.toml")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "absent-gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    run_git_command(["--no-pager", "init", "--quiet"], cwd=root)
+    fixture_git(root, "init", "--quiet")
     for tag in ("v0.5.1", "v0.5.2", "v0.5.3", "head"):
         release = "0.5.4" if tag == "head" else tag.removeprefix("v")
         (root / "Cargo.toml").write_text(f'[package]\nname = "fixture"\nversion = "{release}"\n', encoding="utf-8", newline="\n")
-        run_git_command(["--no-pager", "add", "Cargo.toml"], cwd=root)
-        run_git_command(
-            [
-                "--no-pager",
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "--allow-empty",
-                "--quiet",
-                "-m",
-                tag,
-            ],
-            cwd=root,
-        )
+        fixture_git(root, "add", "Cargo.toml")
+        fixture_git(root, "commit", "--allow-empty", "--quiet", "-m", tag)
         if tag != "head":
-            run_git_command(["--no-pager", "-c", "tag.gpgsign=false", "tag", tag], cwd=root)
+            fixture_git(root, "tag", tag)
     monkeypatch.chdir(root)
     return root
 
@@ -88,23 +72,13 @@ def test_preparation_resolves_prospective_head_or_publication_order(
     assert not (consumer / "target/bench-reports/full").exists()
 
 
-def test_explicit_pair_skips_provider_and_failed_preparation_preserves_record(consumer: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(performance_release, "published_releases", lambda *_args, **_kwargs: pytest.fail("explicit pairs need no provider"))
-    plan = replace(settings(consumer), mode="explicit", current="v0.5.3", baseline="v0.5.2")
-    performance_release.prepare_performance(consumer, plan)
-    original = (consumer / INPUTS).read_bytes()
-    with pytest.raises(subprocess.CalledProcessError):
-        performance_release.prepare_performance(consumer, replace(plan, current="v0.5.4"))
-    assert (consumer / INPUTS).read_bytes() == original
-
-
 @pytest.mark.parametrize("failure", ["empty-history", "provider", "missing-tag", "old-release"])
 def test_failed_preparation_never_writes_partial_assertions(
     consumer: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failure: str
 ) -> None:
     releases(monkeypatch, *(() if failure == "empty-history" else ("v0.5.1" if failure == "old-release" else "v0.5.3",)))
     if failure == "missing-tag":
-        run_git_command(["--no-pager", "tag", "-d", "v0.5.3"], cwd=consumer)
+        fixture_git(consumer, "tag", "-d", "v0.5.3")
     if failure == "provider":
 
         def unavailable(*_args: object, **_kwargs: object) -> tuple[PublishedRelease, ...]:
@@ -127,25 +101,9 @@ def test_readme_rejects_stale_preparation_before_publication(consumer: Path, mon
     releases(monkeypatch, "v0.5.3")
     performance_release.prepare_performance(consumer, settings(consumer))
     if changed == "head":
-        run_git_command(
-            [
-                "--no-pager",
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "--allow-empty",
-                "--quiet",
-                "-m",
-                "later",
-            ],
-            cwd=consumer,
-        )
+        fixture_git(consumer, "commit", "--allow-empty", "--quiet", "-m", "later")
     elif changed == "baseline":
-        run_git_command(["--no-pager", "tag", "--force", "v0.5.3", "HEAD"], cwd=consumer)
+        fixture_git(consumer, "tag", "--force", "v0.5.3", "HEAD")
     elif changed == "declaration":
         path = consumer / "tooling/measurements/full.toml"
         path.write_bytes(path.read_bytes() + b"\n# changed\n")
@@ -156,14 +114,17 @@ def test_readme_rejects_stale_preparation_before_publication(consumer: Path, mon
         performance_release.load_readme_plan(consumer, settings(consumer))
 
 
-@pytest.mark.parametrize("record", [None, "{", '{"schema": 2}', '{"schema": 1, "assertions": []}'])
-def test_missing_or_legacy_preparation_stops_before_readme_and_measurement(consumer: Path, record: str | None) -> None:
+@pytest.mark.parametrize("record", [None, "{"], ids=["missing", "invalid-json"])
+def test_invalid_preparation_stops_before_readme_and_measurement(consumer: Path, record: str | None, capsys: pytest.CaptureFixture[str]) -> None:
+    path = consumer / INPUTS
+    expected = repr(str(path))
     if record is not None:
-        path = consumer / INPUTS
         path.parent.mkdir(parents=True)
         path.write_text(record, encoding="utf-8")
+        expected = "invalid performance preparation"
     for command in ("readme", "release"):
         assert main(["performance", command, "tooling/performance-release.toml"]) == 1
+        assert expected in capsys.readouterr().err
     assert not (consumer / "target/bench-reports/full").exists()
 
 

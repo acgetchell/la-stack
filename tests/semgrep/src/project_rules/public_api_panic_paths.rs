@@ -57,6 +57,22 @@ pub fn fallible_option(value: usize) -> Option<usize> {
 }
 
 // ok: la-stack.rust.no-public-api-panic-paths
+pub fn handles_absence_after_a_guard(early: bool, value: Option<usize>) -> Result<usize, Error> {
+    if early {
+        return Ok(0);
+    }
+    value.ok_or(Error::Invalid)
+}
+
+// ruleid: la-stack.rust.no-public-api-panic-paths
+pub fn unwraps_after_a_guard(early: bool, value: Option<usize>) -> usize {
+    if early {
+        return 0;
+    }
+    value.unwrap()
+}
+
+// ok: la-stack.rust.no-public-api-panic-paths
 pub fn total(value: usize) -> usize {
     value + 1
 }

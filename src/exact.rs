@@ -756,15 +756,7 @@ fn big_int_exp_ref_to_finite_f64(
             UnrepresentableReason::NotFinite,
         ));
     }
-    if exp < F64_MIN_BINARY_EXPONENT {
-        cold_path();
-        // A low least-significant exponent normally rounds to a finite value,
-        // but a very wide integer in the maximum exponent bin can round up to
-        // infinity.
-        let reason = inexact_big_int_reason(top_bit_exp, rounded_reason);
-        return Err(LaError::unrepresentable(index, reason));
-    }
-    if bit_len > F64_SIGNIFICAND_BITS {
+    if exp < F64_MIN_BINARY_EXPONENT || bit_len > F64_SIGNIFICAND_BITS {
         cold_path();
         // Rounding can overflow only when the exact value already occupies the
         // maximum binary64 exponent bin. Avoid the full rounding calculation

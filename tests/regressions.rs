@@ -2,6 +2,8 @@
 
 //! Regression tests for bugs caught in public API behavior.
 
+use core::hint::black_box;
+
 use la_stack::ERR_COEFF_3;
 use la_stack::prelude::*;
 
@@ -371,7 +373,7 @@ fn det_direct_skips_zero_coefficient_terms_that_would_overflow() -> Result<(), L
         [1.0e300, 1.0, 1.0e300],
         [1.0e300, 0.0, 1.0e300],
     ])?;
-    assert_eq!(d3.det_direct(), Ok(Some(1.0e300)));
+    assert_eq!(black_box(d3).det_direct(), Ok(Some(1.0e300)));
 
     let d4 = Matrix::<4>::try_from_rows([
         [0.0, 0.0, 0.0, 0.0],
@@ -379,7 +381,7 @@ fn det_direct_skips_zero_coefficient_terms_that_would_overflow() -> Result<(), L
         [1.0e300, 0.0, 1.0e300, 1.0e300],
         [1.0e300, 0.0, 1.0e300, -1.0e300],
     ])?;
-    assert_eq!(d4.det_direct(), Ok(Some(0.0)));
+    assert_eq!(black_box(d4).det_direct(), Ok(Some(0.0)));
 
     Ok(())
 }

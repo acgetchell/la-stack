@@ -1,27 +1,27 @@
 """Real managed Cargo updates against a disposable local sparse registry."""
 
+import gzip
 import hashlib
 import io
 import json
 import select
-import shutil
 import sys
 import tarfile
 import threading
 import tomllib
 from functools import partial
 from http.server import HTTPServer, SimpleHTTPRequestHandler
-from pathlib import Path
 from typing import TYPE_CHECKING, override
 
 import pytest
 from research_repo_tools.process import run_command
 
+from tests.tooling.support_checkout import PYTHON_ENV_FILES, REPO_ROOT, copy_repo_files
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
     from socket import socket
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class RegistryHandler(SimpleHTTPRequestHandler):
@@ -53,7 +53,7 @@ class ClientClosingServer(HTTPServer):
 def crate(registry: Path, name: str, version: str) -> dict[str, object]:
     """Create one deterministic registry candidate for native Cargo resolution."""
     buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+    with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as compressed, tarfile.open(fileobj=compressed, mode="w") as archive:
         for path, contents in {
             "Cargo.toml": f'[package]\nname="{name}"\nversion="{version}"\nedition="2024"\n',
             "src/lib.rs": "pub const VALUE: u8 = 1;\n",
@@ -72,14 +72,13 @@ def crate(registry: Path, name: str, version: str) -> dict[str, object]:
 @pytest.fixture
 def consumer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server_type: type[HTTPServer]) -> Iterator[Path]:
     """Keep actual tool declarations and recipes; substitute only registry inputs."""
-    root = tmp_path / "cargo consumer"
+    root = tmp_path / "maintainer's cargo checkout"
     root.mkdir()
-    for name in ("pyproject.toml", "uv.lock", ".python-version", "rust-toolchain.toml"):
-        shutil.copyfile(REPO_ROOT / name, root / name)
+    copy_repo_files(root, *PYTHON_ENV_FILES, "rust-toolchain.toml", "justfile")
     # Python upgrades have their own real-uv integration test. The aggregate still
     # executes the actual Cargo adapter here without contacting public registries.
     (root / "recipes.just").write_text(
-        f"set allow-duplicate-recipes\nimport '{(REPO_ROOT / 'justfile').as_posix()}'\nupdate-python-dependencies:\n",
+        "set allow-duplicate-recipes\nimport 'justfile'\nupdate-python-dependencies:\n",
         encoding="utf-8",
     )
     dependencies = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))["dependencies"]

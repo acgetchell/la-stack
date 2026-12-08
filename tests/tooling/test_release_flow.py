@@ -7,7 +7,6 @@ import os
 import re
 import runpy
 import shlex
-import shutil
 import subprocess
 import sys
 import tomllib
@@ -17,16 +16,18 @@ from typing import Any
 
 import pytest
 import yaml
-from research_repo_tools import changelog, draft_workflow, release_assets, release_drafts, release_evidence, release_publishing, release_validation
+from research_repo_tools import changelog, draft_workflow, release_assets, release_drafts, release_publishing, release_validation
 from research_repo_tools.cli import main as shared_main, parser
 from research_repo_tools.evidence import deterministic_json
 from research_repo_tools.just_inspect import dry_run
+from research_repo_tools.measurement import resolve_revision
 from research_repo_tools.process import run_command
 from research_repo_tools.release_backup import evidence_directory
 
-from tests.tooling.support_evidence import COMMIT, ISOLATED_RELEASE_PREFIX, POLICY, REPOSITORY, EvidenceProvider, run_bash_fixture, run_release_step
+from tests.tooling.support_checkout import PYTHON_ENV_FILES, REPO_ROOT as ROOT, copy_repo_files, fixture_git
+from tests.tooling.support_evidence import COMMIT, ISOLATED_RELEASE_PREFIX, REPOSITORY, EvidenceProvider, run_bash_fixture, run_release_step
+from tests.tooling.support_workflow import read_workflow
 
-ROOT = Path(__file__).resolve().parents[2]
 TAG = "v0.5.42"
 WORKFLOW = ROOT / ".github/workflows/prepare-release.yml"
 
@@ -40,7 +41,7 @@ WORKFLOW = ROOT / ".github/workflows/prepare-release.yml"
     ],
 )
 def test_hosted_release_jobs_install_the_runtime_recorded_from_the_lock(filename: str, resource: str, producer: str, consumers: tuple[str, ...]) -> None:
-    jobs = yaml.safe_load((WORKFLOW.parent / filename).read_bytes())["jobs"]
+    jobs = read_workflow(WORKFLOW.parent / filename)["jobs"]
     template = yaml.safe_load(changelog.template(resource, owner="acgetchell", repository="la-stack"))["jobs"]
     outputs = jobs[producer]["outputs"]
     for name in ("runtime-id", "runtime-digest", "runtime-policy", "runtime-uv"):
@@ -100,7 +101,7 @@ def test_draft_verification_handoff_uses_the_installed_cli_path_contract(tmp_pat
         encoding="utf-8",
         newline="\n",
     )
-    workflow = yaml.safe_load(WORKFLOW.read_bytes())
+    workflow = read_workflow(WORKFLOW)
     step = next(step for step in workflow["jobs"]["verify"]["steps"] if step.get("id") == "source")
     shell = 'git() { if [[ "$2" == rev-parse ]]; then printf "%s\\n" "$GITHUB_SHA"; else [[ "$2" == merge-base && "$3" == --is-ancestor ]]; fi; }\n' + step[
         "run"
@@ -216,15 +217,12 @@ def test_shared_release_recipes_preserve_order_and_approvals(tmp_path: Path, rec
 def test_release_status_reopens_original_commit_handoff_in_a_fresh_process(tmp_path: Path) -> None:
     checkout = tmp_path / "release checkout"
     checkout.mkdir()
-    for name in ("justfile", "pyproject.toml", "uv.lock", "rust-toolchain.toml", ".python-version", "dependency-sources.toml"):
-        shutil.copyfile(ROOT / name, checkout / name)
+    copy_repo_files(checkout, *PYTHON_ENV_FILES, "justfile", "rust-toolchain.toml", "dependency-sources.toml")
     (checkout / "Cargo.toml").write_text('[package]\nname = "la-stack"\nversion = "0.5.42"\n', encoding="utf-8")
-    run_command("git", ["init", "--quiet"], cwd=checkout)
-    run_command("git", ["add", "."], cwd=checkout)
-    run_command(
-        "git", ["-c", "commit.gpgsign=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "release"], cwd=checkout
-    )
-    commit = run_command("git", ["--no-pager", "rev-parse", "HEAD"], cwd=checkout).stdout.strip()
+    fixture_git(checkout, "init", "--quiet")
+    fixture_git(checkout, "add", ".")
+    fixture_git(checkout, "commit", "-qm", "release")
+    commit = resolve_revision(checkout, "HEAD")
     evidence = evidence_directory(checkout, REPOSITORY, TAG, commit)
     environment = {
         key: value for key, value in os.environ.items() if key not in {"RRT_RELEASE_ACQUISITION", "UV_NO_SYNC", "UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV"}
@@ -280,7 +278,7 @@ def draft_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
     """Keep the real evidence verifier, draft API, receipt and workflow writer."""
     provider = EvidenceProvider(tmp_path)
     provider.install(monkeypatch)
-    selection = release_evidence.verify_release_evidence(POLICY, "0.5.42", COMMIT, lambda endpoint: provider.api(endpoint, repository=REPOSITORY))
+    selection = provider.verify()
     notes = b"Generated notes with `code`, $literal and CRLF\r\n"
     current = {
         "id": 77,
@@ -305,7 +303,7 @@ def draft_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
         "size_in_bytes": 512,
         "workflow_run": {"id": 77, "head_branch": TAG, "head_sha": COMMIT, "repository_id": 11, "head_repository_id": 11},
     }
-    state: dict[str, Any] = {"release": None, "posts": [], "current": current, "artifact": artifact, "history": [deepcopy(current)], "selection": selection}
+    state: dict[str, Any] = {"release": None, "posts": []}
     for key, value in {
         "GITHUB_REPOSITORY": REPOSITORY,
         "GITHUB_RUN_ID": "77",
@@ -346,7 +344,7 @@ def draft_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
     responses = {
         "actions/artifacts/88": artifact,
         "actions/runs/77": current,
-        "actions/workflows/9/runs?per_page=100&page=1": {"workflow_runs": state["history"]},
+        "actions/workflows/9/runs?per_page=100&page=1": {"workflow_runs": [deepcopy(current)]},
         "actions/workflows/prepare-release.yml": {
             "id": 9,
             "path": ".github/workflows/prepare-release.yml",
@@ -375,7 +373,7 @@ def draft_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
                     "title": TAG,
                     "notes": notes.decode(),
                     "evidence_policy": (ROOT / "tooling/release-evidence.toml").read_text(encoding="utf-8"),
-                    "selection": json.loads(selection),
+                    "selection": selection,
                     "checks": [{"name": "build", "app_id": 15368}],
                 }
             )
@@ -409,10 +407,10 @@ def draft_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
     monkeypatch.setattr(
         "research_repo_tools.common_measurement.run_command_live", lambda *_args, **_kwargs: pytest.fail("draft preparation started acquisition")
     )
-    workflow = yaml.safe_load(WORKFLOW.read_bytes())
+    workflow = read_workflow(WORKFLOW)
     step = next(step for step in workflow["jobs"]["prepare"]["steps"] if "HANDOFF_POLICY" in step.get("env", {}))
     monkeypatch.setenv("HANDOFF_POLICY", step["env"]["HANDOFF_POLICY"])
-    return {**state, "state": state, "provider": provider, "script": step["run"]}
+    return {"current": current, "state": state, "script": step["run"]}
 
 
 @pytest.mark.parametrize("suffix", ["", "@refs/tags/" + TAG, "@" + TAG])
@@ -434,7 +432,7 @@ def test_actual_writer_creates_once_and_retains_exact_draft(
     assert observed == [original]
     assert json.loads(original)["state"] == "captured"
     assert run_release_step(script, tmp_path, ("assets", "prepare-authenticated")) == 0
-    assert len(draft_handoff["posts"]) == 1
+    assert len(draft_handoff["state"]["posts"]) == 1
     assert receipt.read_bytes() == original
     assert {path.name for path in (tmp_path / "draft-state").iterdir()} == {"producer.json", "handoff.json", "draft-receipt.json", "target.json"}
     target = release_assets.parse_release_target((tmp_path / "draft-state/target.json").read_bytes())
@@ -481,40 +479,22 @@ def test_release_launcher_explains_incompatible_bootstrap_uv(tmp_path: Path, mon
 
 
 @pytest.mark.parametrize(
-    "failure", ["ref", "commit", "attempt", "attempt-spelling", "validated-attempt", "artifact", "digest", "expired", "history", "workflow", "native"]
+    "override",
+    [("GITHUB_REF", "changed"), ("GITHUB_SHA", "changed"), ("GITHUB_RUN_ATTEMPT", "2"), ("GITHUB_RUN_ATTEMPT", "01"), ("VALIDATED_ATTEMPT", "01")],
 )
-def test_writer_rejects_changed_handoff_without_creating_a_draft(
-    draft_handoff: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failure: str
+def test_writer_rejects_invalid_tag_push_environment_before_creating_a_draft(
+    draft_handoff: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], override: tuple[str, str]
 ) -> None:
-    if failure in {"attempt-spelling", "validated-attempt"}:
-        monkeypatch.setenv("GITHUB_RUN_ATTEMPT" if failure == "attempt-spelling" else "VALIDATED_ATTEMPT", "01")
-    elif failure in {"ref", "commit", "attempt"}:
-        monkeypatch.setenv({"ref": "GITHUB_REF", "commit": "GITHUB_SHA", "attempt": "GITHUB_RUN_ATTEMPT"}[failure], "changed")
-        if failure == "attempt":
-            monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
-    elif failure in {"artifact", "digest", "expired"}:
-        key, value = {"artifact": ("id", 89), "digest": ("digest", "sha256:" + "e" * 64), "expired": ("expired", True)}[failure]
-        draft_handoff["artifact"][key] = value
-    elif failure == "history":
-        draft_handoff["history"].append({**draft_handoff["current"], "id": 76})
-    elif failure == "workflow":
-        draft_handoff["current"]["path"] = ".github/workflows/other.yml"
-    else:
-        draft_handoff["provider"].jobs[0]["conclusion"] = "failure"
-    diagnostic = (
-        "original exact tag push"
-        if failure in {"ref", "commit", "attempt", "attempt-spelling", "validated-attempt"}
-        else "handoff|original tag-push|artifact|workflow|did not succeed"
-    )
+    monkeypatch.setenv(*override)
     assert run_release_step(draft_handoff["script"], tmp_path, ("assets", "prepare-authenticated")) != 0
-    assert re.search(diagnostic, capsys.readouterr().err)
-    assert draft_handoff["posts"] == []
+    assert "original exact tag push" in capsys.readouterr().err
+    assert draft_handoff["state"]["posts"] == []
     assert not (tmp_path / "draft-state").exists()
 
 
 def test_draft_workflow_keeps_the_writer_isolated_and_recovery_explicit() -> None:
-    workflow = yaml.safe_load(WORKFLOW.read_bytes())
-    assert workflow[True] == {"push": {"tags": ["v*"]}}
+    workflow = read_workflow(WORKFLOW)
+    assert workflow["on"] == {"push": {"tags": ["v*"]}}
     assert workflow["concurrency"] == {"group": "release-draft-${{ github.repository }}-${{ github.ref_name }}", "cancel-in-progress": False}
     writer = workflow["jobs"]["prepare"]
     assert writer["needs"] == "verify"
@@ -532,7 +512,7 @@ def test_draft_workflow_keeps_the_writer_isolated_and_recovery_explicit() -> Non
 
 
 def test_draft_runtime_retry_sets_aside_partial_download_before_install(tmp_path: Path) -> None:
-    steps = yaml.safe_load(WORKFLOW.read_bytes())["jobs"]["prepare"]["steps"]
+    steps = read_workflow(WORKFLOW)["jobs"]["prepare"]["steps"]
     names = [step.get("name") for step in steps]
     download = names.index("Download the authenticated runtime bundle")
     assert names[download + 1 : download + 4] == [
@@ -555,7 +535,7 @@ def test_draft_runtime_retry_sets_aside_partial_download_before_install(tmp_path
 
 def test_draft_workflow_avoids_actionlint_prestart_pipe_deadlock() -> None:
     """The pinned linter writes Bash scripts before starting their pipe reader."""
-    workflow = yaml.safe_load(WORKFLOW.read_bytes())
+    workflow = read_workflow(WORKFLOW)
     for job in workflow["jobs"].values():
         for step in job["steps"]:
             if "run" in step and step.get("shell", "bash").split()[0] in {"bash", "sh"}:

@@ -79,16 +79,82 @@ fn matvec<const D: usize>(rows: &[[f64; D]; D], vector: &[f64; D]) -> [f64; D] {
     })
 }
 
-fn check_lu<const D: usize>(rows: &[[f64; D]; D], expected_det: f64, x_true: &[f64; D]) {
-    let b_arr = matvec(rows, x_true);
-    let a = Matrix::try_from_rows(*rows).unwrap();
+fn check_lu<const D: usize>(
+    mut rows: [[f64; D]; D],
+    determinant: f64,
+    x_true: &[f64; D],
+    swap_rows: bool,
+) {
+    // A positive margin bounds ||A⁻¹||∞ by its reciprocal. Compute it before
+    // the optional row swap, which preserves both infinity norms.
+    let mut margin = f64::INFINITY;
+    let mut matrix_norm = 0.0_f64;
+    for (i, row) in rows.iter().enumerate() {
+        let off_diagonal: f64 = row[..i]
+            .iter()
+            .chain(&row[i + 1..])
+            .copied()
+            .map(f64::abs)
+            .sum();
+        margin = margin.min(row[i].abs() - off_diagonal);
+        matrix_norm = matrix_norm.max(row[i].abs() + off_diagonal);
+    }
+    let expected_det = if swap_rows {
+        rows.swap(0, 1);
+        -determinant
+    } else {
+        determinant
+    };
+    let b_arr = matvec(&rows, x_true);
+    let a = Matrix::try_from_rows(rows).unwrap();
     let lu = a.lu(DEFAULT_SINGULAR_TOL).unwrap();
     assert_abs_diff_eq!(lu.det().unwrap(), expected_det, epsilon = 1e-8);
 
     let b = Vector::try_new(b_arr).unwrap();
     let x = lu.solve(b).unwrap().into_array();
-    for (actual, expected) in x.iter().zip(x_true) {
-        assert_abs_diff_eq!(actual, expected, epsilon = 1e-8);
+    let norm = |v: &[f64; D]| v.iter().fold(0.0_f64, |largest, x| largest.max(x.abs()));
+    let residual = rows.iter().zip(b_arr).fold(0.0_f64, |largest, (row, b)| {
+        let product = row.iter().zip(x).map(|(a, x)| a * x).sum::<f64>();
+        largest.max((product - b).abs())
+    });
+    // Scaled normwise backward error of the *stored* system. The budget
+    // allows for factorization, both substitutions, and measuring the
+    // residual with an independent unfused dot product at these dimensions.
+    let rounding = f64::from(u32::try_from(D).unwrap()) * f64::EPSILON;
+    let scale = matrix_norm.mul_add(norm(&x), norm(&b_arr));
+    let residual_budget = 8.0 * rounding * scale;
+    assert!(
+        residual <= residual_budget,
+        "{residual:e} > {residual_budget:e}"
+    );
+
+    if margin >= 0.1 * matrix_norm {
+        // Here κ∞ ≤ 10. Include rounding from manufacturing b = fl(A x_true)
+        // and from measuring the residual before converting to forward error.
+        let rhs_budget = rounding * matrix_norm * norm(x_true);
+        let forward_budget = (rounding.mul_add(scale, residual_budget) + rhs_budget) / margin;
+        for (actual, expected) in x.iter().zip(x_true) {
+            assert_abs_diff_eq!(actual, expected, epsilon = forward_budget);
+        }
+    }
+}
+
+#[test]
+fn lu_solve_with_ill_conditioned_rounded_rhs() {
+    let rows = lu_product(&[[-0.5; 8]; 8], &[[-0.5; 8]; 8], &[0.1; 8]);
+    let nominal = [99.0; 8];
+    #[cfg(feature = "exact")]
+    {
+        let a = Matrix::try_from_rows(rows).unwrap();
+        let b = Vector::try_new(matvec(&rows, &nominal)).unwrap();
+        let exact = a.solve_exact(b).unwrap();
+        // Even the exact solution of the rounded input misses the former
+        // 1e-8 forward-error threshold, by about 1.45e-7 in component zero.
+        let difference = BigRational::from_integer(99.into()) - &exact.as_array()[0];
+        assert!(difference > BigRational::new(1.into(), 100_000_000.into()));
+    }
+    for swap_rows in [false, true] {
+        check_lu(rows, 0.1_f64.powi(8), &nominal, swap_rows);
     }
 }
 
@@ -160,7 +226,7 @@ macro_rules! gen_factorization_proptests {
                 ) {
                     let a_rows = lu_product(&l_raw, &u_raw, &u_diag);
                     let expected_det = u_diag.iter().fold(1.0, |acc, &value| acc * value);
-                    check_lu(&a_rows, expected_det, &x_true);
+                    check_lu(a_rows, expected_det, &x_true, false);
                 }
 
                 #[test]
@@ -175,10 +241,9 @@ macro_rules! gen_factorization_proptests {
                     x_true in array::[<uniform $d>](small_f64()),
                 ) {
                     // A = P^{-1} * L * U: swapping rows 0 and 1 flips det(LU)'s sign.
-                    let mut a_rows = lu_product(&l_raw, &u_raw, &u_diag);
-                    a_rows.swap(0, 1);
-                    let expected_det = -u_diag.iter().fold(1.0, |acc, &value| acc * value);
-                    check_lu(&a_rows, expected_det, &x_true);
+                    let a_rows = lu_product(&l_raw, &u_raw, &u_diag);
+                    let expected_det = u_diag.iter().fold(1.0, |acc, &value| acc * value);
+                    check_lu(a_rows, expected_det, &x_true, true);
                 }
             }
         }

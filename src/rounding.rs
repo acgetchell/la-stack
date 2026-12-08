@@ -8,7 +8,7 @@
 
 /// Return the exact error in a rounded binary64 sum.
 ///
-/// This uses magnitude-ordered `FastTwoSum`
+/// This uses [Dekker's](https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#ref-21) magnitude-ordered `FastTwoSum`
 /// \[[17](https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#ref-17)\].
 /// With binary64 round-to-nearest, ties-to-even, and gradual underflow,
 /// `rounded + error` in exact arithmetic equals the real sum. Callers supply
@@ -29,7 +29,7 @@ pub(crate) const fn two_sum_error(left: f64, right: f64, rounded: f64) -> f64 {
 /// Decompose a nonzero finite binary64 magnitude as `significand × 2^exponent`.
 ///
 /// The implicit leading bit is set only for normal numbers. See the binary64
-/// encoding in \[[9](https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#ref-9)\], §3.4.
+/// encoding in \[[9](https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#ref-9)\], §3.4, and the parameters in §3.6, Table 3.5.
 #[inline]
 pub(crate) const fn decompose_magnitude(value: f64) -> (u128, i64) {
     let magnitude_bits = value.to_bits() & 0x7fff_ffff_ffff_ffff;
@@ -58,15 +58,8 @@ const fn compare_binary_magnitudes(
     right_significand: u128,
     right_exponent: i64,
 ) -> i8 {
-    let left_zeros = left_significand.trailing_zeros() as i64;
-    let right_zeros = right_significand.trailing_zeros() as i64;
-    let normalized_left = left_significand >> left_zeros.cast_unsigned();
-    let normalized_right = right_significand >> right_zeros.cast_unsigned();
-    let normalized_left_exponent = left_exponent + left_zeros;
-    let normalized_right_exponent = right_exponent + right_zeros;
-
-    let left_top = normalized_left_exponent + (normalized_left.bit_width() - 1) as i64;
-    let right_top = normalized_right_exponent + (normalized_right.bit_width() - 1) as i64;
+    let left_top = left_exponent + (left_significand.bit_width() - 1) as i64;
+    let right_top = right_exponent + (right_significand.bit_width() - 1) as i64;
     if left_top < right_top {
         return -1;
     }
@@ -74,15 +67,14 @@ const fn compare_binary_magnitudes(
         return 1;
     }
 
-    let common_exponent = if normalized_left_exponent < normalized_right_exponent {
-        normalized_left_exponent
+    // Equal top bits bound either shift by the difference in widths (at most 127).
+    let common_exponent = if left_exponent < right_exponent {
+        left_exponent
     } else {
-        normalized_right_exponent
+        right_exponent
     };
-    let aligned_left =
-        normalized_left << (normalized_left_exponent - common_exponent).cast_unsigned();
-    let aligned_right =
-        normalized_right << (normalized_right_exponent - common_exponent).cast_unsigned();
+    let aligned_left = left_significand << (left_exponent - common_exponent).cast_unsigned();
+    let aligned_right = right_significand << (right_exponent - common_exponent).cast_unsigned();
     if aligned_left < aligned_right {
         -1
     } else if aligned_left > aligned_right {

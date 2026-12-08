@@ -292,7 +292,14 @@ mod exact_tests {
                 &solution,
                 &exact_solution.expect("a successful enclosure proves regularity"),
             ),
-            Err(LaError::IntervalSolveInconclusive { pivot_col, .. }) => assert!(pivot_col < D),
+            Err(LaError::IntervalSolveInconclusive { pivot_col, .. }) => {
+                assert!(pivot_col < D);
+                if pivot_col == 0 {
+                    // Point inputs have not widened before the first pivot.
+                    // In D=1 this also checks every possible fallback.
+                    assert!(a.iter().all(|row| row[0] == 0.0));
+                }
+            }
             other => panic!("unexpected result for bounded random system: {other:?}"),
         }
     }

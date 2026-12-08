@@ -1134,8 +1134,11 @@ pub const ERR_COEFF_2: f64 = (16.0 * EPS).mul_add(EPS, 3.0 * EPS);
 /// |A.det_direct() - det_exact(A)|  ≤  ERR_COEFF_3 · p(|A|)
 /// ```
 ///
-/// where `p(|A|)` is the absolute Leibniz sum (the same cofactor
-/// expansion as `det_direct` but with `|·|` at every leaf).
+/// where `p(|A|)` is the sum of the absolute products over all six
+/// permutations. In a cofactor expansion of this permanent, add both
+/// products in each 2×2 minor and add all three outer terms.
+/// For example, duplicate positive rows give a zero exact determinant
+/// and a strictly positive permanent.
 /// `det_direct` for D=3 uses three 2×2 FMA minors combined by a nested
 /// FMA. The determinant and permanent each have at most five rounding events
 /// per monomial; `8·EPS + 64·EPS²` also covers rounding the permanent and final
@@ -1146,6 +1149,21 @@ pub const ERR_COEFF_2: f64 = (16.0 * EPS).mul_add(EPS, 3.0 * EPS);
 /// [`Matrix::det_direct_with_errbound`](crate::Matrix::det_direct_with_errbound)
 /// over this constant for typical use; see [`ERR_COEFF_2`] for a worked
 /// example.
+///
+/// ```
+/// use la_stack::prelude::*;
+/// # fn main() -> Result<(), LaError> {
+/// let e = 2.0_f64.powi(-27);
+/// let row = [1.0 + e, 1.0 - e, 1.0];
+/// let a = Matrix::try_from_rows([[1.0; 3], row, row])?;
+/// let estimate = a.det_direct_with_errbound()?;
+/// // The duplicate rows give an exact determinant of zero. The rounded
+/// // estimate is nonzero, but the absolute Leibniz sum covers its error.
+/// assert_eq!(estimate.map(DeterminantWithErrorBound::determinant), Some(-2.0_f64.powi(-54)));
+/// assert!(estimate.is_some_and(|e| e.determinant().abs() <= e.absolute_error_bound()));
+/// # Ok(())
+/// # }
+/// ```
 pub const ERR_COEFF_3: f64 = (64.0 * EPS).mul_add(EPS, 8.0 * EPS);
 
 /// Absolute error coefficient for [`Matrix::<4>::det_direct`](crate::Matrix::det_direct).
@@ -1567,16 +1585,20 @@ mod tests {
                 #[test]
                 fn [<try_with_stack_matrix_dispatches_ $d d>]() {
                     let requested = $d;
+                    let dimension = try_with_stack_matrix!(requested, |m| -> Result<usize, LaError> {
+                        Ok(m.as_rows().len())
+                    });
+                    assert_eq!(dimension, Ok($d));
                     let got = try_with_stack_matrix!(requested, |mut m| -> Result<usize, LaError> {
-                        if $d > 0 {
-                            m.set($d - 1, $d - 1, f64::from($d))?;
+                        if let Some(last) = m.as_rows().len().checked_sub(1) {
+                            m.set(last, last, f64::from($d))?;
                             assert_abs_diff_eq!(
-                                m.try_get($d - 1, $d - 1)?,
+                                m.try_get(last, last)?,
                                 f64::from($d),
                                 epsilon = 0.0
                             );
                         }
-                        Ok($d)
+                        Ok(m.as_rows().len())
                     });
 
                     assert_eq!(got, Ok($d));
@@ -1585,6 +1607,7 @@ mod tests {
         };
     }
 
+    gen_stack_matrix_dispatch_tests!(0);
     gen_stack_matrix_dispatch_tests!(1);
     gen_stack_matrix_dispatch_tests!(2);
     gen_stack_matrix_dispatch_tests!(3);

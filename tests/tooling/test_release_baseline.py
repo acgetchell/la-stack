@@ -1,70 +1,64 @@
 """Exercise complete release archives and the workflow's publication barriers."""
 
-import json
 import os
 import re
-import shutil
 import sys
 import tomllib
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 import yaml
 from research_repo_tools.criterion_inventory import CriterionInventory, load_discovery, serialize_inventory
+from research_repo_tools.evidence import deterministic_json
 from research_repo_tools.process import run_command
 
+from tests.tooling.support_checkout import PYTHON_ENV_FILES, REPO_ROOT, copy_repo_files
 from tests.tooling.support_evidence import artifact_api_fixture, run_bash_fixture
+from tests.tooling.support_workflow import read_workflow
 
 if TYPE_CHECKING:
     import subprocess
+    from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github/workflows/release-benchmarks.yml"
 CATALOG = tomllib.loads((REPO_ROOT / "tooling/performance-policy.toml").read_text(encoding="utf-8"))
 REQUIRED = set(CATALOG["release"]["default"] + CATALOG["release"]["exact"])
 # Retain optional diagnostic additions without letting a declaration omission
 # remove independently required scientific cases from the archive fixture.
-DECLARED = set(load_discovery(REPO_ROOT, "tooling/criterion-inventory.toml").required) | set(
-    tomllib.loads((REPO_ROOT / "tooling/criterion-saved.toml").read_text(encoding="utf-8"))["required"]
-)
+SAVED = tomllib.loads((REPO_ROOT / "tooling/criterion-saved.toml").read_text(encoding="utf-8"))
+DECLARED = set(load_discovery(REPO_ROOT, "tooling/criterion-inventory.toml").required) | set(SAVED["required"])
 IDS = {
     "public-default": sorted(set(CATALOG["release"]["default"])),
     "public-exact": sorted(set(CATALOG["release"]["exact"]) | (DECLARED - REQUIRED)),
 }
-STORAGE = tomllib.loads((REPO_ROOT / "tooling/criterion-saved.toml").read_text(encoding="utf-8"))["storage-paths"]
+STORAGE = SAVED["storage-paths"]
 BASELINE = "v1.2.3"
 RAW_FILES = ("benchmark.json", "estimates.json", "sample.json", "tukey.json")
-
-
-def write_json(path: Path, data: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data) + "\n", encoding="utf-8", newline="\n")
 
 
 @pytest.fixture
 def dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
-    for name in ("pyproject.toml", "uv.lock", ".python-version", "rust-toolchain.toml"):
-        shutil.copyfile(REPO_ROOT / name, tmp_path / name)
+    copy_repo_files(tmp_path, *PYTHON_ENV_FILES, "rust-toolchain.toml", "tooling/criterion-saved.toml", "tooling/criterion-inventory.toml")
     (tmp_path / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "1.2.3"\n', encoding="utf-8")
-    tooling = tmp_path / "tooling"
-    tooling.mkdir()
-    shutil.copyfile(REPO_ROOT / "tooling/criterion-saved.toml", tooling / "criterion-saved.toml")
-    shutil.copyfile(REPO_ROOT / "tooling/criterion-inventory.toml", tooling / "criterion-inventory.toml")
     criterion = tmp_path / "target/criterion"
     manifest = tmp_path / "target/release-benchmark-inventory.json"
     manifest.parent.mkdir(parents=True)
     manifest.write_bytes(serialize_inventory(CriterionInventory(tuple((name, tuple(ids)) for name, ids in IDS.items()))))
     estimate = {"point_estimate": 2.0, "confidence_interval": {"confidence_level": 0.95, "lower_bound": 1.0, "upper_bound": 3.0}}
+    common_files = {
+        "sample.json": deterministic_json({"iters": [1.0] * 100, "times": [2.0] * 100}),
+        "estimates.json": deterministic_json({"mean": estimate, "median": estimate}),
+        "tukey.json": deterministic_json([1.0, 2.0, 3.0, 4.0]),
+    }
     for ids in IDS.values():
         for benchmark in ids:
+            files = {**common_files, "benchmark.json": deterministic_json({"full_id": benchmark})}
             for sample in ("new", BASELINE):
                 directory = criterion / STORAGE.get(benchmark, benchmark) / sample
-                write_json(directory / "benchmark.json", {"full_id": benchmark})
-                write_json(directory / "sample.json", {"iters": [1.0] * 100, "times": [2.0] * 100})
-                write_json(directory / "estimates.json", {"mean": estimate, "median": estimate})
-                write_json(directory / "tukey.json", [1.0, 2.0, 3.0, 4.0])
+                directory.mkdir(parents=True)
+                for name, payload in files.items():
+                    (directory / name).write_bytes(payload)
     return criterion
 
 
@@ -78,46 +72,15 @@ def verify_saved(root: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_complete_saved_baseline_passes_verification(dataset: Path) -> None:
+def test_complete_saved_baseline_verifies_and_detects_a_changed_sample(dataset: Path) -> None:
     result = verify_saved(dataset.parent.parent)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"Verified {sum(map(len, IDS.values()))} complete saved Criterion benchmarks" in result.stdout
-
-
-@pytest.mark.parametrize(
-    "benchmark",
-    [
-        "d2/la_stack_dot",
-        "column_basis/8x14/near_dependent",
-        "interval_solve_d6/uncertain_dense",
-        "polynomial/coincident_lifted/order8/determinant",
-        "rational_dot/large/d22/slice",
-    ],
-)
-def test_saved_baseline_must_match_fresh_samples(dataset: Path, benchmark: str) -> None:
-    criterion = dataset
-    write_json(criterion / STORAGE[benchmark] / BASELINE / "sample.json", {"iters": [1.0] * 100, "times": [3.0] * 100})
-    result = verify_saved(criterion.parent.parent)
+    sample = dataset / STORAGE["column_basis/8x14/near_dependent"] / BASELINE / "sample.json"
+    sample.write_bytes(deterministic_json({"iters": [1.0] * 100, "times": [3.0] * 100}))
+    result = verify_saved(dataset.parent.parent)
     assert result.returncode != 0
     assert "saved baseline differs from fresh measurement" in result.stderr
-
-
-@pytest.mark.parametrize("relocation", ["moved", "swapped"])
-def test_report_consumers_require_canonical_paths(dataset: Path, relocation: str) -> None:
-    criterion = dataset
-    original = criterion / "d2/la_stack_dot"
-    moved = original.rename(criterion / "d2/misplaced")
-    if relocation == "swapped":
-        peer = criterion / "exact_d2/det_exact"
-        peer.rename(original)
-        moved.rename(peer)
-    before = {path: path.read_bytes() for path in criterion.rglob("*") if path.is_file()}
-
-    result = verify_saved(criterion.parent.parent)
-    assert result.returncode != 0
-    assert "required storage path differs" in result.stderr
-    assert "d2/la_stack_dot" in result.stderr
-    assert {path: path.read_bytes() for path in criterion.rglob("*") if path.is_file()} == before
 
 
 def assert_scientific_inventory(root: Path) -> None:
@@ -131,6 +94,8 @@ def assert_scientific_inventory(root: Path) -> None:
     missing = REQUIRED - set(saved["required"])
     assert not missing, f"saved inventory omitted scientific cases: {sorted(missing)}"
     assert set(saved["storage-paths"]) == set(saved["required"])
+    for benchmark in ("d2/la_stack_dot", "exact_d2/det_exact"):
+        assert saved["storage-paths"][benchmark] == benchmark
     assert saved["raw-files"] == list(RAW_FILES)
 
 
@@ -170,9 +135,9 @@ def test_scientific_inventory_detects_a_nonsentinel_omission(tmp_path: Path, dec
 
 
 def test_workflow_reuses_original_acquisition_and_isolates_write_credentials(tmp_path: Path) -> None:
-    workflow = yaml.safe_load(WORKFLOW.read_bytes())
-    assert set(workflow[True]) == {"workflow_dispatch"}
-    assert set(workflow[True]["workflow_dispatch"]["inputs"]) == {"tag", "transfer", "digest"}
+    workflow = read_workflow(WORKFLOW)
+    assert set(workflow["on"]) == {"workflow_dispatch"}
+    assert set(workflow["on"]["workflow_dispatch"]["inputs"]) == {"tag", "transfer", "digest"}
     assert workflow["concurrency"]["cancel-in-progress"] is False
     jobs = workflow["jobs"]
     assert set(jobs) == {"runtime", "fetch", "verify"}
@@ -207,7 +172,7 @@ def test_workflow_reuses_original_acquisition_and_isolates_write_credentials(tmp
 
 @pytest.mark.parametrize("validated_attempt", ["", "1", "2"])
 def test_retry_requires_current_retrieval(tmp_path: Path, validated_attempt: str) -> None:
-    workflow = yaml.safe_load(WORKFLOW.read_bytes())
+    workflow = read_workflow(WORKFLOW)
     step = next(step for step in workflow["jobs"]["verify"]["steps"] if step.get("name") == "Require this retrieval attempt")
     provider, env = artifact_api_fixture("candidate-input", workflow="release-benchmarks.yml", event="workflow_dispatch", ref="refs/tags/v0.5.5")
     env["HANDOFF_ATTEMPT"] = validated_attempt

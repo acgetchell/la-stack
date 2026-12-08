@@ -241,7 +241,7 @@ build-release:
 
 # Verify Cargo.toml and the committed Cargo.lock are synchronized.
 cargo-lock-check:
-    {{ _run }} cargo metadata --locked --format-version 1 --no-deps > /dev/null
+    {{ _run }} cargo metadata --locked --format-version 1 > /dev/null
 
 # Generate, normalize, and rotate completed minor series with the pinned shared CLI.
 changelog: tools-check python-sync
@@ -744,16 +744,16 @@ tag-preview version *args:
 # Run library unit tests and default-feature doctests.
 test: test-unit test-doc
 
-# Run all Rust tests, doctests, and Python integration tests.
+# Run ordinary Rust tests, doctests, and Python integration tests. Use test-slow for release-only Rust tests.
 test-all: test-rust test-python
-    @echo "✅ All tests passed"
+    @echo "✅ Ordinary Rust tests, doctests, and Python tests passed"
 
 # Exercise the full exact benchmark harness in Criterion test mode.
 test-bench-exact: (bench-exact "--test")
 
 # Smoke-test deterministic inputs and configuration shared with benchmark suites.
 test-bench-inputs: tools-check
-    {{ _run }} cargo nextest run --workspace --profile ci --features bench,exact --test vs_linalg_inputs --test exact_bench_config --test column_basis --test rational_dot --test interval_solve --test polynomial_bench_inputs --verbose
+    {{ _run }} cargo nextest run --workspace --profile ci --features bench,exact --test angle_bench_inputs --test vs_linalg_inputs --test exact_bench_config --test column_basis --test rational_dot --test interval_solve --test polynomial_bench_inputs --verbose
 
 # Run default-feature Rust doctests.
 test-doc:
@@ -780,7 +780,7 @@ test-integration-compile: tools-check
 test-python *args: tools-check python-sync
     {{ semgrep_stack_limit }} {{ _run }} uv run --locked --no-sync pytest -q {{ _pytest_parallel }} --durations=20 "$@"
 
-# Run all runnable Rust tests and both doctest configurations.
+# Run ordinary Rust tests and both doctest configurations. Use test-slow for release-only tests.
 test-rust: test-rust-ci test-doc test-doc-exact
     @echo "✅ Rust tests passed"
 
@@ -888,9 +888,7 @@ validate-json: _ensure-jq
 
 # Validate external workflow and composite-action dependencies against the repository allowlist.
 workflow-allowlist-check: python-sync
-    uv run --locked research-repo-tools actions allowlist --policy .github/actions-allowlist.json .github/workflows
-    # Keep this allowlist scoped to workflows; Semgrep checks composite actions.
-    {{ semgrep_stack_limit }} uv run --locked --group dev semgrep --metrics off --error --strict --timeout 30 --config semgrep.yaml .github/actions
+    uv run --locked research-repo-tools actions allowlist --policy .github/actions-allowlist.json {{ _actions_inputs }}
 
 # Check YAML and CFF formatting and lint.
 yaml-check: yaml-fmt-check yaml-lint

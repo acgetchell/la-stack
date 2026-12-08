@@ -189,6 +189,20 @@ const fn rounded_product_bounds(
     }
 
     let relation = compare_product_with_rounded(left, right, rounded);
+    adjacent_bounds(rounded, relation, operation)
+}
+
+/// Enclose an exact result using its order relative to the rounded finite value.
+#[expect(
+    clippy::inline_always,
+    reason = "keep endpoint construction inline in the measured scalar multiplication path"
+)]
+#[inline(always)]
+const fn adjacent_bounds(
+    rounded: f64,
+    relation: i8,
+    operation: ArithmeticOperation,
+) -> Result<(f64, f64), LaError> {
     let (lower, upper) = if relation < 0 {
         (rounded.next_down(), rounded)
     } else if relation > 0 {
@@ -218,17 +232,7 @@ const fn rounded_quotient_bounds(
         return Err(LaError::interval_range_exhausted(operation));
     }
     let relation = compare_quotient_with_rounded(numerator, denominator, rounded);
-    let (lower, upper) = if relation < 0 {
-        (rounded.next_down(), rounded)
-    } else if relation > 0 {
-        (rounded, rounded.next_up())
-    } else {
-        (rounded, rounded)
-    };
-    if !lower.is_finite() || !upper.is_finite() {
-        return Err(LaError::interval_range_exhausted(operation));
-    }
-    Ok((canonical_zero(lower), canonical_zero(upper)))
+    adjacent_bounds(rounded, relation, operation)
 }
 
 impl Interval {
@@ -1106,9 +1110,8 @@ impl<const D: usize> IntervalMatrix<D> {
                         Ok(value) => value,
                         Err(error) => return Err(error),
                     };
-                    // The exact row operation cancels this entry identically
-                    // for every admitted system, despite interval dependency.
-                    rows[row][column] = Interval::ZERO;
+                    // The exact row operation cancels this entry in every
+                    // admitted system. Later pivots use only columns to its right.
                 }
                 row += 1;
             }

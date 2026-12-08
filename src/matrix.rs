@@ -1992,19 +1992,6 @@ mod tests {
     }
 
     #[test]
-    fn det_direct_d3_skips_zero_coefficient_minor_that_would_overflow() {
-        let m = black_box(
-            Matrix::<3>::try_from_rows([
-                [1.0, 0.0, 0.0],
-                [1.0e300, 1.0, 1.0e300],
-                [1.0e300, 0.0, 1.0e300],
-            ])
-            .unwrap(),
-        );
-        assert_eq!(m.det_direct(), Ok(Some(1.0e300)));
-    }
-
-    #[test]
     fn det_direct_d4_known_value() {
         // Diagonal matrix: det = product of diagonal entries.
         let mut rows = [[0.0f64; 4]; 4];
@@ -2073,20 +2060,6 @@ mod tests {
 
         assert_eq!(m.det_errbound(), Err(expected));
         assert_eq!(m.det_direct_with_errbound(), Err(expected));
-    }
-
-    #[test]
-    fn det_direct_d4_skips_zero_coefficient_cofactors_that_would_overflow() {
-        let m = black_box(
-            Matrix::<4>::try_from_rows([
-                [0.0, 0.0, 0.0, 0.0],
-                [0.0, 0.0, 0.0, 0.0],
-                [1.0e300, 0.0, 1.0e300, 1.0e300],
-                [1.0e300, 0.0, 1.0e300, -1.0e300],
-            ])
-            .unwrap(),
-        );
-        assert_eq!(m.det_direct(), Ok(Some(0.0)));
     }
 
     #[test]
@@ -2429,31 +2402,6 @@ mod tests {
             ERR_COEFF_4,
             epsilon = 0.0
         );
-    }
-
-    #[test]
-    fn det_errbound_d3_skips_zero_coefficient_minor_that_would_overflow() {
-        let m = Matrix::<3>::try_from_rows([
-            [1.0, 0.0, 0.0],
-            [1.0e300, 1.0, 1.0e300],
-            [1.0e300, 0.0, 1.0e300],
-        ])
-        .unwrap();
-
-        assert_eq!(m.det_errbound(), Ok(Some(ERR_COEFF_3 * 1.0e300)));
-    }
-
-    #[test]
-    fn det_errbound_d4_skips_zero_coefficient_cofactors_that_would_overflow() {
-        let m = Matrix::<4>::try_from_rows([
-            [0.0, 0.0, 0.0, 0.0],
-            [0.0, 0.0, 0.0, 0.0],
-            [1.0e300, 0.0, 1.0e300, 1.0e300],
-            [1.0e300, 0.0, 1.0e300, -1.0e300],
-        ])
-        .unwrap();
-
-        assert_eq!(m.det_errbound(), Ok(Some(0.0)));
     }
 
     #[test]

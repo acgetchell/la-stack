@@ -65,7 +65,6 @@ fn rational_determinant_gaussian<const D: usize>(mut rows: [[BigRational; D]; D]
             {
                 *entry -= &factor * pivot_entry;
             }
-            row_entries[pivot_col] = zero.clone();
         }
     }
 

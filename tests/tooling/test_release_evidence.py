@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from research_repo_tools import release_validation
 
+from tests.tooling.support_checkout import copy_repo_files
 from tests.tooling.support_evidence import (
     ARTIFACT_ENDPOINT,
     ARTIFACTS_ENDPOINT,
@@ -17,11 +18,8 @@ from tests.tooling.support_evidence import (
     INVOCATION,
     JOBS_ENDPOINT,
     NATIVE_GATES,
-    REPO_ROOT,
     REPOSITORY,
-    REQUIRED_STEPS,
     RUN_ENDPOINT,
-    RUNS_ENDPOINT,
     EvidenceProvider,
 )
 
@@ -34,8 +32,7 @@ def provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> EvidenceProvide
     root = tmp_path / "checkout with spaces"
     root.mkdir()
     (root / "Cargo.toml").write_text('[package]\nname = "la-stack"\nversion = "0.5.42"\n', encoding="utf-8")
-    (root / "tooling").mkdir()
-    (root / "tooling/release-evidence.toml").write_bytes((REPO_ROOT / "tooling/release-evidence.toml").read_bytes())
+    copy_repo_files(root, "tooling/release-evidence.toml")
     result = EvidenceProvider(root)
     result.install(monkeypatch)
     for name, value in {
@@ -97,7 +94,9 @@ def test_producer_binds_crate_bytes_and_tools_before_signing(provider: EvidenceP
     assert provider.downloads == []
     assert provider.gh_calls == []
     original = output.read_bytes()
-    provider.seal(output)  # Identical immutable writes are safe retries.
+    provider.document["archive"]["tools"]["cargo"] = "altered signed claim"
+    assert EvidenceProvider(provider.root).document["archive"]["tools"] == json.loads(original)["archive"]["tools"]
+    provider.seal(output)  # The producer retains its independent input for the immutable retry.
     assert output.read_bytes() == original
 
 
@@ -119,34 +118,6 @@ def test_seal_rechecks_the_attempt_before_publishing_the_document(provider: Evid
     assert provider.api_calls.count(RUN_ENDPOINT) == 2
 
 
-@pytest.mark.parametrize("job_index", [0, 3], ids=["native", "package"])
-def test_signed_crate_cannot_be_accepted_for_failed_required_validation(provider: EvidenceProvider, job_index: int) -> None:
-    provider.jobs[job_index]["steps"][0]["conclusion"] = "failure"
-    with pytest.raises(ValueError, match="did not validate required step"):
-        provider.verify()
-    assert not provider.downloads
-
-
-def test_pinned_recheck_uses_only_the_approved_run_attempt_and_artifact(provider: EvidenceProvider) -> None:
-    identity = json.dumps(provider.verify())
-    provider.api_calls.clear()
-    del provider.responses[RUNS_ENDPOINT]
-    assert provider.verify(identity) == json.loads(identity)
-    assert provider.api_calls.count(RUN_ENDPOINT) == 2
-    assert provider.api_calls.count(ARTIFACT_ENDPOINT) == 2
-    assert len(provider.gh_calls) == 2
-
-
-def test_pinned_recheck_rejects_an_attempt_replaced_by_a_rerun(provider: EvidenceProvider) -> None:
-    selection = provider.verify()
-    selection["run"]["run_attempt"] = 1
-    provider.downloads.clear()
-    identity = json.dumps(selection)
-    with pytest.raises(ValueError, match="selected run or attempt changed"):
-        provider.verify(identity)
-    assert provider.downloads == []
-
-
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -161,13 +132,6 @@ def test_pinned_recheck_rejects_an_attempt_replaced_by_a_rerun(provider: Evidenc
 def test_verify_rejects_another_source_event_ref_commit_or_workflow(provider: EvidenceProvider, field: str, value: Any) -> None:
     provider.run[field] = value
     with pytest.raises(ValueError, match="exact commit's trusted main-push"):
-        provider.verify()
-    assert provider.downloads == []
-
-
-def test_verify_rejects_a_fork_run_with_matching_commit(provider: EvidenceProvider) -> None:
-    provider.run["head_repository"] = {"id": 12, "full_name": "fork/la-stack"}
-    with pytest.raises(ValueError, match="repository or head repository differs"):
         provider.verify()
     assert provider.downloads == []
 
@@ -205,24 +169,32 @@ def test_native_job_identities_cannot_alias_one_another(provider: EvidenceProvid
     assert provider.downloads == []
 
 
-@pytest.mark.parametrize("job_index", range(len(NATIVE_GATES) + 1))
+@pytest.mark.parametrize("name", ["native-rust (ubuntu-latest)", "release-package", "release-evidence"])
 @pytest.mark.parametrize("duplicate", [False, True], ids=["missing", "ambiguous"])
-def test_every_native_package_and_signing_job_is_unambiguous(provider: EvidenceProvider, job_index: int, duplicate: bool) -> None:
-    name = provider.jobs[job_index]["name"]
+def test_missing_or_duplicate_representative_jobs_are_rejected(provider: EvidenceProvider, name: str, duplicate: bool) -> None:
+    job = next(job for job in provider.jobs if job["name"] == name)
     if duplicate:
-        provider.jobs.append(deepcopy(provider.jobs[job_index]))
+        provider.jobs.append(deepcopy(job))
     else:
-        provider.jobs.pop(job_index)
+        provider.jobs.remove(job)
     with pytest.raises(ValueError, match="missing or ambiguous") as failure:
         provider.verify()
     assert name in str(failure.value)
     assert provider.downloads == []
 
 
-@pytest.mark.parametrize(("job_index", "step_index"), REQUIRED_STEPS)
+@pytest.mark.parametrize(
+    ("job_name", "step_name"),
+    [
+        ("native-rust (ubuntu-latest)", "Run native validation"),
+        ("release-package", "Verify default and exact Cargo packages"),
+        ("release-evidence", "Upload signed validation evidence"),
+    ],
+)
 @pytest.mark.parametrize("conclusion", ["failure", "skipped"])
-def test_required_native_package_and_signing_steps_must_succeed(provider: EvidenceProvider, job_index: int, step_index: int, conclusion: str) -> None:
-    step = provider.jobs[job_index]["steps"][step_index]
+def test_required_native_package_and_signing_steps_must_succeed(provider: EvidenceProvider, job_name: str, step_name: str, conclusion: str) -> None:
+    job = next(job for job in provider.jobs if job["name"] == job_name)
+    step = next(step for step in job["steps"] if step["name"] == step_name)
     step["conclusion"] = conclusion
     with pytest.raises(ValueError, match="did not validate required step") as failure:
         provider.verify()

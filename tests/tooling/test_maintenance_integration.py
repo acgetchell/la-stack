@@ -19,8 +19,10 @@ from research_repo_tools import action_updates, semgrep_tool
 from research_repo_tools.cli import main
 from research_repo_tools.just_inspect import dry_run, inspect_justfile
 from research_repo_tools.process import run_command
+from research_repo_tools.release_metadata import read_package_info
+from research_repo_tools.selection import select_files
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+from tests.tooling.support_checkout import REPO_ROOT, copy_repo_files
 
 
 @pytest.fixture
@@ -32,7 +34,7 @@ def actions_consumer(tmp_path: Path) -> Path:
 
 def actions_arguments(recipe: str, *extra: str) -> list[str]:
     """Exercise the installed Just parser before invoking the shared CLI."""
-    command = shlex.split(dry_run(REPO_ROOT, recipe, list(extra)).stderr)
+    command = shlex.split(dry_run(REPO_ROOT, recipe, extra).stderr)
     if recipe == "update-actions":
         assert "positional-arguments" in inspect_justfile(REPO_ROOT).recipes[recipe]["attributes"]
         assert command.pop() == "$@"
@@ -55,7 +57,8 @@ def test_offline_actions_check_rejects_partial_coupled_bumps_without_writes(
         details = filename, identity
         path = actions_consumer / ".github" / filename
         source = path.read_text(encoding="utf-8")
-        source, count = re.subn(rf"({re.escape(identity)}@)[0-9a-f]{{40}} # v[0-9.]+", rf"\g<1>{'a' * 40} # v99.0.0", source, count=1)
+        # Keep the tag intact. A one-off subaction must still match the reviewed commit.
+        source, count = re.subn(rf"({re.escape(identity)}@)[0-9a-f]{{40}}", rf"\g<1>{'a' * 40}", source, count=1)
         assert count == 1
         path.write_text(source, encoding="utf-8", newline="\n")
     arguments = actions_arguments("actions-check")
@@ -78,6 +81,9 @@ def test_actions_updater_uses_the_checked_scope_and_keeps_allowlist_separate(act
     update = actions_arguments("update-actions", *([] if mode == "apply" else [mode]))
     assert check[2:] == update[2 : len(check)]
     policy = tomllib.loads((actions_consumer / ".github/action-updates.toml").read_text(encoding="utf-8"))
+    reviewed = policy["consistency"]["releases"][0]
+    workflow = actions_consumer / ".github/workflows/codeql.yml"
+    workflow.write_text(workflow.read_text(encoding="utf-8").replace(reviewed["commit"], "b" * 40), encoding="utf-8", newline="\n")
     codeql = {tag for name, tag in policy["actions"].items() if name.startswith("github/codeql-action/")}
     assert len(codeql) == 1
     assert "latest" not in codeql
@@ -86,7 +92,13 @@ def test_actions_updater_uses_the_checked_scope_and_keeps_allowlist_separate(act
     def resolve(action: str, target: str, root: Path) -> tuple[str, str]:
         assert root == actions_consumer
         observed.add(action)
-        return "a" * 40, "v99.0.0" if target == "latest" else target
+        if target == "latest":
+            return "a" * 40, "v99.0.0"
+        assert action in reviewed["actions"]
+        assert target == reviewed["tag"]
+        commit = reviewed["commit"]
+        assert isinstance(commit, str)
+        return commit, target
 
     monkeypatch.setattr(action_updates, "resolve", resolve)
     before = snapshot(actions_consumer)
@@ -105,15 +117,18 @@ def test_actions_updater_uses_the_checked_scope_and_keeps_allowlist_separate(act
 @pytest.fixture
 def consumer(tmp_path: Path) -> Path:
     """Copy release inputs and real documentation, without live repository state."""
-    files = run_command("git", ["--no-pager", "ls-files", "-co", "--exclude-standard", "-z"], cwd=REPO_ROOT).stdout.split("\0")
-    metadata = {"Cargo.toml", "Cargo.lock", "pyproject.toml", "uv.lock", "CITATION.cff", ".python-version", "rust-toolchain.toml"}
-    for name in files:
-        source = REPO_ROOT / name
-        if not name or not source.is_file() or (source.suffix != ".md" and name not in metadata and name != "benches/comparison/Cargo.toml"):
-            continue
-        destination = tmp_path / name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, destination)
+    inputs = (
+        "*.md",
+        "Cargo.toml",
+        "Cargo.lock",
+        "benches/comparison/Cargo.toml",
+        "pyproject.toml",
+        "uv.lock",
+        "CITATION.cff",
+        ".python-version",
+        "rust-toolchain.toml",
+    )
+    copy_repo_files(tmp_path, *select_files(REPO_ROOT, include=inputs))
     return tmp_path
 
 
@@ -124,7 +139,7 @@ def snapshot(root: Path) -> dict[str, bytes]:
 
 def release_args(root: Path, *args: str) -> list[str]:
     """Prepare the next patch only in a disposable consumer."""
-    current = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    current = read_package_info(root, kind="cargo").version
     major, minor, patch = current.split(".")
     return ["--root", str(root), "release", "update", f"v{major}.{minor}.{int(patch) + 1}", "--previous-release", f"v{current}", "--date", "2026-10-01", *args]
 
@@ -201,8 +216,9 @@ def test_release_updates_preserve_new_complete_evidence_links_and_reports(consum
 def test_update_recipe_runs_the_installed_cli_with_preview_arguments(consumer: Path) -> None:
     """Execute the imported adapter with managed tools, skipping sync and gh lookup."""
     wrapper = consumer / "recipes.just"
+    shutil.copyfile(REPO_ROOT / "justfile", consumer / "justfile")
     wrapper.write_text(
-        f"set allow-duplicate-recipes\nimport '{(REPO_ROOT / 'justfile').as_posix()}'\npython-sync:\n\n_ensure-gh:\n",
+        "set allow-duplicate-recipes\nimport 'justfile'\npython-sync:\n\n_ensure-gh:\n",
         encoding="utf-8",
     )
     before = snapshot(consumer)
@@ -297,8 +313,7 @@ def test_python_update_uses_the_unified_environment() -> None:
 
 def test_semgrep_enforces_python_test_policies_at_the_relocated_path(tmp_path: Path) -> None:
     """Real production path filters still detect violations and allow compliant cases."""
-    shutil.copyfile(REPO_ROOT / ".semgrepignore", tmp_path / ".semgrepignore")
-    shutil.copyfile(REPO_ROOT / "semgrep.yaml", tmp_path / "semgrep.yaml")
+    copy_repo_files(tmp_path, ".semgrepignore", "semgrep.yaml")
     target = tmp_path / "tests/tooling/test_policy.py"
     target.parent.mkdir(parents=True)
     shutil.copyfile(REPO_ROOT / "tests/semgrep/scripts/tests/python_exceptions.py", target)

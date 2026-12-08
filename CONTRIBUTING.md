@@ -322,8 +322,8 @@ every preparation and native job to succeed. Release evidence records the actual
 native jobs, their validation steps, and their OS labels.
 
 Preparation populates the managed compilation cache before the native jobs start.
-Ordinary setup caches only managed Cargo compilation by OS, architecture and exact
-tool declarations; exact-version tool installations are freshly verified. GitHub's
+Ordinary setup caches uv dependencies and managed Cargo compilation. The Cargo cache
+key includes the OS, architecture and exact tool declarations. Setup verifies each exact-version tool installation. GitHub's
 cache ref scopes separate PR entries from protected main. Release packaging and
 publication keep caches disabled. The shared local build cache defaults to the
 tooling home's `cargo-build/<host>/<Rust version>`; an absolute

@@ -334,7 +334,7 @@ fn faer_permutation_sign_handles_valid_cycle_parities() {
 }
 
 #[test]
-fn faer_permutation_sign_handles_large_permutations_without_allocation() {
+fn faer_permutation_sign_handles_large_transpositions() {
     let mut forward: [usize; 129] = std::array::from_fn(|index| index);
     forward.swap(127, 128);
     let permutation = PermRef::new_checked(&forward, &forward, forward.len());

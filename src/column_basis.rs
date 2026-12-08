@@ -7,6 +7,8 @@ use crate::{ArithmeticOperation, LaError, Tolerance};
 /// Numerical column selection for an `R`-row, `C`-column input.
 ///
 /// Created by [`column_basis`]. Both input dimensions remain part of the type.
+/// The result owns the indices selected for the original input and tolerance.
+/// After changing the matrix, call [`column_basis`] again to select its columns.
 /// The selected indices are unique, strictly increasing, and less than `C`;
 /// their count is at most `min(R, C)`. Storage is stack-backed, with capacity
 /// `R`. Neither the indices nor their count certify exact independence or rank.
@@ -117,7 +119,6 @@ pub const fn column_basis<const R: usize, const C: usize>(
                 // Partial pivoting bounds the multiplier by one. A nonzero
                 // accepted finite pivot makes division finite, even if it underflows.
                 let factor = work[row][col] / pivot;
-                work[row][col] = 0.0;
                 let mut trailing = col + 1;
                 while trailing < C {
                     let value = (-factor).mul_add(work[pivot_row][trailing], work[row][trailing]);

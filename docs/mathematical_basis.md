@@ -657,8 +657,10 @@ real system. A strictly positive separation proves that every corresponding
 real pivot is nonzero. Outward division encloses each multiplier, and outward
 multiply/subtract encloses each remaining coefficient and RHS after the exact
 row operation, using the [scalar interval guarantees](#outward-rounded-interval-expressions).
-The eliminated entry is set to exact zero: algebraically it is
-`a - (a/p)p = 0`, even though an independent interval evaluation would widen it.
+The eliminated coefficient is exactly zero in each real system because
+`a - (a/p)p = 0`. The solver leaves this zero implicit and never reads that
+slot again. Later pivots use columns to its right, and back substitution
+uses only the diagonal and upper triangle.
 Induction therefore preserves inclusion of every transformed real system.
 Nonzero pivots in every column prove nonsingularity; outward back substitution
 then encloses each exact solution component by reverse induction. All rounding
@@ -896,7 +898,8 @@ sum-of-squares recurrence. Its state represents the accumulated squared norm as
 `scale² × scaled_sum`. For each nonzero `|xᵢ|`, either `|xᵢ| / scale` is
 squared and accumulated, or a larger `|xᵢ|` becomes the new scale and the old
 sum is rescaled. Every squared ratio is therefore at most one, which avoids raw
-square overflow and scales all-subnormal vectors into a safe range \[15\].
+square overflow and scales all-subnormal vectors into a safe range. The two
+updates follow [LAPACK 3.8.0 `DLASSQ`](../REFERENCES.md#ref-22).
 
 Division, FMA, square root, and final rescaling still round in binary64. The
 method is deterministic for a fixed coordinate order but does not generally

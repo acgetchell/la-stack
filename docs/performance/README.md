@@ -2,10 +2,10 @@
 
 This directory preserves historical local measurement summaries across
 `just clean`. The retained v0.4.6 report and README chart used these inputs.
-The current v0.5.0-versus-v0.4.6 report and chart use shared complete-run evidence
-under [`docs/performance-runs/`](../performance-runs/README.md). New measurements
-use that complete-run format; the [Benchmarking guide](../BENCHMARKING.md)
-owns the current workflow.
+The v0.5.0-versus-v0.4.6 comparison was the first to use shared complete-run
+evidence. The [complete-run index](../performance-runs/README.md) links to the
+latest acquisition. The [Benchmarking guide](../BENCHMARKING.md) describes how
+to reproduce it.
 
 ## Contents
 
@@ -63,9 +63,10 @@ measurements reused by the report can have only a baseline measurement.
 
 These CSVs support comparisons of recorded point estimates and intervals.
 Recomputing Criterion statistics requires the raw samples, which are not stored
-here. The GitHub release workflow separately publishes full raw Criterion
-archives from its hosted runner; those are a different measurement environment
-and do not substitute for local results.
+here. For these legacy releases, a hosted runner acquired separate raw Criterion
+samples. Current releases publish the archive from the accepted local acquisition.
+Consult the [complete-run evidence](../performance-runs/README.md) for its source
+and host.
 
 ## Historical availability
 

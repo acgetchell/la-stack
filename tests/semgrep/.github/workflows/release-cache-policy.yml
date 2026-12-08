@@ -48,6 +48,20 @@ jobs:
         # ruleid: la-stack.github-actions.release-no-dependency-cache
         uses: ./.github/actions/setup-tools
 
+      - name: Cache disabled for release verification
+        # ok: la-stack.github-actions.release-no-dependency-cache
+        uses: ./.github/actions/setup-tools
+        with:
+          cache: "false"
+          tool: cargo
+
+      - name: Cache enabled for release verification
+        # ruleid: la-stack.github-actions.release-no-dependency-cache
+        uses: ./.github/actions/setup-tools
+        with:
+          cache: "true"
+          tool: cargo
+
       # ok: la-stack.github-actions.release-no-dependency-cache
       - uses: ./.github/actions/setup-tools
         with:

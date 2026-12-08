@@ -1,18 +1,17 @@
 """Consumer policy and authored history against the installed published CLI."""
 
-import shutil
 import tomllib
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from research_repo_tools.cli import main
 from research_repo_tools.just_inspect import dry_run, inspect_justfile
-from research_repo_tools.process import run_command
+
+from tests.tooling.support_checkout import REPO_ROOT as ROOT, copy_repo_files, fixture_git
 
 if TYPE_CHECKING:
-    import pytest
+    from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+    import pytest
 
 
 def test_consumer_changelog_policy_uses_the_shared_formatter() -> None:
@@ -31,15 +30,12 @@ def test_consumer_changelog_policy_uses_the_shared_formatter() -> None:
 
 def test_consumer_generation_preserves_an_authored_dependency_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise the installed CLI with la-stack's actual formatter and policy."""
-    for name in ("pyproject.toml", "changelog-rumdl.toml", ".python-version", "rust-toolchain.toml"):
-        shutil.copyfile(ROOT / name, tmp_path / name)
-    run_command("git", ["--no-pager", "init", "--quiet"], cwd=tmp_path)
-    for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid"), ("commit.gpgsign", "false"), ("tag.gpgsign", "false")):
-        run_command("git", ["--no-pager", "config", key, value], cwd=tmp_path)
-    run_command("git", ["--no-pager", "commit", "--quiet", "--allow-empty", "-m", "feat: initial history"], cwd=tmp_path)
-    run_command("git", ["--no-pager", "tag", "v0.4.5"], cwd=tmp_path)
+    copy_repo_files(tmp_path, "pyproject.toml", "changelog-rumdl.toml", ".python-version", "rust-toolchain.toml")
+    fixture_git(tmp_path, "init", "--quiet")
+    fixture_git(tmp_path, "commit", "--quiet", "--allow-empty", "-m", "feat: initial history")
+    fixture_git(tmp_path, "tag", "v0.4.5")
     note = "Read [release notes](https://github.com/astral-sh/ruff/compare/0.16.1...0.16.2) before changing `Vector<D>` checks."
-    run_command("git", ["--no-pager", "commit", "--quiet", "--allow-empty", "-m", f"chore(deps-dev): bump ruff\n\n{note}"], cwd=tmp_path)
+    fixture_git(tmp_path, "commit", "--quiet", "--allow-empty", "-m", f"chore(deps-dev): bump ruff\n\n{note}")
     (tmp_path / "CHANGELOG.md").write_text("# Changelog\n\n## [0.4.5] - 2000-01-02\n\n- Historical date.\n", encoding="utf-8")
     citation = tmp_path / "CITATION.cff"
     citation.write_text('version: "0.4.6"\ndate-released: 2000-02-29\n', encoding="utf-8")
@@ -63,6 +59,11 @@ def test_consumer_recipes_and_retained_history(capsys: pytest.CaptureFixture[str
     recipes = inspect_justfile(ROOT)
     assert recipes.aliases == {}
     assert "changelog-release" in recipes.recipes
+    implicit = dry_run(ROOT, "changelog-release", ["v0.5.1"]).stderr
+    explicit = dry_run(ROOT, "changelog-release", ["v0.5.1", "2000-02-29"]).stderr
+    assert "changelog generate --tag 'v0.5.1'" in implicit
+    assert "--date" not in implicit
+    assert "changelog generate --tag 'v0.5.1' --date '2000-02-29'" in explicit
     result = dry_run(ROOT, "changelog-preview", ["--tag", "v0.4.7", "--date", "2026-10-09"])
     assert 'research-repo-tools changelog generate --dry-run "$@"' in result.stderr
     assert main(["--root", str(ROOT), "changelog", "check"]) == 0
