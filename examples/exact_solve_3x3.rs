@@ -1,15 +1,13 @@
 #![forbid(unsafe_code)]
 
-//! Exact linear system solve for a near-singular 3×3 system.
+//! Solve a nearly singular 3×3 system with [`Matrix::solve_exact`].
 //!
-//! This example demonstrates `solve_exact()` and [`ExactF64Conversion`]. The
-//! solve uses arbitrary-precision rational arithmetic to compute a solution
-//! exact for the stored binary64 inputs, even when the f64 LU solve is wildly
-//! inaccurate. `try_to_f64()` only succeeds when every exact component is
-//! exactly representable as `f64`, while
-//! `to_rounded_f64()` explicitly opts into nearest-even rounding.
+//! Compare the numerical LU solution with the exact solution for the stored
+//! binary64 inputs. [`ExactF64Conversion::try_to_f64`] requires every component
+//! to be exactly representable. [`ExactF64Conversion::to_rounded_f64`] allows
+//! nearest-even rounding.
 //!
-//! Run with: `cargo run --features exact --example exact_solve_3x3`
+//! Run `cargo run --locked --features exact --example exact_solve_3x3`.
 
 use la_stack::prelude::*;
 

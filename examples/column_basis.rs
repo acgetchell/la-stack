@@ -1,9 +1,12 @@
 #![forbid(unsafe_code)]
 
-//! Select a provisional column basis from a rectangular matrix.
+//! Select columns from a rectangular matrix with [`column_basis`].
 //!
-//! See the [exact certification workflow](https://docs.rs/la-stack/latest/la_stack/guide/exact/index.html#exact-reductions-and-provisional-column-selection)
-//! for applications that need a proof about the selected minor.
+//! The result gives a provisional numerical rank. See the
+//! [exact certification workflow](https://docs.rs/la-stack/latest/la_stack/guide/exact/index.html#exact-reductions-and-provisional-column-selection)
+//! when you need a proof about the selected minor.
+//!
+//! Run `cargo run --locked --example column_basis`.
 
 use std::array::from_fn;
 

@@ -5,6 +5,7 @@
 use std::hint::black_box;
 
 use criterion::Criterion;
+
 use la_stack::{Vector, VectorAngle};
 
 #[path = "common/angle.rs"]

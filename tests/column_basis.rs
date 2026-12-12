@@ -5,8 +5,9 @@
 use core::assert_matches;
 use std::{array::from_fn, hint::black_box};
 
-use la_stack::prelude::*;
 use pastey::paste;
+
+use la_stack::prelude::*;
 
 fn tolerance(value: f64) -> Tolerance {
     Tolerance::try_new(value).unwrap()
@@ -65,6 +66,18 @@ fn tall_wide_and_deficient_shapes() {
         column_basis(&deficient, tolerance(0.0)).unwrap().columns(),
         &[0]
     );
+}
+
+#[test]
+fn selected_columns_belong_to_the_basis_snapshot() {
+    let mut rows = [[1.0, 0.0]];
+    let basis = column_basis(&rows, tolerance(0.0)).unwrap();
+    let selected = basis.columns();
+
+    rows[0].swap(0, 1);
+    let updated = column_basis(&rows, tolerance(0.0)).unwrap();
+    assert_eq!(selected, &[0]);
+    assert_eq!(updated.columns(), &[1]);
 }
 
 #[test]
@@ -158,6 +171,24 @@ fn all_input_cells_are_validated_before_early_rank_completion() {
 }
 
 #[test]
+fn only_exact_zeros_skip_trailing_updates() {
+    // A tiny multiplier below the pivot tolerance still produces a residual
+    // near four when multiplied by the largest finite entry.
+    for (entry, expected) in [
+        (0.0, [0, 2]),
+        (-0.0, [0, 2]),
+        (f64::MIN_POSITIVE, [0, 1]),
+        (-f64::MIN_POSITIVE, [0, 1]),
+    ] {
+        let rows = [[1.0, f64::MAX, 0.0], [entry, -0.0, 1.0]];
+        assert_eq!(
+            column_basis(&rows, tolerance(0.5)).unwrap().columns(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn nonfinite_updates_report_work_cell_and_preserve_input() {
     let rows = [[1.0, f64::MAX], [-1.0, f64::MAX]];
     assert_matches!(
@@ -204,7 +235,7 @@ fn affine_shared_face<const R: usize, const C: usize>() {
     // Their affine independence is analytical; the selected minor is ±1.
     let rows: [[f64; C]; R] =
         from_fn(|r| from_fn(|c| f64::from(c == C - 1 || (r > 0 && c == r - 1))));
-    let expected: Vec<_> = (0..R - 1).chain([C - 1]).collect();
+    let expected = from_fn::<_, R, _>(|i| if i + 1 == R { C - 1 } else { i });
     let basis = column_basis(&rows, tolerance(1e-12)).unwrap();
     assert_eq!(basis.rank(), R);
     assert_eq!(basis.columns(), expected);
@@ -233,7 +264,7 @@ fn simplex_constraints<const R: usize, const C: usize>() {
         })
     });
     let basis = column_basis(&rows, tolerance(1e-12)).unwrap();
-    assert_eq!(basis.columns(), (0..R).collect::<Vec<_>>());
+    assert_eq!(basis.columns(), from_fn::<_, R, _>(|i| i));
     #[cfg(feature = "exact")]
     certify_full_row_rank(&rows, &basis);
 }

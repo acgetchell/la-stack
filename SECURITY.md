@@ -100,12 +100,12 @@ advisories or release notes unless anonymity is requested.
 
 This project uses GitHub CodeQL, Dependabot security updates, secret scanning
 with push protection, `cargo audit`, zizmor, Clippy SARIF analysis, and
-repository-owned Semgrep rules.
+shared and repository-specific Semgrep rules.
 
 `just security` adds shared OSV dependency auditing and Gitleaks scans of reachable
 Git history and current tracked/nonignored files. Both use declared managed
 binaries installed by shared setup and retain redacted JSON/SARIF reports under
-`target/security`. See the [contributor workflow](CONTRIBUTING.md#getting-started)
+`target/security`. See the [contributor workflow](https://github.com/acgetchell/la-stack/blob/main/CONTRIBUTING.md#getting-started)
 for the separate scan commands and prerequisites.
 
 ### Historical identifier false positive
@@ -123,7 +123,7 @@ and compatibility overrides live in `pyproject.toml`; `uv.lock` retains patched
 PyJWT 2.15.1 with its crypto dependencies and Base64URL padding fix. Validate
 native Semgrep scans when changing the scanner or lock.
 
-Semgrep 1.188.0 requires MCP 1.29.0, which is affected by
+The locked Semgrep release requires MCP 1.29.0, which is affected by
 [GHSA-84m7-p3x7-pcfv](https://github.com/advisories/GHSA-84m7-p3x7-pcfv).
 The root environment overrides that pin with `mcp==1.30.0`, retaining
 the patched 1.x API. Remove the override when a released Semgrep dependency
@@ -132,9 +132,8 @@ OpenTelemetry API and compatible SDK, exporter and instrumentation versions.
 
 `just audit` checks the root Python lockfile directly, independently of GitHub's
 dependency-graph ingestion and alert state.
-The root overrides select Python 3.15 Windows wheels. Local and hosted scans cap
-an unlimited Linux stack until [Semgrep #11979](https://github.com/semgrep/semgrep/issues/11979)
-is fixed.
+Semgrep selects `pywin32` on Windows. Consumer tests check that the lock includes
+a matching Python 3.15 wheel.
 
 ### Numerical logging false positives
 

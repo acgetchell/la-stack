@@ -2,7 +2,7 @@
 
 //! Finite tolerance values used by numerical predicates and factorizations.
 
-use crate::LaError;
+use crate::{InvalidToleranceReason, LaError};
 
 /// Finite, non-negative tolerance used by numerical predicates and factorizations.
 ///
@@ -12,6 +12,32 @@ use crate::LaError;
 ///
 /// This is the crate-wide tolerance contract: raw negative, NaN, and infinite
 /// values are rejected with [`LaError::InvalidTolerance`] at construction time.
+///
+/// # Examples
+/// [`Matrix::lu`](crate::Matrix::lu) accepts only pivots strictly above the absolute threshold.
+///
+/// ```
+/// use la_stack::prelude::*;
+///
+/// # fn main() -> Result<(), LaError> {
+/// let a = Matrix::try_from_rows([[0.125]])?;
+/// let threshold = Tolerance::try_new(0.125)?;
+/// core::assert_matches!(
+///     a.lu(threshold),
+///     Err(LaError::Singular { reason: SingularityReason::Numerical { .. }, .. })
+/// );
+/// assert_eq!(a.lu(Tolerance::try_new(0.0)?)?.det()?, 0.125);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Factorizations require a checked tolerance even when the raw value is valid.
+///
+/// ```compile_fail,E0308
+/// use la_stack::Matrix;
+///
+/// let _ = Matrix::<2>::identity().lu(1e-12);
+/// ```
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tolerance {
@@ -47,11 +73,14 @@ impl Tolerance {
     /// value. Both signed-zero representations are accepted and preserved.
     #[inline]
     pub const fn try_new(value: f64) -> Result<Self, LaError> {
-        if value >= 0.0 && value.is_finite() {
-            Ok(Self::new_unchecked(value))
+        let reason = if !value.is_finite() {
+            InvalidToleranceReason::NotFinite
+        } else if value < 0.0 {
+            InvalidToleranceReason::Negative
         } else {
-            Err(LaError::invalid_tolerance(value))
-        }
+            return Ok(Self::new_unchecked(value));
+        };
+        Err(LaError::InvalidTolerance { value, reason })
     }
 
     /// Return the raw finite, non-negative tolerance value.
@@ -85,8 +114,7 @@ impl Tolerance {
 /// use la_stack::prelude::*;
 ///
 /// # fn main() -> Result<(), LaError> {
-/// let lu = Matrix::<2>::identity().lu(DEFAULT_SINGULAR_TOL)?;
-/// assert_eq!(lu.det()?, 1.0);
+/// assert_eq!(Matrix::<2>::identity().lu(DEFAULT_SINGULAR_TOL)?.det()?, 1.0);
 /// # Ok(())
 /// # }
 /// ```
@@ -99,7 +127,6 @@ mod tests {
     use approx::assert_abs_diff_eq;
 
     use super::*;
-    use crate::InvalidToleranceReason;
 
     #[test]
     fn default_singular_tol_is_expected() {

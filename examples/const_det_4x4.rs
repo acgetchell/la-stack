@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
-//! Compile-time 4×4 determinant via `det_direct()`.
+//! Evaluate a 4×4 determinant at compile time with [`Matrix::det_direct`].
 //!
-//! Because `det_direct` is a `const fn` (Rust 1.94+), the determinant is
-//! evaluated entirely at compile time — zero runtime cost.
+//! The `DET` constant preserves both construction and arithmetic errors.
+//! The program checks the result against an integer cofactor expansion.
+//!
+//! Run `cargo run --locked --example const_det_4x4`.
 
 use la_stack::prelude::*;
 

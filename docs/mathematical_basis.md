@@ -19,6 +19,7 @@
   - [Interval linear solves](#interval-linear-solves)
   - [LDLT without pivoting](#ldlt-without-pivoting)
   - [LU with partial pivoting](#lu-with-partial-pivoting)
+  - [Matrix infinity norm and symmetry tolerance](#matrix-infinity-norm-and-symmetry-tolerance)
   - [Outward-rounded interval expressions](#outward-rounded-interval-expressions)
     - [Scalar arithmetic and finite bounds](#scalar-arithmetic-and-finite-bounds)
     - [Division and reciprocals](#division-and-reciprocals)
@@ -56,8 +57,8 @@ Reference numbers point to [REFERENCES.md](../REFERENCES.md).
 | General floating solve | `lu(tol)` then `solve` | Approximate; absolute pivot policy |
 | Positive-definite floating solve | `ldlt(tol)` then `solve` | Exact symmetry; computed pivots must exceed tolerance; success is not a certificate |
 | Floating determinant, any `D` | `det` | No certified bound; zero is not exact singularity |
-| `D ≤ 4` error-bounded determinant/sign test | `det_direct_with_errbound` | Sign is certified when estimate magnitude exceeds bound; otherwise inconclusive |
-| Derived-expression determinant sign through `D ≤ 7` | `IntervalMatrix::det_sign` | Outward-rounded proof; overlap with zero is explicitly inconclusive |
+| `D ≤ 4` determinant sign filter | `det_direct_with_errbound` then `certified_nonzero_sign` | The estimated magnitude must exceed the bound. An inconclusive result leaves singularity undecided |
+| Derived-expression determinant sign through `D ≤ 7` | `IntervalMatrix::det_sign` | `[0, 0]` proves zero. Other enclosures containing zero are inconclusive |
 | Solution sets with uncertain coefficients or RHS | `IntervalMatrix::solve` | Every admitted exact-real solution is enclosed on success; zero-containing pivots are inconclusive |
 | Exact determinant sign | `det_sign_exact` | Exact for stored binary64 entries |
 | Exact determinant value or solve | `det_exact`, `solve_exact` | Exact for represented inputs |
@@ -109,7 +110,7 @@ preserving those operation contracts and each algorithm's documented evaluation
 order; it does not mean exact real arithmetic or a universal bitwise
 reproducibility guarantee across all platforms and library functions.
 Rust's algebraic floating-point operations are not used. The
-[validation decision](validation/algebraic-floating-point.md) records why their
+[validation decision](https://github.com/acgetchell/la-stack/blob/main/docs/validation/algebraic-floating-point.md) records why their
 measured speedups do not justify changed overflow behavior or unsupported
 numerical guarantees.
 
@@ -140,7 +141,7 @@ error bounds. This includes plain `Vector::dot`, Euclidean and squared norms,
 matrix norms, factorizations, and solves. Some kernels use FMA to reduce rounding
 steps, but that does not make them exact.
 
-The [validation index](validation/README.md#arithmetic-contracts-and-evidence)
+The [validation index](https://github.com/acgetchell/la-stack/blob/main/docs/validation/README.md#arithmetic-contracts-and-evidence)
 connects these arithmetic contracts to independent tests and retained studies.
 
 ## Tolerances and typed errors
@@ -198,8 +199,16 @@ zero, standard floating-point reduction analysis gives [9-11]
 |estimate - exact value| ≤ γₙ Σⱼ |aⱼbⱼ|,
 ```
 
-with `n = D` for a dot product and `n = 2D` for the affine difference. The
-implementation constructs an upper bound on the magnitude sum. A first nonzero
+with `n = D` for a dot product and `n = 2D` for the affine difference, provided
+`n·u < 1`. This includes an exact FMA value just below the smallest normal
+that rounds up to it. For a normal rounded result `s`, half the larger
+adjacent spacing is at most `u |s|` (use `2^1024` as the next magnitude
+beyond `f64::MAX`). Thus the exact FMA value is `s(1 + δ)`
+with `|δ| ≤ u`. An exact zero uses `δ = 0`. Expanding the recurrence therefore
+multiplies each term by at most `n` reciprocal factors `1/(1 + δ)`. Their
+product differs from one by at most `(1 - u)^(-n) - 1 ≤ γₙ`.
+
+The implementation constructs an upper bound on the magnitude sum. A first nonzero
 product with a unit (`±1`) multiplier is exact; otherwise the rounded product
 moves up one representable value. This conservative step avoids computing a
 rounding residual for the magnitude bound. Subsequent products enter the bound
@@ -242,10 +251,12 @@ product or estimate FMA in the subnormal range, an invalid `γₙ`, or finite-ra
 exhaustion in proof-only arithmetic returns `Ok(None)`. This is inconclusive
 evidence, not equality. A non-finite estimate FMA returns `LaError::NonFinite`
 with the failing reduction index and operation. A returned
-`ScalarWithErrorBound` can certify a sign or threshold comparison from its
-lower/upper endpoints; overlap requires an exact fallback that reconstructs the
-same expression over the original inputs. The certificate is a roundoff bound
-for this arithmetic tree, not a numerical tolerance chosen by the caller.
+`ScalarWithErrorBound` encloses the exact result in `[l, u]`. For a threshold
+in `[a, b]`, `certified_greater_than` proves strict inequality when `l > b`
+and rules it out when `u ≤ a`. The second case includes equality. Otherwise
+the comparison is inconclusive. An exact fallback must reconstruct the same
+expression and threshold from the original inputs. The certificate bounds
+roundoff in this arithmetic tree independently of any caller-chosen tolerance.
 
 ### Determinants and certified sign filtering
 
@@ -254,6 +265,8 @@ convention `det(Matrix::<0>) = 1`. `Matrix::det()` uses that path through `D = 4
 and zero-tolerance LU for `D ≥ 5`. The general `det()` result has no certified
 roundoff bound, and its LU fallback can report numerical singularity even when
 exact arithmetic over the stored entries would find a nonzero determinant.
+An uncertified estimate can have the wrong sign after cancellation or
+underflow. Use `det_sign_exact()` when the sign determines a decision.
 
 For `D = 0` and `D = 1`, `det_direct_with_errbound()` returns the exact direct
 determinant with a zero bound. For `D = 2..=4`, it can return a determinant
@@ -284,9 +297,10 @@ FMA evaluation trees and constants are derived for this crate rather than copied
 from that source. IEEE 754 and standard floating-point error analysis provide
 the arithmetic model \[9-11\].
 
-If `|determinant| > absolute_error_bound`, the sign is certified. Otherwise the
-filter is inconclusive; it does not prove that the matrix is singular. The API
-returns `Ok(None)` for `D ≥ 5` or when gradual underflow could invalidate the
+If `|determinant| > absolute_error_bound`, `certified_nonzero_sign()` returns
+the proven positive or negative sign. Otherwise it returns `None`, even at
+equality. This filter alone never classifies a matrix as singular.
+`det_direct_with_errbound()` returns `Ok(None)` for `D ≥ 5` or when gradual underflow could invalidate the
 relative-error model. A non-finite computed determinant or bound returns
 `LaError::NonFinite`.
 
@@ -317,7 +331,18 @@ The same count applies to the unsigned monomials of the permanent:
 
 Sharing the six 2×2 minors in the dense D=4 path changes reuse, not the number
 of rounding factors per monomial. Skipping zero coefficients in sparse paths
-can only remove terms and operations. The standard product-of-errors bound,
+can only remove terms and operations.
+
+For upper or lower triangular matrices of order three or four, the sole
+potentially nonzero monomial is the diagonal product. Its magnitude also
+gives the permanent of the absolute entries. Both trees use the same
+[range-checked product](#scaled-determinant-products), with at most `D - 1`
+rounded multiplications or one rounding of the exact product. This fits the
+same path lengths and error analysis. A zero diagonal entry proves an exact
+zero. A nonzero product rounded to zero or a subnormal cannot obtain a
+certificate, nor can a nonzero bound that underflows.
+
+The standard product-of-errors bound,
 `|Π(1 + δ_j) - 1| ≤ γ_k`, with `γ_k = kε / (1 - kε)`, therefore gives \[11\]
 
 ```text
@@ -421,17 +446,22 @@ while avoiding determinant factors not needed by the solution. Integer bit
 lengths remain input-dependent. No rounding is introduced, including for
 ill-conditioned inputs.
 
-`det_sign_exact()` first attempts the certified binary64 filter for `D ≤ 4` and
-falls back to exact integer arithmetic when the filter is inconclusive. It
-returns the exact determinant sign for every finite stored matrix. `det_exact()`
+With `exact` enabled, `det_sign_exact()` applies the same `certified_nonzero_sign()`
+test for `D ≤ 4`. An unavailable bound, an inconclusive sign, or filter overflow
+triggers exact integer arithmetic. For `D ≥ 5` it uses integer arithmetic directly.
+The result is the exact sign for every finite stored matrix. `det_exact()`
 and `solve_exact()` return values exact for the stored `A` and `b`, subject to
 their documented scale and singularity errors.
 
-Strict `*_exact_f64` conversions succeed only when the exact result already has
-an exactly representable finite binary64 value. `RequiresRounding` means a
-finite output exists only after rounding; `NotFinite` means even the rounded
-result cannot be finite. The explicit rounded conversions use round-to-nearest,
-ties-to-even \[9-10\]. A nonzero exact value may consequently round to zero.
+`det_exact_f64()` and `ExactF64Conversion::try_to_f64()` succeed only for
+exactly representable finite binary64 results. `det_exact_rounded_f64()` and
+`ExactF64Conversion::to_rounded_f64()` use round-to-nearest, ties-to-even \[9-10\].
+A nonzero exact value may consequently round to zero.
+
+For the `RationalVector` returned by `solve_exact()`, each conversion reports
+the first failing component. `RequiresRounding` means that component has a
+finite rounded value. A rounded conversion of the same solution may still
+report `NotFinite` for a later component that overflows.
 
 ### Exact arithmetic over rational inputs
 
@@ -605,11 +635,16 @@ denominator. A carry can promote a subnormal to normal, advance the exponent,
 or overflow. At `f64::MAX + 2^970`, the tie rounds to infinity; at magnitude
 `2^-1075`, the tie rounds to signed zero \[9-10\].
 
+Strict conversion of an inexact dyadic with highest exponent 1023 uses the
+same integer rounding rule. A carry out of the 53-bit significand gives
+`NotFinite`. Without a carry, the error is `RequiresRounding`. This check uses
+the numerator directly even when it shares factors with the raw denominator.
+
 For an already-computed `BigRational` value, rounded conversion delegates to
-`num-rational`'s `ToPrimitive::to_f64` and checks for finite output. The strict
-path uses that rounded result only when needed to distinguish
-`RequiresRounding` from `NotFinite`; it never returns a rounded value as an exact
-conversion. Neither conversion reruns determinant or solve elimination.
+`num-rational`'s `ToPrimitive::to_f64` and checks for finite output. Strict
+conversion uses that check for non-dyadic rationals to distinguish
+`RequiresRounding` from `NotFinite`. Neither conversion reruns determinant
+or solve elimination.
 
 ### Gram matrices and geometric measures
 
@@ -732,11 +767,38 @@ accuracy guarantee: worst-case element growth and typical behavior are distinct
 questions \[1-3, 11-12\]. `Lu::solve` does not estimate conditioning or refine
 the result.
 
-`Lu::det` combines permutation parity with the product of the diagonal of `U`.
-Scaled product accumulation avoids some premature overflow and underflow, but
-the final binary64 determinant is still rounded. A returned zero or a numerical
-`LaError::Singular` is therefore not proof that the represented matrix is
-exactly singular.
+`Lu::det` combines permutation parity with the
+[product of the diagonal of `U`](#scaled-determinant-products). A rounded
+zero or a numerical `LaError::Singular` leaves exact singularity undecided.
+
+### Matrix infinity norm and symmetry tolerance
+
+`Matrix::norm_inf` takes the maximum absolute row sum. Each row normally
+uses left-to-right binary64 addition. If any sum reaches `2^1023` or
+overflows, the algorithm recomputes all row sums exactly. Taking the
+maximum of the rounded sums gives the rounded maximum by monotonicity.
+For example, adding two copies of `2^969` separately to `f64::MAX` loses
+both. Together they reach the overflow midpoint `2^1024 - 2^970`.
+Below the replay threshold a factor of two separates a finite sum from
+overflow, far more than the accumulated relative error for an addressable
+square matrix. Subnormal sums of nonnegative binary64 inputs are exact
+multiples of `2^-1074`.
+
+The approximate symmetry threshold uses `tol × max(1, norm_inf)`. When the
+norm overflows or the scaled threshold reaches the uppermost binade, the
+fallback instead sums `tol × |aᵢⱼ|` exactly for each row before rounding and
+taking the maximum with `tol`. This can recover a finite tolerance even
+when the unscaled norm overflows. Neither operation supplies a certified
+absolute error bound in the ordinary range.
+
+Both fallbacks use the same fixed-size accumulator as the
+[Euclidean norm](#scaled-euclidean-vector-norm). Products are integer
+multiples of `2^-2148` and lie below `2^2048` in magnitude. A sum of
+nonnegative products needs at most `4196 + usize::BITS` bits, even at the
+largest addressable length. The accumulator retains all bits down to this grid,
+so even a least-subnormal term can break a tie. Each exact prefix is checked
+for overflow to preserve the first failing column. Nonnegative terms make
+that failure irreversible.
 
 ### Outward-rounded interval expressions
 
@@ -838,9 +900,12 @@ For `A ∈ ℝ^(R×C)`, `column_basis(&A, tolerance)` scans columns in increasin
 order. It chooses the largest absolute residual entry in the remaining rows,
 breaking ties by the first current row, and accepts it only if `|pivot| > tol`.
 Accepted rows are swapped into position; multipliers are bounded by one by
-partial pivoting. Each trailing entry uses `fma(-factor, pivot_entry, entry)`;
-previously skipped columns are no longer used. This is Gaussian elimination
-with partial row pivoting \[11, 12\], extended to skip rejected columns.
+partial pivoting. An exact zero below the pivot needs no elimination. With
+finite entries, its update can only change the sign of a zero, which cannot
+affect subsequent pivot magnitudes. Every nonzero entry below the pivot
+triggers the trailing updates `fma(-factor, pivot_entry, entry)`, even when
+its magnitude is below the tolerance. This is Gaussian elimination with
+partial row pivoting \[11, 12\]. Rejected columns are skipped permanently.
 
 The tolerance is absolute and inputs are not normalized. Callers wanting the
 Delaunay policy can compute `tol = 1e-12 × max(1, max |A_ij|)` and validate it
@@ -870,26 +935,45 @@ construction, certificates, and classification remain with the consumer.
 
 ### Scaled determinant products
 
-Both factorizations compute their determinant from the stored diagonal factors,
-with the row-permutation sign included for LU. Direct multiplication is retained
-while every running product is finite and normal. Otherwise `ScaledProduct`
-replays all factors as a sign, a normalized mantissa, and an integer exponent.
-IEEE 754 bit decomposition gives each nonzero factor as `m × 2^e`, including
-subnormals, with `1 ≤ m < 2` \[9-10\]. Multiplication of two such mantissas
-rounds below 4, so at most one exact division by two restores the invariant.
-The separate exponent records the corresponding scale without range loss.
+LU and LDLT multiply the stored pivots, including the row-permutation sign
+for LU. The triangular closed forms use the same algorithm on the original
+diagonal. Direct multiplication takes `O(D)` time. It is accepted only when
+every multiplication result has a binary64 biased exponent in `2..=2045`.
+For `D ≥ 5` the aggregate check includes the first entry as well. Excluding
+the lowest and highest normal binades leaves a factor of two of headroom at
+each range limit. This covers accumulated rounding error even when a rounded
+prefix masks overflow. An addressable square matrix of binary64 entries has
+`D < 2^31` on targets with at most 64-bit addresses, so the relative product
+error bound `Du / (1 - Du)` for `u = 2^-53` is less than `2^-20`.
 
-The most recent factor stays pending until finalization. If the final exponent
-is in the subnormal range, the two remaining operands are scaled by exact
-powers of two before multiplication. This places their product directly on the
-destination's subnormal grid, avoiding a normal-mantissa rounding followed by a
-second rounding to that coarser grid. The final result can be signed zero;
-overflow returns `LaError::NonFinite`.
+If any step leaves that interval, `ScaledProduct` replays the full diagonal.
+IEEE 754 decomposition and removal of trailing zero bits give each nonzero
+magnitude as `m × 2^e`, where `m` is an odd integer of at most 53 bits and
+`-1074 ≤ e ≤ 1023`, including subnormals \[[9](../REFERENCES.md#ref-9),
+[10](../REFERENCES.md#ref-10)\]. The exact product needs at most `53D` bits.
+One 64-bit word per pivot on the stack suffices, and the exponent sum fits
+in a signed 64-bit integer. Replay takes at most `O(D²)` word operations.
 
-This is range management for a product of already-rounded factor diagonals.
-Earlier mantissa multiplications still round, and factorization error remains.
-Scaling guarantees neither an exact product nor correct rounding of the exact
-determinant. No certified absolute error bound is provided.
+For a product with leading exponent `t`, rounding uses grid spacing
+`2^max(t - 52, -1074)`. The highest discarded bit decides rounding. When
+lower bits exist, the odd product guarantees a nonzero tail. Otherwise a
+set discarded bit gives a tie, rounded to the even neighbor. This also handles
+the transition from subnormal to normal. Magnitudes at or below `2^-1075`
+round to signed zero. At or above `2^1024 - 2^970`, rounding overflows and
+the determinant returns `LaError::NonFinite`.
+
+For example, with `u = 2^-53`, the exact product
+`(1 + 2u)(1 - u) × 2^-1075` lies just above half the least subnormal and
+rounds to `2^-1074`. Rounding the significand first would give one, creating
+a false tie that rounds to zero. Replay rounds once even when additional
+pivots follow.
+
+This single rounding applies to the replayed product of stored entries.
+For LU and LDLT, the stored pivots already include factorization error.
+Neither factorization provides a certified absolute error bound for the
+determinant of the original matrix. For triangular 3×3 and 4×4 matrices,
+`det_direct_with_errbound()` uses the original diagonal and can
+[certify the estimate](#derivation-of-the-returned-determinant-bound).
 
 ### Scaled Euclidean vector norm
 

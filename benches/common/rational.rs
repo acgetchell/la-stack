@@ -3,15 +3,15 @@
 //! Independently validated rational inputs shared by timing and allocation probes.
 
 use core::array::from_fn;
-use core::cmp::Ordering;
 
-use la_stack::{BigInt, BigRational, DeterminantSign, RationalMatrix, RationalVector};
+use la_stack::{BigInt, BigRational, RationalMatrix, RationalVector};
 
-use super::bench_utils::OrAbort;
+use crate::bench_utils::OrAbort;
+use crate::rational_oracle::{determinant_sign, rational_determinant_gaussian, rational_matvec};
 
 /// Fixed rational component-size families.
 #[derive(Clone, Copy, Debug)]
-pub enum RationalInputKind {
+pub(crate) enum RationalInputKind {
     /// Original small-integer components from the rational-input benchmark.
     Small,
     /// Row factors with at least 256-bit numerator/denominator inputs.
@@ -22,11 +22,11 @@ pub enum RationalInputKind {
 
 impl RationalInputKind {
     /// Stable fixture families, in registration order.
-    pub const ALL: [Self; 3] = [Self::Small, Self::Wide256, Self::Wide1024];
+    pub(crate) const ALL: [Self; 3] = [Self::Small, Self::Wide256, Self::Wide1024];
 
     /// Stable family name used in benchmark and allocation output.
     #[must_use]
-    pub const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Small => "small",
             Self::Wide256 => "wide256",
@@ -45,7 +45,7 @@ impl RationalInputKind {
 
 /// Independently validated exact-input rational benchmark fixture.
 #[must_use]
-pub struct ValidatedRationalInput<const D: usize> {
+pub(crate) struct ValidatedRationalInput<const D: usize> {
     matrix: RationalMatrix<D>,
     rhs: RationalVector<D>,
 }
@@ -53,13 +53,13 @@ pub struct ValidatedRationalInput<const D: usize> {
 impl<const D: usize> ValidatedRationalInput<D> {
     /// Borrow the independently checked matrix.
     #[must_use]
-    pub const fn matrix(&self) -> &RationalMatrix<D> {
+    pub(crate) const fn matrix(&self) -> &RationalMatrix<D> {
         &self.matrix
     }
 
     /// Borrow the independently checked right-hand side.
     #[must_use]
-    pub const fn rhs(&self) -> &RationalVector<D> {
+    pub(crate) const fn rhs(&self) -> &RationalVector<D> {
         &self.rhs
     }
 }
@@ -68,7 +68,7 @@ impl<const D: usize> ValidatedRationalInput<D> {
 ///
 /// # Panics
 /// Panics if construction or the independent determinant/solve checks fail.
-pub fn rational_input<const D: usize>(kind: RationalInputKind) -> ValidatedRationalInput<D> {
+pub(crate) fn rational_input<const D: usize>(kind: RationalInputKind) -> ValidatedRationalInput<D> {
     let mut rows = from_fn(|row| {
         from_fn(|col| {
             if row == col {
@@ -119,62 +119,9 @@ pub fn rational_input<const D: usize>(kind: RationalInputKind) -> ValidatedRatio
     ValidatedRationalInput { matrix, rhs }
 }
 
-/// Exact rational matrix-vector multiplication used only to assemble and
-/// validate benchmark fixtures.
-fn rational_matvec<const D: usize>(
-    rows: &[[BigRational; D]; D],
-    vector: &[BigRational; D],
-) -> [BigRational; D] {
-    from_fn(|row| {
-        rows[row]
-            .iter()
-            .zip(vector.iter())
-            .map(|(coefficient, component)| coefficient * component)
-            .sum()
-    })
-}
-
-/// Straightforward cubic rational Gaussian determinant reference.
-#[must_use]
-pub fn rational_determinant_gaussian<const D: usize>(
-    mut rows: [[BigRational; D]; D],
-) -> BigRational {
-    let zero = BigRational::from_integer(BigInt::from(0));
-    let mut determinant = BigRational::from_integer(BigInt::from(1));
-    let mut odd_swaps = false;
-
-    for pivot_col in 0..D {
-        let Some(pivot_row) = (pivot_col..D).find(|&row| rows[row][pivot_col] != zero) else {
-            return zero;
-        };
-        if pivot_row != pivot_col {
-            rows.swap(pivot_col, pivot_row);
-            odd_swaps = !odd_swaps;
-        }
-
-        let (pivot_rows, rows_below) = rows.split_at_mut(pivot_col + 1);
-        let pivot_entries = &pivot_rows[pivot_col];
-        let pivot = &pivot_entries[pivot_col];
-        determinant *= pivot;
-        for row_entries in rows_below {
-            let factor = &row_entries[pivot_col] / pivot;
-            for (entry, pivot_entry) in row_entries
-                .iter_mut()
-                .zip(pivot_entries.iter())
-                .skip(pivot_col + 1)
-            {
-                *entry -= &factor * pivot_entry;
-            }
-            row_entries[pivot_col] = zero.clone();
-        }
-    }
-
-    if odd_swaps { -determinant } else { determinant }
-}
-
 /// Straightforward cubic rational Gaussian solve reference.
 #[must_use]
-pub fn rational_solve_gaussian<const D: usize>(
+pub(crate) fn rational_solve_gaussian<const D: usize>(
     mut rows: [[BigRational; D]; D],
     mut rhs: [BigRational; D],
 ) -> Option<[BigRational; D]> {
@@ -215,13 +162,4 @@ pub fn rational_solve_gaussian<const D: usize>(
         solution[row] = value / &rows[row][row];
     }
     Some(solution)
-}
-
-fn determinant_sign(value: &BigRational) -> DeterminantSign {
-    let zero = BigRational::from_integer(BigInt::from(0));
-    match value.cmp(&zero) {
-        Ordering::Less => DeterminantSign::Negative,
-        Ordering::Equal => DeterminantSign::Zero,
-        Ordering::Greater => DeterminantSign::Positive,
-    }
 }

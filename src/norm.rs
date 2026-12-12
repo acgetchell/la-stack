@@ -1,38 +1,38 @@
 #![forbid(unsafe_code)]
 
-//! Exact range-boundary fallback for the otherwise approximate Euclidean norm.
+//! Exact range checks for Euclidean norms, absolute row sums and scaled tolerances.
 
 use core::cmp::Ordering;
 
-use crate::rounding::decompose_magnitude;
+use crate::rounding::{decompose_magnitude, round_binary_magnitude};
 use crate::{ArithmeticOperation, LaError};
 
-/// Squared binary64 values are integer multiples of `2^-2148`.
-const SQUARE_BASE_EXPONENT: i64 = -2148;
-/// Each square is below `2^2048`, requiring 4196 bits at the chosen scale.
-/// Summing at most `usize::MAX` squares needs at most `usize::BITS` extra bits.
+/// Binary64 products are integer multiples of `2^-2148`.
+const PRODUCT_BASE_EXPONENT: i64 = -2148;
+/// Each product is below `2^2048`, requiring 4196 bits at the chosen scale.
+/// Summing at most `usize::MAX` products needs at most `usize::BITS` extra bits.
 const SUM_WORDS: usize = (4196 + usize::BITS as usize).div_ceil(u64::BITS as usize);
 
-/// Non-negative exact sum of squares, in little-endian base-2^64 storage.
+/// Exact sum of nonnegative products, in little-endian base-2^64 storage.
 ///
 /// The fixed capacity covers every finite binary64 vector length representable
-/// by `usize`. No term is discarded, including subnormal squares that can break
+/// by `usize`. No term is discarded, including products of subnormals that can break
 /// an otherwise exact rounding tie. Representation follows IEEE 754 \[9-10\].
-struct SquareSum {
+struct ProductSum {
     words: [u64; SUM_WORDS],
 }
 
-impl SquareSum {
+impl ProductSum {
     const ZERO: Self = Self {
         words: [0; SUM_WORDS],
     };
 
     /// Add one word and propagate its carry within the proven sum capacity.
-    fn add_word(&mut self, mut index: usize, mut word: u64) {
+    const fn add_word(&mut self, mut index: usize, mut word: u64) {
         while word != 0 {
             let (sum, carry) = self.words[index].overflowing_add(word);
             self.words[index] = sum;
-            word = u64::from(carry);
+            word = carry as u64;
             index += 1;
         }
     }
@@ -43,18 +43,22 @@ impl SquareSum {
     /// the significand has at most 54 bits and its square fits `u128`.
     /// Their exponents are at least -1074, so all shifts are non-negative;
     /// all shifted squares and carries fit the fixed storage above.
+    const fn add_square(&mut self, significand: u128, exponent: i64) {
+        self.add_term(significand * significand, 2 * exponent);
+    }
+
+    /// Add an exact binary64 product or squared upper-range midpoint.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "extracting low/high words intentionally truncates; finite binary64 square exponents give shifts in 0..=4090"
+        reason = "extracting low/high words intentionally truncates; product exponents give shifts in 0..=4090"
     )]
-    fn add_square(&mut self, significand: u128, exponent: i64) {
-        let square = significand * significand;
-        let shift = (2 * exponent - SQUARE_BASE_EXPONENT) as usize;
+    const fn add_term(&mut self, product: u128, exponent: i64) {
+        let shift = (exponent - PRODUCT_BASE_EXPONENT) as usize;
         let index = shift / u64::BITS as usize;
         let offset = shift % u64::BITS as usize;
-        let low = square as u64;
-        let high = (square >> u64::BITS) as u64;
+        let low = product as u64;
+        let high = (product >> u64::BITS) as u64;
 
         self.add_word(index, low << offset);
         if offset == 0 {
@@ -87,6 +91,37 @@ impl SquareSum {
     }
 }
 
+/// Round the maximum exact scaled absolute row sum. Check nonzero prefixes to
+/// retain the first overflowing column without feeding its rounded value
+/// into later additions. All terms are nonnegative, so overflow is final.
+#[cold]
+pub(crate) const fn scaled_norm_inf<const D: usize>(
+    rows: &[[f64; D]; D],
+    scale: f64,
+    operation: ArithmeticOperation,
+) -> Result<f64, LaError> {
+    let (factor, power) = decompose_magnitude(scale);
+    let mut maximum = 0.0_f64;
+    let mut row = 0;
+    while row < D {
+        let mut sum = ProductSum::ZERO;
+        let mut col = 0;
+        while col < D {
+            if rows[row][col] != 0.0 {
+                let (value, exponent) = decompose_magnitude(rows[row][col]);
+                sum.add_term(value * factor, exponent + power);
+                let Some(prefix) = round_binary_magnitude(&sum.words, PRODUCT_BASE_EXPONENT) else {
+                    return Err(LaError::non_finite_computation_matrix(operation, row, col));
+                };
+                maximum = maximum.max(prefix);
+            }
+            col += 1;
+        }
+        row += 1;
+    }
+    Ok(maximum)
+}
+
 /// Round a potentially overflowing norm by comparing exact squared values.
 ///
 /// `scale` is the largest input magnitude and is normal in this cold path.
@@ -99,7 +134,7 @@ pub(crate) fn norm_near_overflow<const D: usize>(
     values: &[f64; D],
     scale: f64,
 ) -> Result<f64, LaError> {
-    let mut sum = SquareSum::ZERO;
+    let mut sum = ProductSum::ZERO;
     for &value in values {
         if value != 0.0 {
             let (significand, exponent) = decompose_magnitude(value);

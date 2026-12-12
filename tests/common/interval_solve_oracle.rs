@@ -34,13 +34,16 @@ pub(crate) fn exact_solve<const D: usize>(
             *x /= &pivot;
         }
         rhs[column] /= &pivot;
-        let pivot_entries = rows[column].clone();
         for row in 0..D {
             if row == column {
                 continue;
             }
-            let factor = rows[row][column].clone();
-            for (entry, pivot_entry) in rows[row].iter_mut().zip(&pivot_entries) {
+            let [pivot_entries, target] = rows
+                .get_disjoint_mut([column, row])
+                .expect("pivot and target are distinct in-bounds rows");
+            // Only the factor needs a snapshot as its own cell is updated.
+            let factor = target[column].clone();
+            for (entry, pivot_entry) in target.iter_mut().zip(pivot_entries.iter()) {
                 *entry -= &factor * pivot_entry;
             }
             let delta = &factor * &rhs[column];

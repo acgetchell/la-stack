@@ -6,10 +6,12 @@ use core::assert_matches;
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 use std::hint::black_box;
 
-use la_stack::prelude::*;
+use allocation_counter::measure;
 use pastey::paste;
 
-fn check<const D: usize>(left: [f64; D], right: [f64; D], expected: f64, tolerance: f64) {
+use la_stack::prelude::*;
+
+fn assert_angle<const D: usize>(left: [f64; D], right: [f64; D], expected: f64, tolerance: f64) {
     let actual = left.as_slice().angle(&right).unwrap();
     assert!(actual.is_finite() && (0.0..=PI).contains(&actual));
     assert!(
@@ -38,26 +40,26 @@ fn planar<const D: usize>(x: f64, y: f64) -> [f64; D] {
 fn known_angles<const D: usize>() {
     let axis = planar::<D>(1.0, 0.0);
     let t = f64::from_bits(0x3e10_0000_0000_0000); // Exactly 2^-30.
-    check(axis, axis, 0.0, 0.0);
-    check([1.0; D], [1.0; D], 0.0, 0.0);
-    check(planar::<D>(1.0, 2.0), planar(3.0, 6.0), 0.0, 0.0);
-    check(axis, planar(-1.0, -0.0), PI, 0.0);
-    check([1.0; D], [-1.0; D], PI, 0.0);
-    check(axis, planar(-0.0, -1.0), FRAC_PI_2, 2.0 * f64::EPSILON);
-    check(axis, planar(1.0, 1.0), FRAC_PI_4, 2.0 * f64::EPSILON);
-    check(axis, planar(1.0, t), t.atan(), t * 4.0 * f64::EPSILON);
-    check(axis, planar(-1.0, t), PI - t.atan(), 2.0 * f64::EPSILON);
+    assert_angle(axis, axis, 0.0, 0.0);
+    assert_angle([1.0; D], [1.0; D], 0.0, 0.0);
+    assert_angle(planar::<D>(1.0, 2.0), planar(3.0, 6.0), 0.0, 0.0);
+    assert_angle(axis, planar(-1.0, -0.0), PI, 0.0);
+    assert_angle([1.0; D], [-1.0; D], PI, 0.0);
+    assert_angle(axis, planar(-0.0, -1.0), FRAC_PI_2, 2.0 * f64::EPSILON);
+    assert_angle(axis, planar(1.0, 1.0), FRAC_PI_4, 2.0 * f64::EPSILON);
+    assert_angle(axis, planar(1.0, t), t.atan(), t * 4.0 * f64::EPSILON);
+    assert_angle(axis, planar(-1.0, t), PI - t.atan(), 2.0 * f64::EPSILON);
 
     // Non-axis directions exercise cancellation in the planar determinant.
     // Their exact planar determinant is t and dot product is 2+t.
     let diagonal_angle = (t / (2.0 + t)).atan();
-    check(
+    assert_angle(
         planar::<D>(1.0, 1.0),
         planar(1.0, 1.0 + t),
         diagonal_angle,
         diagonal_angle * 4.0 * f64::EPSILON,
     );
-    check(
+    assert_angle(
         planar::<D>(1.0, 1.0),
         planar(-1.0, -1.0 - t),
         PI - diagonal_angle,
@@ -65,7 +67,7 @@ fn known_angles<const D: usize>() {
     );
     let n = 2.0_f64.powi(51);
     let cancellation_angle = 2.0_f64.powi(-103).atan();
-    check(
+    assert_angle(
         planar::<D>(n, n - 1.0),
         planar(n + 1.0, n),
         cancellation_angle,
@@ -76,7 +78,7 @@ fn known_angles<const D: usize>() {
     // normalization, norm weighting, or half-angle identity is used here.
     for (a, b, c, d) in [(3_i32, 4, -4, 3), (12, -5, 7, 24), (999, 1000, 1000, 1001)] {
         let expected = f64::from((a * d - b * c).abs()).atan2(f64::from(a * c + b * d));
-        check(
+        assert_angle(
             planar::<D>(f64::from(a), f64::from(b)),
             planar(f64::from(c), f64::from(d)),
             expected,
@@ -88,61 +90,61 @@ fn known_angles<const D: usize>() {
 fn extreme_angles<const D: usize>() {
     let tiny = f64::from_bits(1);
     for scale in [tiny, f64::MIN_POSITIVE, 1e-300, 1.0, 1e300, f64::MAX] {
-        check(
+        assert_angle(
             planar::<D>(scale, 0.0),
             planar(scale, scale),
             FRAC_PI_4,
             2.0 * f64::EPSILON,
         );
-        check([scale; D], [scale; D], 0.0, 0.0);
-        check([scale; D], [-scale; D], PI, 0.0);
+        assert_angle([scale; D], [scale; D], 0.0, 0.0);
+        assert_angle([scale; D], [-scale; D], PI, 0.0);
     }
-    check(
+    assert_angle(
         planar::<D>(f64::MAX, 0.0),
         planar(tiny, tiny),
         FRAC_PI_4,
         2.0 * f64::EPSILON,
     );
-    check(
+    assert_angle(
         planar::<D>(f64::MAX, tiny),
         planar(tiny, f64::MAX),
         FRAC_PI_2,
         2.0 * f64::EPSILON,
     );
-    check(
+    assert_angle(
         planar::<D>(f64::MAX, 0.0),
         planar(f64::MAX, f64::MAX * 2.0_f64.powi(-30)),
         2.0_f64.powi(-30).atan(),
         1e-24,
     );
     // The norm overflows, but the angle is still well-defined.
-    check([f64::MAX; D], [tiny; D], 0.0, 0.0);
+    assert_angle([f64::MAX; D], [tiny; D], 0.0, 0.0);
 }
 
 fn subnormal_angles<const D: usize>() {
     for bits in [1, 2, 3, 4, 5, 7, 31, 1023, (1_u64 << 51) - 1] {
         let tiny = f64::from_bits(bits);
         for sign in [-1.0, 1.0] {
-            check(planar::<D>(1.0, -0.0), planar(1.0, sign * tiny), tiny, 0.0);
+            assert_angle(planar::<D>(1.0, -0.0), planar(1.0, sign * tiny), tiny, 0.0);
         }
         // Each normalized small component is only half the final angle.
-        check(planar::<D>(2.0, tiny), planar(2.0, -tiny), tiny, 0.0);
+        assert_angle(planar::<D>(2.0, tiny), planar(2.0, -tiny), tiny, 0.0);
         // Dividing each coordinate by 3 first also loses information. The
         // analytical angle is 2*atan(bits*2^-1074 / 3); its cubic correction
         // is far below half an ulp, so integer rounding gives the reference.
         let expected = f64::from_bits((2 * bits + 1) / 3);
-        check(planar::<D>(3.0, tiny), planar(3.0, -tiny), expected, 0.0);
+        assert_angle(planar::<D>(3.0, tiny), planar(3.0, -tiny), expected, 0.0);
     }
     // Subnormal input coordinates can also describe a large ordinary angle.
     let tiny = f64::from_bits(1);
-    check(
+    assert_angle(
         planar::<D>(tiny, tiny),
         planar(tiny, -tiny),
         FRAC_PI_2,
         2.0 * f64::EPSILON,
     );
     // A truly unrepresentable angle rounds to zero.
-    check(planar::<D>(f64::MAX, 0.0), planar(f64::MAX, tiny), 0.0, 0.0);
+    assert_angle(planar::<D>(f64::MAX, 0.0), planar(f64::MAX, tiny), 0.0, 0.0);
 }
 
 fn small_angle_transition<const D: usize>() {
@@ -157,7 +159,7 @@ fn small_angle_transition<const D: usize>() {
         // The alternating series bounds atan(slope) between this cubic
         // approximation and itself plus slope^5/5 (< 2e-31 here).
         let expected = slope - slope.powi(3) / 3.0;
-        check(
+        assert_angle(
             planar::<D>(1.0, 0.0),
             planar(1.0, slope),
             expected,
@@ -168,7 +170,7 @@ fn small_angle_transition<const D: usize>() {
         let slope = f64::from_bits(bits);
         // The cubic correction cannot affect these adjacent floats on either
         // side of the normal/subnormal boundary.
-        check(planar::<D>(1.0, 0.0), planar(1.0, slope), slope, 0.0);
+        assert_angle(planar::<D>(1.0, 0.0), planar(1.0, slope), slope, 0.0);
     }
 }
 
@@ -198,24 +200,24 @@ gen_angle_tests!(64);
 #[test]
 fn subnormal_transverse_norm_is_not_squared_away() {
     let tiny = f64::from_bits(1);
-    check(
+    assert_angle(
         [1.0, 0.0, 0.0],
         [1.0, 3.0 * tiny, 4.0 * tiny],
         5.0 * tiny,
         0.0,
     );
     // atan(t/sqrt(2)) and sqrt(2)*t both round to t at the least subnormal.
-    check([1.0, 1.0, 0.0], [1.0, 1.0, tiny], tiny, 0.0);
-    check([1.0, 1.0, tiny], [1.0, 1.0, -tiny], tiny, 0.0);
-    check([2.0, tiny, 0.0], [2.0, 0.0, tiny], tiny, 0.0);
+    assert_angle([1.0, 1.0, 0.0], [1.0, 1.0, tiny], tiny, 0.0);
+    assert_angle([1.0, 1.0, tiny], [1.0, 1.0, -tiny], tiny, 0.0);
+    assert_angle([2.0, tiny, 0.0], [2.0, 0.0, tiny], tiny, 0.0);
 }
 
 #[test]
 fn one_dimensional_angles_and_signed_zeros() {
-    check([f64::MAX], [f64::from_bits(1)], 0.0, 0.0);
-    check([-f64::MAX], [f64::from_bits(1)], PI, 0.0);
-    check([1.0, 0.0, -0.0], [1.0, -0.0, 0.0], 0.0, 0.0);
-    check([1.0, 0.0, -0.0], [-1.0, -0.0, 0.0], PI, 0.0);
+    assert_angle([f64::MAX], [f64::from_bits(1)], 0.0, 0.0);
+    assert_angle([-f64::MAX], [f64::from_bits(1)], PI, 0.0);
+    assert_angle([1.0, 0.0, -0.0], [1.0, -0.0, 0.0], 0.0, 0.0);
+    assert_angle([1.0, 0.0, -0.0], [-1.0, -0.0, 0.0], PI, 0.0);
 }
 
 #[test]
@@ -233,7 +235,7 @@ fn sparse_support_positions_preserve_cancellation_and_subnormal_angles() {
                 let mut right = [0.0; 6];
                 [left[i], left[j]] = a;
                 [right[i], right[j]] = b;
-                check(left, right, expected, expected * 4.0 * f64::EPSILON);
+                assert_angle(left, right, expected, expected * 4.0 * f64::EPSILON);
             }
         }
     }
@@ -246,7 +248,7 @@ fn long_sparse_slices_validate_every_coordinate_and_do_not_allocate() {
     left[37] = 1.0;
     right[37] = 1.0;
     right[91] = f64::from_bits(1);
-    let counts = allocation_counter::measure(|| {
+    let counts = measure(|| {
         let actual = black_box(left.as_slice())
             .angle(black_box(right.as_slice()))
             .unwrap();
@@ -262,7 +264,7 @@ fn long_sparse_slices_validate_every_coordinate_and_do_not_allocate() {
             Err(LaError::NonFinite {
                 origin: NonFiniteOrigin::Input,
                 location: NonFiniteLocation::VectorOperandEntry {
-                    operand: VectorOperand::Right,
+                    operand: Operand::Right,
                     index: 128,
                     ..
                 },
@@ -275,7 +277,7 @@ fn long_sparse_slices_validate_every_coordinate_and_do_not_allocate() {
             Err(LaError::NonFinite {
                 origin: NonFiniteOrigin::Input,
                 location: NonFiniteLocation::VectorOperandEntry {
-                    operand: VectorOperand::Left,
+                    operand: Operand::Left,
                     index: 127,
                     ..
                 },
@@ -292,14 +294,14 @@ fn nearly_proportional_directions_keep_product_cancellation_residuals() {
         let n = 2.0_f64.powi(exponent);
         // det([n, n-1], [n+1, n]) = 1 and dot = 2*n² exactly.
         let expected = (0.5 / (n * n)).atan();
-        check(
+        assert_angle(
             [n, n - 1.0],
             [n + 1.0, n],
             expected,
             expected * 4.0 * f64::EPSILON,
         );
         for scale in [2.0_f64.powi(-1000), 2.0_f64.powi(900)] {
-            check(
+            assert_angle(
                 [n * scale, (n - 1.0) * scale],
                 [n + 1.0, n],
                 expected,
@@ -323,9 +325,9 @@ fn typed_shape_and_zero_errors_have_deterministic_precedence() {
         Err(LaError::EmptyVector)
     );
     for (left, right, expected) in [
-        ([0.0, -0.0], [0.0, 0.0], VectorOperand::Left),
-        ([0.0, -0.0], [1.0, 0.0], VectorOperand::Left),
-        ([1.0, 0.0], [-0.0, 0.0], VectorOperand::Right),
+        ([0.0, -0.0], [0.0, 0.0], Operand::Left),
+        ([0.0, -0.0], [1.0, 0.0], Operand::Left),
+        ([1.0, 0.0], [-0.0, 0.0], Operand::Right),
     ] {
         assert_matches!(left.as_slice().angle(&right), Err(LaError::ZeroVector { operand, .. }) if operand == expected);
         assert_matches!(Vector::try_new(left).unwrap().angle(&Vector::try_new(right).unwrap()), Err(LaError::ZeroVector { operand, .. }) if operand == expected);
@@ -339,8 +341,8 @@ fn non_finite_errors_identify_operand_and_coordinate_before_zero_errors() {
             let mut bad = [1.0; 4];
             bad[index] = value;
             for (left, right, expected) in [
-                (bad, [f64::NAN; 4], VectorOperand::Left),
-                ([0.0; 4], bad, VectorOperand::Right),
+                (bad, [f64::NAN; 4], Operand::Left),
+                ([0.0; 4], bad, Operand::Right),
             ] {
                 assert_matches!(left.as_slice().angle(&right), Err(LaError::NonFinite {
                     location: NonFiniteLocation::VectorOperandEntry { operand, index: actual, .. },
@@ -354,8 +356,8 @@ fn non_finite_errors_identify_operand_and_coordinate_before_zero_errors() {
         [1.0, f64::INFINITY, f64::NAN, 1.0],
     ] {
         for (left, right, expected) in [
-            (bad, [1.0; 4], VectorOperand::Left),
-            ([1.0; 4], bad, VectorOperand::Right),
+            (bad, [1.0; 4], Operand::Left),
+            ([1.0; 4], bad, Operand::Right),
         ] {
             assert_matches!(left.as_slice().angle(&right), Err(LaError::NonFinite {
                 location: NonFiniteLocation::VectorOperandEntry { operand, index: 1, .. },
@@ -403,7 +405,7 @@ fn slice_extension_uses_only_borrowed_coordinates() {
     let right = &right[1..3];
     let actual = left.angle(right).unwrap();
     assert!((actual - FRAC_PI_2).abs() <= 2.0 * f64::EPSILON);
-    assert_eq!(la_stack::VectorAngle::angle(left, right), Ok(actual));
+    assert_eq!(VectorAngle::angle(left, right), Ok(actual));
 }
 
 #[test]
@@ -416,7 +418,7 @@ fn borrowed_and_fixed_angles_do_not_allocate() {
         let a = Vector::try_new(left).unwrap();
         let b = Vector::try_new(right).unwrap();
         let mut angles = [0.0; 2];
-        let counts = allocation_counter::measure(|| {
+        let counts = measure(|| {
             angles = [
                 black_box(left.as_slice())
                     .angle(black_box(right.as_slice()))

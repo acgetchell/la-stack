@@ -4,7 +4,7 @@ import os
 import shlex
 import stat
 import subprocess
-import sys
+from collections import ChainMap
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -15,7 +15,7 @@ from research_repo_tools.just_inspect import dry_run
 from research_repo_tools.process import run_command, run_git_command
 from research_repo_tools.releases import PublishedRelease
 
-from tests.tooling.support_checkout import REPO_ROOT as ROOT, copy_repo_files, fixture_git
+from tests.tooling.support_checkout import REPO_ROOT as ROOT, copy_repo_files, fixture_git, installed_python_env
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -159,7 +159,7 @@ def test_fresh_recipe_preserves_configured_acquisition(consumer: Path, tmp_path:
     config.write_bytes(config.read_bytes().replace(b"target/bench-reports", b"target/successor series"))
     plan = settings(consumer)
     owner = tmp_path / "external owner"
-    env = os.environ | {"RRT_RELEASE_ACQUISITION": str(owner), "UV_NO_SYNC": "1", "UV_PROJECT_ENVIRONMENT": sys.prefix, "GIT_ALLOW_PROTOCOL": "file"}
+    env = installed_python_env(RRT_RELEASE_ACQUISITION=str(owner), GIT_ALLOW_PROTOCOL="file")
     prior = consumer / "target/bench-reports/full/run.json"
     prior.parent.mkdir(parents=True)
     prior.write_bytes(b"prior series")
@@ -218,7 +218,6 @@ def test_release_recipe_stops_on_failure_without_publishing_readme(tmp_path: Pat
     """Execute the real Bash recipe with a bounded CLI substitute, never fetching or timing."""
     root = tmp_path / "release with spaces"
     root.mkdir()
-    (root / "justfile").write_text("_performance-owner:\n    @echo /fixture-owner\n", encoding="utf-8")
     directory = tmp_path / "fixture bin"
     directory.mkdir()
     launcher = directory / "uv"
@@ -239,12 +238,14 @@ def test_release_recipe_stops_on_failure_without_publishing_readme(tmp_path: Pat
         "just",
         ["--no-deps", "--justfile", str(ROOT / "justfile"), "--working-directory", str(root), "performance-release", "human", "300", "target/checkpoint", mode],
         cwd=root,
-        env=os.environ
-        | {
-            "PATH": f"{directory}{os.pathsep}{os.environ['PATH']}",
-            "PERFORMANCE_COMMAND_LOG": str(log),
-            "PERFORMANCE_FAIL_PHASE": failed_phase,
-        },
+        env=ChainMap(
+            {
+                "PATH": f"{directory}{os.pathsep}{os.environ['PATH']}",
+                "PERFORMANCE_COMMAND_LOG": str(log),
+                "PERFORMANCE_FAIL_PHASE": failed_phase,
+            },
+            os.environ,
+        ),
         check=False,
     )
     commands = [shlex.split(line) for line in log.read_text(encoding="utf-8").splitlines()]

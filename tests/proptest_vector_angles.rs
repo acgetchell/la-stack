@@ -5,9 +5,10 @@
 use core::f64::consts::PI;
 use core::iter::repeat_n;
 
-use la_stack::prelude::*;
 use pastey::paste;
 use proptest::{array, prelude::*};
+
+use la_stack::prelude::*;
 
 #[path = "common/proptest_config.rs"]
 mod proptest_config;
@@ -17,15 +18,15 @@ use proptest_config::with_default_cases;
 mod rational_reference {
     use core::f64::consts::{FRAC_PI_2, PI};
 
-    use num_bigint::BigInt;
-    use num_rational::BigRational;
-    use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
+    use num_traits::Zero;
+
+    use la_stack::{BigInt, BigRational, FromPrimitive, Signed, ToPrimitive};
 
     /// Approximate sqrt(q) for 0 < q <= 1 without rounding q to binary64.
     /// Integer square root gives a lower bound with relative error < 2^-127
     /// before the final binary64 conversion, even when q itself underflows.
     fn sqrt_fraction(value: &BigRational) -> f64 {
-        assert!(value.is_positive() && value <= &BigRational::one());
+        assert!(value.is_positive() && value <= &BigRational::ONE);
         let numerator = value.numer().magnitude();
         let denominator = value.denom().magnitude();
         let exponent =
@@ -33,7 +34,7 @@ mod rational_reference {
         let shift = usize::try_from(128 - exponent.div_euclid(2)).unwrap();
         let square = (numerator << (2 * shift)) / denominator;
         let root = square.sqrt();
-        BigRational::new(BigInt::from(root), BigInt::one() << shift)
+        BigRational::new(BigInt::from(root), BigInt::ONE << shift)
             .to_f64()
             .unwrap()
     }
@@ -90,7 +91,7 @@ mod rational_reference {
     clippy::cast_precision_loss,
     reason = "D <= 6 and |coordinate| <= 1000 keep the Gram determinant below 2^53"
 )]
-fn reference<const D: usize>(left: &[i16; D], right: &[i16; D]) -> f64 {
+fn integer_gram_angle<const D: usize>(left: &[i16; D], right: &[i16; D]) -> f64 {
     let mut dot = 0_i32;
     let mut left_squared = 0_i64;
     let mut right_squared = 0_i64;
@@ -118,7 +119,7 @@ macro_rules! gen_angle_properties {
                 ) {
                     prop_assume!(left.iter().any(|&x| x != 0));
                     prop_assume!(right.iter().any(|&x| x != 0));
-                    let expected = reference(&left, &right);
+                    let expected = integer_gram_angle(&left, &right);
                     let a = left.map(|x| f64::from(x) * 2.0_f64.powi(left_exponent));
                     let b = right.map(|x| f64::from(x) * 2.0_f64.powi(right_exponent));
                     let actual = a.as_slice().angle(&b).unwrap();

@@ -71,17 +71,29 @@ fn assert_outward_result(
     Ok(())
 }
 
-fn assert_conclusive_sign_matches(
+fn assert_determinant_evidence(
+    determinant: Interval,
     sign: IntervalDeterminantSign,
     exact: &BigRational,
 ) -> Result<(), TestCaseError> {
+    prop_assert!(interval_contains_exact(determinant, exact));
     match sign {
-        IntervalDeterminantSign::Positive => prop_assert!(exact.is_positive()),
-        IntervalDeterminantSign::Negative => prop_assert!(exact.is_negative()),
+        IntervalDeterminantSign::Positive => {
+            prop_assert!(determinant.lower() > 0.0);
+            prop_assert!(exact.is_positive());
+        }
+        IntervalDeterminantSign::Negative => {
+            prop_assert!(determinant.upper() < 0.0);
+            prop_assert!(exact.is_negative());
+        }
         IntervalDeterminantSign::Zero => {
+            prop_assert_eq!(determinant, Interval::ZERO);
             prop_assert_eq!(exact, &BigRational::from_integer(0.into()));
         }
-        IntervalDeterminantSign::Inconclusive => {}
+        IntervalDeterminantSign::Inconclusive => {
+            prop_assert!(determinant.lower() <= 0.0 && determinant.upper() >= 0.0);
+            prop_assert!(determinant.lower() < determinant.upper());
+        }
         _ => prop_assert!(false, "unknown interval determinant sign"),
     }
     Ok(())
@@ -254,9 +266,13 @@ proptest! {
                 }
             }
         } else {
-            for result in [left.try_div(&right), right.try_recip()] {
+            for (result, expected_operation) in [
+                (left.try_div(&right), ArithmeticOperation::IntervalDivision),
+                (right.try_recip(), ArithmeticOperation::IntervalReciprocal),
+            ] {
                 match result {
-                    Err(LaError::IntervalZeroDivisor { lower, upper, .. }) => {
+                    Err(LaError::IntervalZeroDivisor { operation, lower, upper, .. }) => {
+                        prop_assert_eq!(operation, expected_operation);
                         prop_assert_eq!(lower.to_bits(), right_lower.to_bits());
                         prop_assert_eq!(upper.to_bits(), right_upper.to_bits());
                     }
@@ -395,10 +411,14 @@ fn interval_det_expansion<const D: usize>(
     if columns.is_empty() {
         return Interval::ONE;
     }
+    // Removing one column must preserve the order of both remaining slices.
+    let mut scratch = [0; D];
+    let minor_columns = &mut scratch[..columns.len() - 1];
     let mut sum = Interval::ZERO;
     for (position, &column) in columns.iter().enumerate() {
-        let minor_columns: Vec<_> = columns.iter().copied().filter(|&c| c != column).collect();
-        let minor = interval_det_expansion(rows, &minor_columns);
+        minor_columns[..position].copy_from_slice(&columns[..position]);
+        minor_columns[position..].copy_from_slice(&columns[position + 1..]);
+        let minor = interval_det_expansion(rows, minor_columns);
         let mut term = minor
             .try_mul(&rows[columns.len() - 1][column])
             .expect("small fixture products have finite enclosures");
@@ -428,7 +448,8 @@ macro_rules! gen_interval_determinant_proptests {
                         let radius = f64::from(radii[i][j]) / 17.0;
                         Interval::try_new(center - radius, center + radius).unwrap()
                     }));
-                    let expected = interval_det_expansion(&rows, &(0..$d).collect::<Vec<_>>());
+                    let columns = from_fn::<_, $d, _>(|i| i);
+                    let expected = interval_det_expansion(&rows, &columns);
                     let actual = IntervalMatrix::<$d>::from_rows(rows).det()?;
                     prop_assert_eq!(actual.lower().to_bits(), expected.lower().to_bits());
                     prop_assert_eq!(actual.upper().to_bits(), expected.upper().to_bits());
@@ -442,20 +463,7 @@ macro_rules! gen_interval_determinant_proptests {
                     let matrix = IntervalMatrix::<$d>::try_from_point_rows(rows)?;
                     let determinant = matrix.det()?;
                     let exact = rational_det(&rows);
-                    prop_assert!(interval_contains_exact(determinant, &exact));
-
-                    match matrix.det_sign()? {
-                        IntervalDeterminantSign::Positive => prop_assert!(exact.is_positive()),
-                        IntervalDeterminantSign::Negative => prop_assert!(exact.is_negative()),
-                        IntervalDeterminantSign::Zero => prop_assert_eq!(
-                            exact,
-                            BigRational::from_integer(0.into()),
-                        ),
-                        IntervalDeterminantSign::Inconclusive => {
-                            prop_assert!(determinant.contains(0.0));
-                        }
-                        _ => prop_assert!(false, "unknown interval determinant sign"),
-                    }
+                    assert_determinant_evidence(determinant, matrix.det_sign()?, &exact)?;
                 }
 
                 #[test]
@@ -484,8 +492,7 @@ macro_rules! gen_interval_determinant_proptests {
 
                     for selected_rows in [&lower_rows, &center_rows, &upper_rows] {
                         let exact = rational_det(selected_rows);
-                        prop_assert!(interval_contains_exact(determinant, &exact));
-                        assert_conclusive_sign_matches(sign, &exact)?;
+                        assert_determinant_evidence(determinant, sign, &exact)?;
                     }
                 }
             }
@@ -535,8 +542,7 @@ proptest! {
                 }
             }));
             let exact = rational_det(&selected_rows);
-            prop_assert!(interval_contains_exact(determinant, &exact));
-            assert_conclusive_sign_matches(sign, &exact)?;
+            assert_determinant_evidence(determinant, sign, &exact)?;
         }
     }
 }

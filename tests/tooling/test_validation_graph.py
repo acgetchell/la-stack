@@ -4,6 +4,7 @@ import json
 import os
 import shlex
 import sys
+from collections import ChainMap
 from email.message import Message
 from io import BytesIO
 from pathlib import Path
@@ -41,6 +42,7 @@ POLICY = {
     "python-check",
     "cargo-lock-check",
     "fmt-check",
+    "semgrep-validate",
     "semgrep",
     "semgrep-test",
     "unused-deps",
@@ -98,7 +100,7 @@ def graph(tmp_path: Path) -> tuple[Path, set[str]]:
 @pytest.mark.parametrize("failure", ["none", "python-check", "test-python", "test-rust-ci"])
 def test_real_graph_runs_each_validator_once_and_propagates_failures(graph: tuple[Path, set[str]], parallel: bool, failure: str) -> None:
     root, selected = graph
-    env = {**os.environ, "FIXTURE_PARALLEL": str(parallel).lower(), "FIXTURE_FAIL": failure}
+    env = ChainMap({"FIXTURE_PARALLEL": str(parallel).lower(), "FIXTURE_FAIL": failure}, os.environ)
     result = run_command("just", ["--jobs", "2" if parallel else "1", "ci"], cwd=root, env=env, check=False, timeout=45)
     completed = {path.name.removesuffix(".done") for path in root.glob("*.done")}
     if failure == "none":
@@ -155,7 +157,7 @@ def test_hosted_python_jobs_partition_the_complete_collection() -> None:
             "just",
             ["--no-deps", "test-python", *arguments],
             cwd=ROOT,
-            env={**os.environ, "PYTEST_ADDOPTS": "--collect-only --color=no", "LA_STACK_TEST_WORKERS": "0"},
+            env=ChainMap({"PYTEST_ADDOPTS": "--collect-only --color=no", "LA_STACK_TEST_WORKERS": "0"}, os.environ),
             timeout=90,
         )
         selections[name] = {line for line in result.stdout.splitlines() if line.startswith("tests/") and "::" in line}
@@ -190,7 +192,7 @@ def test_setup_token_authenticates_installed_binary_release_lookup(monkeypatch: 
             raise HTTPError(request.full_url, 403, "rate limit exceeded", Message(), None)
         return BytesIO(json.dumps({"draft": False, "prerelease": False, "tag_name": "v8.30.1"}).encode())
 
-    monkeypatch.setattr(prebuilt_tools.urllib.request, "urlopen", lookup)
+    monkeypatch.setattr(prebuilt_tools, "open_https", lookup)
     if authenticated:
         assert prebuilt_tools.release_metadata("gitleaks", "v8.30.1")["tag_name"] == "v8.30.1"
         assert observed == ["Bearer fixture-lookup-token"]

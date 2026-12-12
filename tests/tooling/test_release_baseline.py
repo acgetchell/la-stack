@@ -1,9 +1,8 @@
 """Exercise complete release archives and the workflow's publication barriers."""
 
-import os
 import re
-import sys
 import tomllib
+from collections import ChainMap
 from typing import TYPE_CHECKING
 
 import pytest
@@ -12,7 +11,7 @@ from research_repo_tools.criterion_inventory import CriterionInventory, load_dis
 from research_repo_tools.evidence import deterministic_json
 from research_repo_tools.process import run_command
 
-from tests.tooling.support_checkout import PYTHON_ENV_FILES, REPO_ROOT, copy_repo_files
+from tests.tooling.support_checkout import PYTHON_ENV_FILES, REPO_ROOT, copy_repo_files, installed_python_env
 from tests.tooling.support_evidence import artifact_api_fixture, run_bash_fixture
 from tests.tooling.support_workflow import read_workflow
 
@@ -53,7 +52,7 @@ def dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     }
     for ids in IDS.values():
         for benchmark in ids:
-            files = {**common_files, "benchmark.json": deterministic_json({"full_id": benchmark})}
+            files = ChainMap({"benchmark.json": deterministic_json({"full_id": benchmark})}, common_files)
             for sample in ("new", BASELINE):
                 directory = criterion / STORAGE.get(benchmark, benchmark) / sample
                 directory.mkdir(parents=True)
@@ -67,7 +66,7 @@ def verify_saved(root: Path) -> subprocess.CompletedProcess[str]:
     return run_command(
         "just",
         ["--no-deps", "--justfile", str(REPO_ROOT / "justfile"), "--working-directory", str(root), "bench-release-check", BASELINE, "target/criterion"],
-        env={**os.environ, "UV_NO_SYNC": "1", "UV_PROJECT_ENVIRONMENT": sys.prefix},
+        env=installed_python_env(),
         check=False,
     )
 
@@ -101,9 +100,13 @@ def assert_scientific_inventory(root: Path) -> None:
 
 def test_configured_inventory_includes_public_workloads_without_peers() -> None:
     assert_scientific_inventory(REPO_ROOT)
-    assert len(CATALOG["release"]["default"]) == 736
-    assert len(CATALOG["release"]["exact"]) == 667
-    assert len(REQUIRED) == 1403
+    assert len(CATALOG["release"]["default"]) == 732
+    assert len(CATALOG["release"]["exact"]) == 664
+    assert len(REQUIRED) == 1396
+    assert {name for name in REQUIRED if name.startswith("public_d5/det_")} == {
+        "public_d5/det_direct_unsupported",
+        "public_d5/det_with_bound_unsupported",
+    }
     assert not any("/nalgebra_" in name or "/faer_" in name for name in REQUIRED)
 
 
@@ -113,6 +116,8 @@ def test_configured_inventory_includes_public_workloads_without_peers() -> None:
     [
         "d3/la_stack_norm2_sq",
         "public_d4/interval_det",
+        "public_d5/det_with_bound_unsupported",
+        "exact_d3/det_direct_with_errbound",
         "canonical_conversion_dyadic_d3/strict_array",
         "column_basis/8x14/near_dependent",
         "interval_solve_d6/uncertain_dense",
@@ -134,31 +139,32 @@ def test_scientific_inventory_detects_a_nonsentinel_omission(tmp_path: Path, dec
         assert_scientific_inventory(tmp_path)
 
 
-def test_workflow_reuses_original_acquisition_and_isolates_write_credentials(tmp_path: Path) -> None:
+def test_workflow_reuses_original_acquisition_and_isolates_write_credentials() -> None:
     workflow = read_workflow(WORKFLOW)
     assert set(workflow["on"]) == {"workflow_dispatch"}
     assert set(workflow["on"]["workflow_dispatch"]["inputs"]) == {"tag", "transfer", "digest"}
     assert workflow["concurrency"]["cancel-in-progress"] is False
     jobs = workflow["jobs"]
-    assert set(jobs) == {"runtime", "fetch", "verify"}
-    runtime, fetch, verify = (jobs[name] for name in ("runtime", "fetch", "verify"))
+    assert set(jobs) == {"runtime", "fetch", "verify", "confirm-draft"}
+    runtime, fetch, verify, confirm = (jobs[name] for name in ("runtime", "fetch", "verify", "confirm-draft"))
     assert "run_attempt" not in runtime["if"]
-    for job in (runtime, fetch, verify):
-        guard = job["steps"][0]
-        assert guard["if"] == "github.run_attempt != '1'"
-        assert guard == runtime["steps"][0]
-    rejected = run_bash_fixture(runtime["steps"][0]["run"], tmp_path, {"GITHUB_RUN_ATTEMPT": "2"})
-    assert rejected.returncode == 1
-    assert "reconcile the original run" in rejected.stderr
+    assert "github.run_attempt !=" not in WORKFLOW.read_text(encoding="utf-8")
     assert "github.triggering_actor == 'acgetchell'" in runtime["if"]
     assert runtime["permissions"] == {"contents": "read"}
     assert "benchmark-dispatch.json" in yaml.safe_dump(runtime)
     assert fetch["needs"] == "runtime"
-    assert fetch["permissions"] == {"actions": "read", "contents": "write"}
-    assert all("checkout@" not in step.get("uses", "") and not step.get("uses", "").startswith("./") for step in fetch["steps"])
+    assert confirm["needs"] == ["runtime", "verify"]
+    for job, operation in ((fetch, "retrieve"), (confirm, "confirm")):
+        assert job["permissions"] == {"actions": "read", "contents": "write"}
+        assert all("checkout@" not in step.get("uses", "") and not step.get("uses", "").startswith("./") for step in job["steps"])
+        marker = next(step for step in job["steps"] if step.get("name") == "Confirm exhausted GitHub read retries")
+        assert marker["if"] == f"failure() && steps.{operation}.outcome == 'failure' && steps.{operation}.outputs.transient_read == 'true'"
+    check = next(step for step in confirm["steps"] if step.get("id") == "confirm")
+    assert check["name"] == "Confirm live draft inventory"
+    assert "release workflow confirm-benchmark --repository 'acgetchell/la-stack'" in check["run"]
     assert verify["needs"] == ["fetch", "runtime"]
     assert verify["permissions"] == {"contents": "read", "checks": "read", "actions": "read"}
-    checkout = verify["steps"][1]
+    checkout = verify["steps"][0]
     assert checkout["with"] == {"ref": "${{ github.sha }}", "fetch-depth": 0, "persist-credentials": False}
     steps = {step.get("name"): step for step in verify["steps"]}
     candidate = steps["Download exact candidate input"]["with"]

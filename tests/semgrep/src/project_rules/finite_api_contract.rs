@@ -124,10 +124,36 @@ pub struct ValidatedExactInput<const D: usize> {
     rhs: Vector<D>,
 }
 
-pub struct CleanValidatedExactInput<const D: usize> {
-    // ok: la-stack.rust.validated-exact-input-fields-private
-    matrix: Matrix<D>,
-    rhs: Vector<D>,
+mod invalid_crate_visible_validation {
+    use super::{ExactInput, Matrix, Vector};
+
+    // ruleid: la-stack.rust.exact-benchmark-validation-must-return-proof
+    pub(crate) fn validate_exact_fixture<const D: usize>(_input: ExactInput<D>) -> bool {
+        true
+    }
+
+    pub(crate) struct ValidatedExactInput<const D: usize> {
+        matrix: Matrix<D>,
+        // ruleid: la-stack.rust.validated-exact-input-fields-private
+        pub(crate) rhs: Vector<D>,
+    }
+}
+
+mod valid_crate_visible_validation {
+    use super::{ExactInput, Matrix, Vector};
+
+    // ok: la-stack.rust.exact-benchmark-validation-must-return-proof
+    pub(crate) fn validate_exact_fixture<const D: usize>(
+        _input: ExactInput<D>,
+    ) -> ValidatedExactInput<D> {
+        todo!()
+    }
+
+    pub(crate) struct ValidatedExactInput<const D: usize> {
+        // ok: la-stack.rust.validated-exact-input-fields-private
+        matrix: Matrix<D>,
+        rhs: Vector<D>,
+    }
 }
 
 mod private_validated_fields {

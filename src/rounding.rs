@@ -6,6 +6,21 @@
 //! IEEE 754 binary64 \[[9](https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#ref-9)\]
 //! with round-to-nearest, ties-to-even, and gradual underflow.
 
+use core::cmp::Ordering;
+
+/// Compare an exact result to its rounded value given their finite residual.
+/// Both signs of zero represent equality.
+#[inline]
+pub(crate) const fn residual_ordering(residual: f64) -> Ordering {
+    if residual < 0.0 {
+        Ordering::Less
+    } else if residual > 0.0 {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    }
+}
+
 /// Return the exact error in a rounded binary64 sum.
 ///
 /// This uses [Dekker's](https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#ref-21) magnitude-ordered `FastTwoSum`
@@ -46,6 +61,78 @@ pub(crate) const fn decompose_magnitude(value: f64) -> (u128, i64) {
     }
 }
 
+/// Round an exact nonnegative integer times `2^exponent` to binary64.
+/// Words are little-endian, with optional high zero padding. Callers supply
+/// a product of matrix entries or a fixed-size sum of products.
+/// Return `None` only when rounding would overflow.
+#[expect(
+    clippy::cast_possible_wrap,
+    clippy::cast_possible_truncation,
+    reason = "the bit positions fit usize and i64 and at most 53 bits are retained"
+)]
+pub(crate) const fn round_binary_magnitude(words: &[u64], exponent: i64) -> Option<f64> {
+    const FRACTION_BITS: u32 = 52;
+    const EXPONENT_BIAS: i64 = 1023;
+    const MIN_NORMAL_EXPONENT: i64 = -1022;
+    const MIN_SUBNORMAL_EXPONENT: i64 = -1074;
+    let mut used = words.len();
+    while used > 0 && words[used - 1] == 0 {
+        used -= 1;
+    }
+    if used == 0 {
+        return Some(0.0);
+    }
+    let width = (used - 1) * 64 + words[used - 1].bit_width() as usize;
+    let top = exponent + width as i64 - 1;
+    if top > EXPONENT_BIAS {
+        return None;
+    }
+    if top < MIN_SUBNORMAL_EXPONENT - 1 {
+        return Some(0.0);
+    }
+
+    let grid = if top < MIN_NORMAL_EXPONENT {
+        MIN_SUBNORMAL_EXPONENT
+    } else {
+        top - FRACTION_BITS as i64
+    };
+    let shift = grid - exponent;
+    let significand = if shift <= 0 {
+        // The whole integer fits in the destination significand.
+        words[0] << -shift
+    } else {
+        // Two adjacent words cover the guard bit and all retained bits.
+        let guard = (shift - 1).cast_unsigned() as usize;
+        let word = guard / 64;
+        let bit = guard % 64;
+        let mut pair = words[word] as u128;
+        if word + 1 < used {
+            pair |= (words[word + 1] as u128) << 64;
+        }
+        let kept = (pair >> (bit + 1)) as u64;
+        // A guard bit with a nonzero tail rounds up. At a midpoint,
+        // round up only if the retained significand is odd.
+        let guard_mask = 1_u128 << bit;
+        if pair & guard_mask == 0 {
+            kept
+        } else {
+            let mut up = kept & 1 != 0 || pair & (guard_mask - 1) != 0;
+            let mut i = 0;
+            while !up && i < word {
+                up = words[i] != 0;
+                i += 1;
+            }
+            if up { kept + 1 } else { kept }
+        }
+    };
+
+    // Include the hidden bit by addition. A rounding carry then moves
+    // naturally to the next binade, including at both range limits.
+    let base = (grid - MIN_SUBNORMAL_EXPONENT).cast_unsigned() << FRACTION_BITS;
+    let value = f64::from_bits(base + significand);
+    if value.is_finite() { Some(value) } else { None }
+}
+
 /// Compare two positive values represented as `significand × 2^exponent`.
 ///
 /// This integer comparison uses the binary64 decomposition above. Alignment
@@ -57,14 +144,14 @@ const fn compare_binary_magnitudes(
     left_exponent: i64,
     right_significand: u128,
     right_exponent: i64,
-) -> i8 {
+) -> Ordering {
     let left_top = left_exponent + (left_significand.bit_width() - 1) as i64;
     let right_top = right_exponent + (right_significand.bit_width() - 1) as i64;
     if left_top < right_top {
-        return -1;
+        return Ordering::Less;
     }
     if left_top > right_top {
-        return 1;
+        return Ordering::Greater;
     }
 
     // Equal top bits bound either shift by the difference in widths (at most 127).
@@ -76,11 +163,11 @@ const fn compare_binary_magnitudes(
     let aligned_left = left_significand << (left_exponent - common_exponent).cast_unsigned();
     let aligned_right = right_significand << (right_exponent - common_exponent).cast_unsigned();
     if aligned_left < aligned_right {
-        -1
+        Ordering::Less
     } else if aligned_left > aligned_right {
-        1
+        Ordering::Greater
     } else {
-        0
+        Ordering::Equal
     }
 }
 
@@ -95,7 +182,7 @@ const fn compare_binary_magnitudes(
 /// including rounding to zero.
 /// Callers supply nonzero finite operands and their finite rounded product.
 #[inline]
-pub(crate) const fn compare_product_with_rounded(left: f64, right: f64, rounded: f64) -> i8 {
+pub(crate) const fn compare_product_with_rounded(left: f64, right: f64, rounded: f64) -> Ordering {
     // If rounded has leading exponent E, the exact product has at most 106
     // bits and leading exponent at least E-1 (a binade-crossing round-up).
     // Its least significant bit is therefore at least 2^(E-106). E >= -968
@@ -107,16 +194,9 @@ pub(crate) const fn compare_product_with_rounded(left: f64, right: f64, rounded:
         // range. This also avoids an FMA dependency for exact unit products.
         const FRACTION_MASK: u64 = 0x000f_ffff_ffff_ffff;
         if left.to_bits() & FRACTION_MASK == 0 || right.to_bits() & FRACTION_MASK == 0 {
-            return 0;
+            return Ordering::Equal;
         }
-        let residual = left.mul_add(right, -rounded);
-        return if residual < 0.0 {
-            -1
-        } else if residual > 0.0 {
-            1
-        } else {
-            0
-        };
+        return residual_ordering(left.mul_add(right, -rounded));
     }
 
     compare_product_with_rounded_integer(left, right, rounded)
@@ -125,10 +205,14 @@ pub(crate) const fn compare_product_with_rounded(left: f64, right: f64, rounded:
 /// Keep the underflow-sensitive integer path out of each inlined normal product.
 #[cold]
 #[inline(never)]
-const fn compare_product_with_rounded_integer(left: f64, right: f64, rounded: f64) -> i8 {
+const fn compare_product_with_rounded_integer(left: f64, right: f64, rounded: f64) -> Ordering {
     let negative = left.is_sign_negative() != right.is_sign_negative();
     if rounded == 0.0 {
-        return if negative { -1 } else { 1 };
+        return if negative {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        };
     }
 
     let (left_significand, left_exponent) = decompose_magnitude(left);
@@ -144,7 +228,7 @@ const fn compare_product_with_rounded_integer(left: f64, right: f64, rounded: f6
     );
 
     if negative {
-        -magnitude_relation
+        magnitude_relation.reverse()
     } else {
         magnitude_relation
     }
@@ -163,44 +247,88 @@ pub(crate) const fn compare_quotient_with_rounded(
     numerator: f64,
     denominator: f64,
     rounded: f64,
-) -> i8 {
+) -> Ordering {
     if numerator == 0.0 {
-        return 0;
+        return Ordering::Equal;
     }
     let negative = numerator.is_sign_negative() != denominator.is_sign_negative();
     if rounded == 0.0 {
-        return if negative { -1 } else { 1 };
+        return if negative {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        };
     }
     let (n, ne) = decompose_magnitude(numerator);
     let (d, de) = decompose_magnitude(denominator);
     let (q, qe) = decompose_magnitude(rounded);
     let relation = compare_binary_magnitudes(n, ne, q * d, qe + de);
-    if negative { -relation } else { relation }
+    if negative {
+        relation.reverse()
+    } else {
+        relation
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{compare_binary_magnitudes, compare_product_with_rounded};
+    use super::{
+        Ordering, compare_binary_magnitudes, compare_product_with_rounded,
+        compare_quotient_with_rounded, residual_ordering,
+    };
 
     #[test]
     fn product_comparison_preserves_tiny_residuals_and_const_evaluation() {
         const LEFT: f64 = 1.0_f64.next_up();
-        const RELATION: i8 = compare_product_with_rounded(LEFT, LEFT, LEFT * LEFT);
-        assert_eq!(RELATION, 1);
-        assert_eq!(compare_product_with_rounded(-LEFT, LEFT, -LEFT * LEFT), -1);
+        const RELATION: Ordering = compare_product_with_rounded(LEFT, LEFT, LEFT * LEFT);
+        assert_eq!(RELATION, Ordering::Greater);
+        assert_eq!(
+            compare_product_with_rounded(-LEFT, LEFT, -LEFT * LEFT),
+            Ordering::Less
+        );
 
         let tiny = f64::from_bits((1023 - 1000) << 52).next_up();
         let rounded = tiny * LEFT;
         assert!(rounded.is_normal());
         // The exact residual is positive but lies below the least subnormal.
         assert_eq!(tiny.mul_add(LEFT, -rounded).to_bits() << 1, 0);
-        assert_eq!(compare_product_with_rounded(tiny, LEFT, rounded), 1);
-        assert_eq!(compare_product_with_rounded(-tiny, LEFT, -rounded), -1);
+        assert_eq!(
+            compare_product_with_rounded(tiny, LEFT, rounded),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_product_with_rounded(-tiny, LEFT, -rounded),
+            Ordering::Less
+        );
     }
 
     #[test]
     fn binary_magnitude_comparison_orders_distinct_top_exponents() {
-        assert_eq!(compare_binary_magnitudes(1, 1, 1, 0), 1);
-        assert_eq!(compare_binary_magnitudes(1, 0, 1, 1), -1);
+        assert_eq!(compare_binary_magnitudes(1, 1, 1, 0), Ordering::Greater);
+        assert_eq!(compare_binary_magnitudes(1, 0, 1, 1), Ordering::Less);
+        assert_eq!(compare_binary_magnitudes(1, 1, 2, 0), Ordering::Equal);
+    }
+
+    #[test]
+    fn comparison_distinguishes_exact_zero_from_signed_underflow() {
+        let tiny = f64::from_bits(1);
+        for zero in [0.0, -0.0] {
+            assert_eq!(residual_ordering(zero), Ordering::Equal);
+            assert_eq!(
+                compare_quotient_with_rounded(zero, -2.0, -zero),
+                Ordering::Equal
+            );
+        }
+        for (sign, expected) in [(1.0, Ordering::Greater), (-1.0, Ordering::Less)] {
+            let rounded = sign * 0.0;
+            assert_eq!(
+                compare_product_with_rounded(tiny, sign * 0.5, rounded),
+                expected
+            );
+            assert_eq!(
+                compare_quotient_with_rounded(tiny, sign * 2.0, rounded),
+                expected
+            );
+        }
     }
 }

@@ -8,8 +8,8 @@
 //! 1. **General-case benches** (`exact_d{2..5}`) — a single
 //!    well-conditioned diagonally-dominant matrix per dimension.  These
 //!    measure typical-case performance and track regressions against a
-//!    reproducible input. D=2..=4 also include the direct determinant and
-//!    certified error-bound f64 baselines.
+//!    reproducible input. D=2..=4 measure the direct `f64` determinant
+//!    both alone and paired with its certified bound.
 //! 2. **Adversarial / extreme-input benches** — matrices chosen to
 //!    stress specific corners of the exact-arithmetic pipeline:
 //!    near-singularity (forces the exact integer fallback), large f64 entries
@@ -30,37 +30,39 @@
 //! Fallible exact-to-f64 conversions use a `_result` suffix. Those rows measure
 //! the full `Result` path, including valid `Err(Unrepresentable)` outcomes for
 //! inputs whose exact answer cannot be represented as finite binary64.
+//! The solve-and-convert IDs stay stable across revisions. Each timed
+//! iteration includes `solve_exact` followed by the selected conversion.
 
 use std::hint::black_box;
 
 use criterion::{BenchmarkGroup, Criterion, Throughput, measurement::WallTime};
 
-use la_stack::{ExactF64Conversion, Matrix, Vector};
+use la_stack::ExactF64Conversion;
 
 #[path = "common/bench_utils.rs"]
 mod bench_utils;
+#[path = "common/canonical_conversion.rs"]
+mod canonical_conversion;
 #[path = "common/exact.rs"]
-pub mod exact_bench;
-
-#[path = "common/rational.rs"]
-pub mod rational_bench;
-
+mod exact_bench;
 #[path = "common/exact_diagnostics.rs"]
-pub mod exact_diagnostics;
+mod exact_diagnostics;
+#[path = "common/rational.rs"]
+mod rational_bench;
+#[path = "common/rational_oracle.rs"]
+mod rational_oracle;
 
 use bench_utils::OrAbort;
+use canonical_conversion::{ConversionKind, canonical_conversion_input};
 use exact_bench::{
-    ExactInput, RANDOM_INPUT_ARRAY_LEN, ValidatedExactInput, hilbert_input,
-    large_entries_3x3_input, make_matrix_rows, make_random_input_corpus, make_vector_array,
-    near_singular_3x3_input, validate_exact_fixture, validate_f64_determinant_benchmarks,
+    RANDOM_INPUT_ARRAY_LEN, ValidatedExactInput, hilbert_input, large_entries_3x3_input,
+    make_random_input_corpus, near_singular_3x3_input, validate_exact_fixture, validated_baseline,
 };
 use exact_diagnostics::{
-    ConversionKind, Det4Kind, EXPONENT_SPREADS, ExponentAxis, canonical_conversion_input,
-    exact_det4_input, exponent_spread_input,
+    Det4Kind, EXPONENT_SPREADS, ExponentAxis, exact_det4_input, exponent_spread_input,
 };
-use rational_bench::{
-    RationalInputKind, rational_determinant_gaussian, rational_input, rational_solve_gaussian,
-};
+use rational_bench::{RationalInputKind, rational_input, rational_solve_gaussian};
+use rational_oracle::rational_determinant_gaussian;
 
 /// Exact operation measured by a benchmark group.
 #[derive(Clone, Copy)]
@@ -70,8 +72,8 @@ enum ExactOperation {
     DetExactF64Result,
     DetExactRoundedF64,
     SolveExact,
-    SolveExactF64Result,
-    SolveExactRoundedF64,
+    SolveThenConvertStrict,
+    SolveThenRound,
 }
 
 impl ExactOperation {
@@ -83,8 +85,8 @@ impl ExactOperation {
             Self::DetExactF64Result => "det_exact_f64_result",
             Self::DetExactRoundedF64 => "det_exact_rounded_f64",
             Self::SolveExact => "solve_exact",
-            Self::SolveExactF64Result => "solve_exact_f64_result",
-            Self::SolveExactRoundedF64 => "solve_exact_rounded_f64",
+            Self::SolveThenConvertStrict => "solve_exact_f64_result",
+            Self::SolveThenRound => "solve_exact_rounded_f64",
         }
     }
 }
@@ -95,16 +97,16 @@ const GENERAL_OPERATIONS: &[ExactOperation] = &[
     ExactOperation::DetExactRoundedF64,
     ExactOperation::DetSignExact,
     ExactOperation::SolveExact,
-    ExactOperation::SolveExactF64Result,
-    ExactOperation::SolveExactRoundedF64,
+    ExactOperation::SolveThenConvertStrict,
+    ExactOperation::SolveThenRound,
 ];
 
 const CORPUS_AND_EXTREME_OPERATIONS: &[ExactOperation] = &[
     ExactOperation::DetSignExact,
     ExactOperation::DetExact,
     ExactOperation::SolveExact,
-    ExactOperation::SolveExactF64Result,
-    ExactOperation::SolveExactRoundedF64,
+    ExactOperation::SolveThenConvertStrict,
+    ExactOperation::SolveThenRound,
 ];
 
 /// Compare exact-input row clearing and Bareiss elimination with direct
@@ -117,7 +119,9 @@ fn bench_rational_input<const D: usize>(criterion: &mut Criterion, kind: Rationa
     let input = rational_input::<D>(kind);
     let group_name = match kind {
         RationalInputKind::Small => format!("rational_input_d{D}"),
-        _ => format!("rational_input_{}_d{D}", kind.name()),
+        RationalInputKind::Wide256 | RationalInputKind::Wide1024 => {
+            format!("rational_input_{}_d{D}", kind.name())
+        }
     };
     let mut group = criterion.benchmark_group(group_name);
 
@@ -190,13 +194,16 @@ fn run_exact_operation<const D: usize>(operation: ExactOperation, input: &Valida
                 .or_abort("exact linear solve");
             let _ = black_box(x);
         }
-        ExactOperation::SolveExactF64Result => {
-            let x = black_box(input.matrix()).solve_exact_f64(black_box(input.rhs()));
+        ExactOperation::SolveThenConvertStrict => {
+            let x = black_box(input.matrix())
+                .solve_exact(black_box(input.rhs()))
+                .and_then(|solution| solution.try_to_f64());
             let _ = black_box(x);
         }
-        ExactOperation::SolveExactRoundedF64 => {
+        ExactOperation::SolveThenRound => {
             let x = black_box(input.matrix())
-                .solve_exact_rounded_f64(black_box(input.rhs()))
+                .solve_exact(black_box(input.rhs()))
+                .and_then(|solution| solution.to_rounded_f64())
                 .or_abort("exact linear solve rounded to f64");
             let _ = black_box(x);
         }
@@ -252,13 +259,6 @@ fn bench_det_direct<const D: usize>(
     group: &mut BenchmarkGroup<'_, WallTime>,
     input: &ValidatedExactInput<D>,
 ) {
-    let Some(_) = input
-        .matrix()
-        .det_direct()
-        .or_abort("direct determinant setup")
-    else {
-        panic!("det_direct must support this benchmark dimension");
-    };
     group.bench_function("det_direct", |bencher| {
         bencher.iter(|| {
             let det = black_box(input.matrix())
@@ -272,39 +272,11 @@ fn bench_det_direct<const D: usize>(
     });
 }
 
-/// Add the standalone certified determinant-bound baseline.
-fn bench_det_errbound<const D: usize>(
-    group: &mut BenchmarkGroup<'_, WallTime>,
-    input: &ValidatedExactInput<D>,
-) {
-    let bound = input
-        .matrix()
-        .det_errbound()
-        .or_abort("determinant error-bound setup")
-        .or_abort("determinant error-bound setup");
-    black_box(bound);
-    group.bench_function("det_errbound", |bencher| {
-        bencher.iter(|| {
-            let bound = black_box(input.matrix())
-                .det_errbound()
-                .or_abort("f64 determinant error bound")
-                .or_abort("f64 determinant error bound");
-            black_box(bound);
-        });
-    });
-}
-
 /// Add the paired direct-determinant and certified-bound baseline.
 fn bench_det_direct_with_errbound<const D: usize>(
     group: &mut BenchmarkGroup<'_, WallTime>,
     input: &ValidatedExactInput<D>,
 ) {
-    let estimate = input
-        .matrix()
-        .det_direct_with_errbound()
-        .or_abort("paired determinant-bound setup")
-        .or_abort("paired determinant-bound setup");
-    black_box((estimate.determinant(), estimate.absolute_error_bound()));
     group.bench_function("det_direct_with_errbound", |bencher| {
         bencher.iter(|| {
             let estimate = black_box(input.matrix())
@@ -316,60 +288,35 @@ fn bench_det_direct_with_errbound<const D: usize>(
     });
 }
 
-macro_rules! register_det_filter_benchmarks {
-    ($group:expr, $input:expr, supported) => {{
-        bench_det_direct(&mut $group, &$input);
-        bench_det_direct_with_errbound(&mut $group, &$input);
-        bench_det_errbound(&mut $group, &$input);
-    }};
-    ($group:expr, $matrix:expr, unsupported) => {};
+fn bench_exact_dimension<const D: usize>(c: &mut Criterion) {
+    let input = validated_baseline::<D>();
+    let mut group = c.benchmark_group(format!("exact_d{D}"));
+    group.bench_function("det", |bencher| {
+        bencher.iter(|| {
+            let det = black_box(input.matrix()).det().or_abort("f64 determinant");
+            black_box(det);
+        });
+    });
+
+    if D <= 4 {
+        bench_det_direct(&mut group, &input);
+        bench_det_direct_with_errbound(&mut group, &input);
+    }
+    for &operation in GENERAL_OPERATIONS {
+        bench_exact_operation(&mut group, operation, &input);
+    }
+    group.finish();
 }
 
-macro_rules! gen_exact_benches_for_dim {
-    ($c:expr, $d:literal, $direct:ident) => {{
-        let input = validate_exact_fixture(ExactInput {
-            matrix: Matrix::<$d>::try_from_rows(make_matrix_rows::<$d>())
-                .or_abort("benchmark matrix construction"),
-            rhs: Vector::<$d>::try_new(make_vector_array::<$d>())
-                .or_abort("benchmark RHS vector construction"),
-        });
-        validate_f64_determinant_benchmarks(&input);
-
-        let mut group = ($c).benchmark_group(concat!("exact_d", stringify!($d)));
-
-        // === f64 baselines ===
-        group.bench_function("det", |bencher| {
-            bencher.iter(|| {
-                let det = black_box(input.matrix()).det().or_abort("f64 determinant");
-                black_box(det);
-            });
-        });
-
-        register_det_filter_benchmarks!(group, input, $direct);
-
-        for &operation in GENERAL_OPERATIONS {
-            bench_exact_operation(&mut group, operation, &input);
-        }
-
-        group.finish();
-    }};
-}
-
-macro_rules! gen_random_corpus_benches_for_dim {
-    ($c:expr, $d:literal) => {{
-        let corpus = make_random_input_corpus::<$d>().map(validate_exact_fixture);
-
-        let mut group = ($c).benchmark_group(concat!("exact_random_corpus_d", stringify!($d)));
-        let input_count =
-            u64::try_from(corpus.len()).or_abort("random corpus throughput conversion");
-        group.throughput(Throughput::Elements(input_count));
-
-        for &operation in CORPUS_AND_EXTREME_OPERATIONS {
-            bench_random_corpus_operation(&mut group, &corpus, operation);
-        }
-
-        group.finish();
-    }};
+fn bench_random_corpus_dimension<const D: usize>(c: &mut Criterion) {
+    let corpus = make_random_input_corpus::<D>().map(validate_exact_fixture);
+    let mut group = c.benchmark_group(format!("exact_random_corpus_d{D}"));
+    let input_count = u64::try_from(corpus.len()).or_abort("random corpus throughput conversion");
+    group.throughput(Throughput::Elements(input_count));
+    for &operation in CORPUS_AND_EXTREME_OPERATIONS {
+        bench_random_corpus_operation(&mut group, &corpus, operation);
+    }
+    group.finish();
 }
 
 fn bench_canonical_conversion<const D: usize>(c: &mut Criterion) {
@@ -433,10 +380,10 @@ fn main() {
     let mut c = Criterion::default().configure_from_args();
 
     {
-        gen_exact_benches_for_dim!(&mut c, 2, supported);
-        gen_exact_benches_for_dim!(&mut c, 3, supported);
-        gen_exact_benches_for_dim!(&mut c, 4, supported);
-        gen_exact_benches_for_dim!(&mut c, 5, unsupported);
+        bench_exact_dimension::<2>(&mut c);
+        bench_exact_dimension::<3>(&mut c);
+        bench_exact_dimension::<4>(&mut c);
+        bench_exact_dimension::<5>(&mut c);
     }
 
     // === Fixed random-corpus groups ===
@@ -445,10 +392,10 @@ fn main() {
     // integer inputs in their fixed-seed order. Baseline and current revisions
     // therefore receive exactly the same workload.
     {
-        gen_random_corpus_benches_for_dim!(&mut c, 2);
-        gen_random_corpus_benches_for_dim!(&mut c, 3);
-        gen_random_corpus_benches_for_dim!(&mut c, 4);
-        gen_random_corpus_benches_for_dim!(&mut c, 5);
+        bench_random_corpus_dimension::<2>(&mut c);
+        bench_random_corpus_dimension::<3>(&mut c);
+        bench_random_corpus_dimension::<4>(&mut c);
+        bench_random_corpus_dimension::<5>(&mut c);
     }
 
     {

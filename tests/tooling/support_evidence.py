@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import sys
 import tarfile
+from collections import ChainMap
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,7 +32,8 @@ ISOLATED_RELEASE_PREFIX = ["-I", "-B", "-m", "research_repo_tools"]
 
 def run_bash_fixture(source: str, cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     """Write a temporary script and run it in cwd without inheriting shell startup hooks."""
-    environment = {key: value for key, value in (os.environ | (env or {})).items() if key not in {"BASH_ENV", "SHELLOPTS", "BASHOPTS"}}
+    combined = ChainMap(env or {}, os.environ)
+    environment = {key: value for key, value in combined.items() if key not in {"BASH_ENV", "SHELLOPTS", "BASHOPTS"}}
     with TemporaryDirectory() as directory:
         script = Path(directory) / "workflow step.sh"
         script.write_text(source, encoding="utf-8", newline="\n")

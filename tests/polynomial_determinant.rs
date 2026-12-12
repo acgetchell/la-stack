@@ -8,9 +8,10 @@ use core::assert_matches;
 use std::array::from_fn;
 use std::collections::BTreeMap;
 
-use la_stack::prelude::*;
-use num_traits::{One, Zero};
+use num_traits::Zero;
 use pastey::paste;
+
+use la_stack::prelude::*;
 
 const BUDGET: PolynomialDeterminantBudget = PolynomialDeterminantBudget {
     max_subset_transitions: 1_024,
@@ -26,16 +27,17 @@ fn polynomial(terms: &[(u128, i64)]) -> SparsePolynomial {
         .expect("integer coefficients")
 }
 
-// A dense coefficient vector and factorial permutation enumeration deliberately
-// avoid the production sparse convolution and column-subset recurrence.
-fn permutation_determinant<const D: usize>(
-    matrix: &[[Vec<BigRational>; D]; D],
-) -> Vec<BigRational> {
+// Every fixture entry has coefficients for powers 0, 1 and 2.
+type DenseEntry = [BigRational; 3];
+
+// Dense convolution and factorial permutation enumeration deliberately avoid
+// the production sparse convolution and column-subset recurrence.
+fn permutation_determinant<const D: usize>(matrix: &[[DenseEntry; D]; D]) -> Vec<BigRational> {
     fn visit<const D: usize>(
-        matrix: &[[Vec<BigRational>; D]; D],
+        matrix: &[[DenseEntry; D]; D],
         columns: &mut [usize; D],
         row: usize,
-        result: &mut Vec<BigRational>,
+        result: &mut [BigRational],
     ) {
         if row < D {
             for next in row..D {
@@ -62,42 +64,40 @@ fn permutation_determinant<const D: usize>(
             }
             product = next;
         }
-        result.resize(result.len().max(product.len()), BigRational::zero());
+        assert_eq!(result.len(), product.len());
         for (target, coefficient) in result.iter_mut().zip(product) {
             *target += coefficient;
         }
     }
-    let mut result = Vec::new();
+    let mut result = vec![BigRational::ZERO; 2 * D + 1];
     visit(matrix, &mut from_fn(|i| i), 0, &mut result);
     result
 }
 
-fn dense_terms(coefficients: &[BigRational]) -> BTreeMap<u128, BigRational> {
+fn dense_terms(coefficients: Vec<BigRational>) -> BTreeMap<u128, BigRational> {
     coefficients
-        .iter()
+        .into_iter()
         .enumerate()
         .filter(|(_, coefficient)| !coefficient.is_zero())
-        .map(|(exponent, coefficient)| (exponent as u128, coefficient.clone()))
+        .map(|(exponent, coefficient)| (exponent as u128, coefficient))
         .collect()
 }
 
 fn check_permutations<const D: usize>() {
     for seed in 0..6 {
-        let dense: [[Vec<BigRational>; D]; D] = from_fn(|row| {
+        let dense: [[DenseEntry; D]; D] = from_fn(|row| {
             from_fn(|col| {
-                (0..3)
-                    .map(|e| {
-                        let value =
-                            (row * 7 + col * 11 + e * 13 + row * col * (seed + 1) + seed) % 9;
-                        rational(
-                            i64::try_from(value).unwrap() - 4,
-                            i64::try_from(e + col + 1).unwrap(),
-                        )
-                    })
-                    .collect()
+                from_fn(|e| {
+                    let value = (row * 7 + col * 11 + e * 13 + row * col * (seed + 1) + seed) % 9;
+                    rational(
+                        i64::try_from(value).unwrap() - 4,
+                        i64::try_from(e + col + 1).unwrap(),
+                    )
+                })
             })
         });
-        let mut matrix = dense.clone().map(|row| {
+        let expected = dense_terms(permutation_determinant(&dense));
+        let mut matrix = dense.map(|row| {
             row.map(|coefficients| {
                 SparsePolynomial::try_from_terms(
                     coefficients
@@ -108,11 +108,10 @@ fn check_permutations<const D: usize>() {
                 .unwrap()
             })
         });
-        let expected = dense_terms(&permutation_determinant(&dense));
         let result = polynomial_determinant(&matrix, BUDGET).unwrap();
         assert_eq!(result.terms(), &expected, "order {D}, seed {seed}");
         matrix.swap(0, D - 1);
-        let negative: BTreeMap<_, _> = expected.iter().map(|(&e, c)| (e, -c)).collect();
+        let negative: BTreeMap<_, _> = expected.into_iter().map(|(e, c)| (e, -c)).collect();
         assert_eq!(
             polynomial_determinant(&matrix, BUDGET).unwrap().terms(),
             &negative
@@ -142,8 +141,8 @@ fn check_degenerate<const D: usize>() {
         })
     });
     let total: u128 = exponents.iter().sum();
-    let expected: BTreeMap<_, _> = std::iter::once((total, BigRational::one()))
-        .chain(exponents.iter().map(|e| (total - e, BigRational::one())))
+    let expected: BTreeMap<_, _> = std::iter::once((total, BigRational::ONE))
+        .chain(exponents.iter().map(|e| (total - e, BigRational::ONE)))
         .collect();
     let result = polynomial_determinant(&matrix, BUDGET).unwrap();
     assert_eq!(result.terms(), &expected);
@@ -399,7 +398,7 @@ fn exponent_boundaries_and_error_precedence() {
 
 #[test]
 fn coefficients_remain_exact_beyond_binary64_range() {
-    let wide = BigInt::one() << 2048;
+    let wide = BigInt::ONE << 2048;
     let a = BigRational::new(&wide + 1, 3.into());
     let b = BigRational::new(5.into(), &wide - 1);
     let matrix = [

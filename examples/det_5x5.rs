@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
-//! Compute the determinant of a 5×5 matrix via explicit LU factorization.
+//! Compute a 5×5 determinant with [`Matrix::lu`] and [`Lu::det`].
+//!
+//! Run `cargo run --locked --example det_5x5`.
 
 use approx::assert_abs_diff_eq;
 
@@ -17,9 +19,7 @@ fn main() -> Result<(), LaError> {
         [1.0, 1.0, 1.0, 1.0, 0.0],
     ])?;
 
-    // Compute via explicit LU factorization.
-    let lu = a.lu(DEFAULT_SINGULAR_TOL)?;
-    let det = lu.det()?;
+    let det = a.lu(DEFAULT_SINGULAR_TOL)?.det()?;
     assert_abs_diff_eq!(det, 4.0, epsilon = 1.0e-12);
 
     println!("det = {det}");

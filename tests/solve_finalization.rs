@@ -2,8 +2,15 @@
 
 //! Regression coverage for finite solve results and substitution error order.
 
-use la_stack::{ArithmeticOperation, DEFAULT_SINGULAR_TOL, LaError, Matrix, Vector};
 use pastey::paste;
+
+use la_stack::{ArithmeticOperation, DEFAULT_SINGULAR_TOL, LaError, Matrix, Vector};
+
+fn unit_vector<const D: usize>(index: usize) -> Vector<D> {
+    let mut entries = [0.0; D];
+    entries[index] = 1.0;
+    Vector::try_new(entries).unwrap()
+}
 
 fn assert_diagonal_overflow<const D: usize>() {
     // Exercise every output coordinate, including the last one finalized by LU.
@@ -14,20 +21,31 @@ fn assert_diagonal_overflow<const D: usize>() {
         let mut rhs = [0.0; D];
         rhs[index] = 1.0e300;
         let b = Vector::try_new(rhs).unwrap();
+        let lu = a.lu(DEFAULT_SINGULAR_TOL).unwrap();
+        let ldlt = a.ldlt(DEFAULT_SINGULAR_TOL).unwrap();
         assert_eq!(
-            a.lu(DEFAULT_SINGULAR_TOL).unwrap().solve(b),
+            lu.solve(b),
             Err(LaError::non_finite_computation_step(
                 ArithmeticOperation::LuSolve,
                 index,
             )),
         );
         assert_eq!(
-            a.ldlt(DEFAULT_SINGULAR_TOL).unwrap().solve(b),
+            ldlt.solve(b),
             Err(LaError::non_finite_computation_step(
                 ArithmeticOperation::LdltSolve,
                 index,
             )),
         );
+
+        // Reuse the same factors after failure at each substitution step.
+        // The diagonal itself is the RHS for the all-ones solution.
+        let retry = Vector::try_new(core::array::from_fn(|i| rows[i][i])).unwrap();
+        let ones = Vector::try_new([1.0; D]).unwrap();
+        assert_eq!(lu.solve(retry), Ok(ones));
+        assert_eq!(ldlt.solve(retry), Ok(ones));
+        assert_eq!(lu.det(), Ok(rows[index][index]));
+        assert_eq!(ldlt.det(), Ok(rows[index][index]));
     }
 }
 
@@ -65,6 +83,11 @@ fn assert_forward_overflow<const D: usize>() {
             D - 1,
         )),
     );
+
+    // Both systems share their first column, so A e₀ is the same RHS.
+    let first = Vector::try_new(rows.map(|row| row[0])).unwrap();
+    assert_eq!(lu.solve(first), Ok(unit_vector(0)));
+    assert_eq!(ldlt.solve(first), Ok(unit_vector(0)));
 }
 
 fn assert_back_substitution_overflow<const D: usize>() {
@@ -109,6 +132,12 @@ fn assert_back_substitution_overflow<const D: usize>() {
                 expected_index,
             )),
         );
+
+        // Retry through every affected row using each system's last column.
+        let upper_last = Vector::try_new(upper.map(|row| row[D - 1])).unwrap();
+        let spd_last = Vector::try_new(spd.map(|row| row[D - 1])).unwrap();
+        assert_eq!(lu.solve(upper_last), Ok(unit_vector(D - 1)));
+        assert_eq!(ldlt.solve(spd_last), Ok(unit_vector(D - 1)));
     }
 }
 

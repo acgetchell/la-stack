@@ -1,32 +1,30 @@
 [package]
 name = "la-stack"
 version = "0.5.4"
-edition = "2024"
-rust-version = "1.100.1"
+edition.workspace = true
+rust-version.workspace = true
 autobenches = false
-license = "BSD-3-Clause"
+license.workspace = true
 description = "Fast, stack-allocated linear algebra for fixed dimensions"
 readme = "README.md"
 documentation = "https://docs.rs/la-stack"
 repository = "https://github.com/acgetchell/la-stack"
 categories = [ "mathematics", "science" ]
 keywords = [ "linear-algebra", "geometry", "const-generics", "exact-arithmetic", "robust-predicates" ]
+# Ship the library, its runnable targets and their supporting files. The
+# comparison harness and measurement archives belong to the repository.
 include = [
     "/Cargo.toml",
     "/CHANGELOG.md",
     "/CITATION.cff",
-    "/CONTRIBUTING.md",
     "/LICENSE",
     "/README.md",
     "/REFERENCES.md",
     "/SECURITY.md",
     "/benches/**/*.rs",
-    "/docs/**/*.md",
-    "/docs/assets/**/*.csv",
-    "/docs/assets/**/*.jpg",
-    "/docs/assets/**/*.png",
-    "/docs/assets/**/*.provenance.json",
-    "/docs/assets/**/*.svg",
+    "!/benches/**/vs_linalg.rs",
+    "/docs/archives/changelog/*.md",
+    "/docs/mathematical_basis.md",
     "/examples/**/*.rs",
     "/src/**/*.rs",
     "/tests/*.proptest-regressions",
@@ -35,10 +33,11 @@ include = [
 ]
 
 [dependencies]
-# All runtime deps are optional; see [features] below.
-# Must stay in sync with num-rational
+# The exact feature re-exports BigInt and BigRational. Keep num-bigint
+# compatible with the version used by num-rational.
 num-bigint = { version = "0.4.8", optional = true }
-num-rational = { version = "0.4.2", optional = true }
+num-integer = { version = "0.1.47", optional = true }
+num-rational = { version = "0.4.2", optional = true, default-features = false, features = [ "num-bigint", "std" ] }
 num-traits = { version = "0.2.19", optional = true }
 
 [dev-dependencies]
@@ -46,13 +45,14 @@ allocation-counter = "0.8.1"
 approx.workspace = true
 criterion.workspace = true
 pastey = "0.2.3"
-proptest = "1.12.0"
+# Nextest enforces test timeouts. The strategies only need std.
+proptest = { version = "1.12.0", default-features = false, features = [ "std" ] }
 
 [features]
 default = [  ]
 # cfg-only feature gate for benchmark-only fixtures.
 bench = [  ]
-exact = [ "dep:num-bigint", "dep:num-rational", "dep:num-traits" ]
+exact = [ "dep:num-bigint", "dep:num-integer", "dep:num-rational", "dep:num-traits" ]
 
 [[example]]
 name = "exact_det_3x3"
@@ -141,6 +141,11 @@ rustdoc-args = [ "--cfg", "docsrs" ]
 members = [ "benches/comparison" ]
 default-members = [ "." ]
 resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100.1"
+license = "BSD-3-Clause"
 
 [workspace.dependencies]
 approx = { version = "0.7.0", default-features = false }

@@ -20,28 +20,25 @@
 //! matrices use fraction-free Bareiss elimination \[7\] entirely in `BigInt`
 //! arithmetic — no `BigRational`, no GCD, no denominator tracking. The result
 //! is `(det_int, total_exp)` where `det = det_int × 2^Σ e_row`. `det_exact`
-//! wraps this with `big_int_exp_to_big_rational` to reconstruct a reduced
-//! `BigRational`; `det_exact_f64` converts the same pair only when the exact
-//! value is representable as finite binary64; `det_exact_rounded_f64` rounds
-//! the same exact value to finite binary64; and `det_sign_exact` reads the sign
-//! directly from `det_int` (the scale factor is always positive).
+//! uses `dyadic_to_rational` to reconstruct a reduced `BigRational`.
+//! `det_exact_f64` converts the same pair only when the exact value fits in
+//! finite binary64. `det_exact_rounded_f64` allows rounding to finite binary64.
+//! The integer fallback in `det_sign_exact` reads the sign directly from
+//! `det_int` because the scale factor is always positive.
 //!
-//! `det_sign_exact` adds a two-stage adaptive-precision optimisation inspired
-//! by Shewchuk's robust geometric predicates \[8\]:
-//!
-//! 1. **Fast filter (D ≤ 4)**: compute `det_direct()` and a conservative error
-//!    bound. If `|det| > bound`, the f64 sign is provably correct — return
-//!    immediately without allocating.
-//! 2. **Exact fallback**: evaluate the scaled `BigInt` matrix directly for
-//!    D ≤ 4 or with Bareiss elimination for D ≥ 5, yielding a
-//!    guaranteed-correct sign.
+//! [`Matrix::det_sign_exact`] follows the adaptive approach of Shewchuk's
+//! robust geometric predicates \[8\]. For D ≤ 4, [`Matrix::det_direct_with_errbound`]
+//! supplies the estimate and bound for the
+//! [strict sign test](crate::DeterminantWithErrorBound::certified_nonzero_sign).
+//! A certified nonzero sign requires no allocation. Otherwise, including
+//! when the filter overflows or has no bound, the integer core resolves
+//! the sign. D ≥ 5 uses that core directly.
 //!
 //! ## Linear system solve
 //!
-//! `solve_exact`, `solve_exact_f64`, and `solve_exact_rounded_f64` solve
-//! `A x = b` with a hybrid algorithm that shares the determinant path's exact
-//! integer scaling and then applies Bareiss elimination to the augmented
-//! system. Matrix and RHS entries are decomposed via
+//! [`Matrix::solve_exact`] solves `A x = b` with the determinant path's
+//! exact integer scaling and Bareiss elimination on the augmented system.
+//! Matrix and RHS entries are decomposed via
 //! `decompose_proven_finite_f64` into `mantissa × 2^exponent`. Each side first
 //! derives an independent scale from its minimum exponent. When those scales
 //! differ by at most `MAX_SHARED_SCALE_GAP_BITS` (64), both sides use the lower
@@ -59,9 +56,8 @@
 //! since all arithmetic is exact, any non-zero pivot gives the correct
 //! result (no numerical stability concern). Every finite `f64` is exactly
 //! representable as a rational, so the result is exact for the stored inputs.
-//! `solve_exact_f64` returns `Vector<D>` only when every exact component is
-//! exactly representable as finite binary64; `solve_exact_rounded_f64` returns
-//! the exact components rounded to finite binary64.
+//! The returned [`RationalVector`] supports strict and rounded conversion
+//! through [`ExactF64Conversion`] without repeating elimination.
 //!
 //! ## f64 → integer decomposition
 //!
@@ -104,51 +100,25 @@ use num_bigint::{BigInt, Sign};
 use num_rational::BigRational;
 use num_traits::ToPrimitive;
 
-use crate::matrix::Matrix;
-use crate::rational::RationalVector;
-use crate::vector::Vector;
-use crate::{LaError, UnrepresentableReason};
-
-/// The exact sign of a determinant.
-///
-/// Available with the `exact` Cargo feature.
-///
-/// This type makes the three possible outcomes explicit instead of exposing a
-/// raw integer that could contain values other than −1, 0, or +1.
-///
-/// # Examples
-/// ```
-/// use la_stack::prelude::*;
-///
-/// let sign = Matrix::<2>::identity().det_sign_exact();
-/// assert_eq!(sign, DeterminantSign::Positive);
-/// assert_eq!(sign.as_i8(), 1);
-/// ```
-#[must_use]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DeterminantSign {
-    /// The determinant is strictly negative.
-    Negative,
-    /// The determinant is exactly zero.
-    Zero,
-    /// The determinant is strictly positive.
-    Positive,
-}
+use crate::{DeterminantSign, LaError, Matrix, RationalVector, UnrepresentableReason, Vector};
 
 impl DeterminantSign {
-    /// Return the conventional numeric sign −1, 0, or +1.
-    #[inline]
-    #[must_use]
-    pub const fn as_i8(self) -> i8 {
-        match self {
-            Self::Negative => -1,
-            Self::Zero => 0,
-            Self::Positive => 1,
+    /// Map the integer determinant's sign back to the input matrix.
+    ///
+    /// Binary64 rows are scaled by powers of two and rational rows by positive
+    /// common denominators. Both scaling operations preserve the sign.
+    pub(crate) const fn from_integer_sign(sign: Sign) -> Self {
+        match sign {
+            Sign::Minus => Self::Negative,
+            Sign::NoSign => Self::Zero,
+            Sign::Plus => Self::Positive,
         }
     }
 }
 
 /// Convert an already-computed exact result to finite binary64 output.
+///
+/// Requires the `exact` Cargo feature.
 ///
 /// This extension trait is implemented for [`BigRational`] determinants,
 /// `[BigRational; D]` exact arrays, and [`crate::RationalVector`] solutions.
@@ -178,8 +148,8 @@ impl DeterminantSign {
 ///
 /// let system = Matrix::<1>::try_from_rows([[3.0]])?;
 /// let rhs = Vector::<1>::try_new([3.0])?;
-/// let exact_solution = system.solve_exact(rhs)?;
-/// assert_eq!(exact_solution.try_to_f64()?.into_array(), [1.0]);
+/// let solution = system.solve_exact(rhs)?.try_to_f64()?;
+/// assert_eq!(solution.into_array(), [1.0]);
 /// # Ok(())
 /// # }
 /// ```
@@ -200,6 +170,19 @@ pub trait ExactF64Conversion {
     /// would require rounding, or [`UnrepresentableReason::NotFinite`] when
     /// rounding cannot produce finite output. Exact solution errors include the
     /// first failing component index.
+    ///
+    /// # Examples
+    /// ```
+    /// use la_stack::prelude::*;
+    ///
+    /// # fn main() -> Result<(), LaError> {
+    /// let half = BigRational::new(1.into(), 2.into());
+    /// assert_eq!(half.try_to_f64()?, 0.5);
+    /// let third = BigRational::new(1.into(), 3.into());
+    /// assert!(third.try_to_f64().is_err_and(|err| err.requires_rounding()));
+    /// # Ok(())
+    /// # }
+    /// ```
     fn try_to_f64(&self) -> Result<Self::Output, LaError>;
 
     /// Round the exact value to finite binary64 output.
@@ -210,15 +193,31 @@ pub trait ExactF64Conversion {
     /// Returns [`LaError::Unrepresentable`] with
     /// [`UnrepresentableReason::NotFinite`] when rounding cannot produce finite
     /// output. Exact solution errors include the first failing component index.
+    ///
+    /// # Examples
+    /// The midpoint between `1.0` and its next larger neighbor rounds to even.
+    ///
+    /// ```
+    /// use la_stack::prelude::*;
+    ///
+    /// # fn main() -> Result<(), LaError> {
+    /// let one = BigRational::from_integer(1.into());
+    /// let halfway = &one + BigRational::new(1.into(), BigInt::from(1) << 53);
+    /// assert_eq!(halfway.to_rounded_f64()?, 1.0);
+    /// # Ok(())
+    /// # }
+    /// ```
     fn to_rounded_f64(&self) -> Result<Self::Output, LaError>;
 }
 
-const F64_SIGNIFICAND_BITS: i64 = 53;
-const F64_FRACTION_BITS: i64 = 52;
-const F64_MIN_BINARY_EXPONENT: i64 = -1074;
-const F64_MIN_NORMAL_EXPONENT: i64 = -1022;
-const F64_MAX_BINARY_EXPONENT: i64 = 1023;
-const F64_EXPONENT_BIAS: i64 = 1023;
+// A signed i128 holds any u64 bit count combined with an i32 scale or
+// a negated u64 denominator exponent, including during normalization.
+const F64_SIGNIFICAND_BITS: i128 = 53;
+const F64_FRACTION_BITS: i128 = 52;
+const F64_MIN_BINARY_EXPONENT: i128 = -1074;
+const F64_MIN_NORMAL_EXPONENT: i128 = -1022;
+const F64_MAX_BINARY_EXPONENT: i128 = 1023;
+const F64_EXPONENT_BIAS: i128 = 1023;
 const F64_FRACTION_MASK: u64 = (1u64 << 52) - 1;
 
 /// Decompose an `f64` whose finiteness has already been proven into its IEEE
@@ -266,52 +265,24 @@ const fn decompose_proven_finite_f64(x: f64) -> Component {
 /// When `exp < 0` (denominator is `2^(-exp)`), shared factors of 2 are
 /// stripped from `value` to keep the fraction in lowest terms without a
 /// full GCD computation.
-fn big_int_exp_to_big_rational(mut value: BigInt, mut exp: i32) -> BigRational {
-    if value == BigInt::from(0) {
-        return BigRational::from_integer(BigInt::from(0));
+fn dyadic_to_rational(value: BigInt, exp: i32) -> BigRational {
+    if value == BigInt::ZERO {
+        return BigRational::ZERO;
     }
-
-    // Strip shared powers of 2 between value and the 2^(-exp) denominator.
-    if exp < 0
-        && let Some(tz) = value.trailing_zeros()
-    {
-        let exp_abs = exp.unsigned_abs();
-        let reduce = tz.min(u64::from(exp_abs));
-        value >>= reduce;
-        let remaining_abs = u64::from(exp_abs) - reduce;
-        exp = negative_exponent_from_magnitude(remaining_abs);
-    }
-
     if exp >= 0 {
-        BigRational::new_raw(value << exp.cast_unsigned(), BigInt::from(1u32))
-    } else {
-        BigRational::new_raw(value, BigInt::from(1u32) << exp.unsigned_abs())
-    }
-}
-
-/// Reconstruct a non-positive `i32` exponent from its unsigned magnitude.
-///
-/// The exact-conversion path can produce magnitude 2^31 for `i32::MIN`, which
-/// is one greater than `i32::MAX` and therefore cannot be converted before
-/// negation. Magnitudes derived from an `i32` never exceed that boundary.
-#[inline]
-fn negative_exponent_from_magnitude(magnitude: u64) -> i32 {
-    if magnitude == u64::from(i32::MIN.unsigned_abs()) {
-        return i32::MIN;
+        return BigRational::from_integer(value << exp.cast_unsigned());
     }
 
-    let Ok(value) = i32::try_from(magnitude) else {
-        cold_path();
-        unreachable!("negative exponent magnitude exceeds the i32 domain");
-    };
-    -value
+    // Keep the denominator shift unsigned even for i32::MIN.
+    let shift = u64::from(exp.unsigned_abs());
+    let shared = shift.min(value.trailing_zeros().unwrap_or(0));
+    BigRational::new_raw(value >> shared, BigInt::ONE << (shift - shared))
 }
 
 /// Convert an exact rational result to `f64` only when the conversion is exact.
 ///
-/// This supports the strict `*_exact_f64` public APIs by accepting only dyadic
-/// rational values that fit in finite binary64. The optional `index` is attached
-/// to [`LaError::Unrepresentable`] for vector-valued solve components.
+/// [`ExactF64Conversion::try_to_f64`] accepts only dyadic rational values that
+/// fit in finite binary64. The optional `index` identifies a failing array entry.
 ///
 /// # Errors
 /// Returns [`LaError::Unrepresentable`] with
@@ -320,7 +291,7 @@ fn negative_exponent_from_magnitude(magnitude: u64) -> i32 {
 /// dyadic values outside binary64's exact precision or exponent range.
 /// Returns [`UnrepresentableReason::NotFinite`] for a raw zero denominator or
 /// when rounding cannot produce a finite result.
-fn exact_rational_to_finite_f64(exact: &BigRational, index: Option<usize>) -> Result<f64, LaError> {
+fn rational_to_exact_f64(exact: &BigRational, index: Option<usize>) -> Result<f64, LaError> {
     if exact.denom().sign() == Sign::NoSign {
         cold_path();
         return Err(LaError::unrepresentable(
@@ -333,14 +304,8 @@ fn exact_rational_to_finite_f64(exact: &BigRational, index: Option<usize>) -> Re
         return Ok(0.0);
     }
 
-    let denominator = exact.denom();
-    if denominator.sign() == Sign::Plus
-        && let Some(denominator_exp) = positive_power_of_two_exponent(denominator)
-        && let Ok(denominator_exp) = i32::try_from(denominator_exp)
-    {
-        return big_int_exp_ref_to_finite_f64(exact.numer(), -denominator_exp, index, || {
-            rounded_rational_unrepresentable_reason(exact)
-        });
+    if let Some(denominator_exp) = positive_power_of_two_exponent(exact.denom()) {
+        return dyadic_to_exact_f64(exact.numer(), -denominator_exp, index);
     }
 
     // `BigRational::new_raw` can expose a negative denominator or uncancelled
@@ -348,24 +313,24 @@ fn exact_rational_to_finite_f64(exact: &BigRational, index: Option<usize>) -> Re
     // mathematical quotient is dyadic. Canonical dyadic values take the
     // borrowed fast path above and do not clone.
     let reduced = exact.reduced();
-    reduced_rational_to_finite_f64(&reduced, index)
+    reduced_rational_to_exact_f64(&reduced, index)
 }
 
 /// Return `k` exactly when `value` is the positive integer `2^k`.
-fn positive_power_of_two_exponent(value: &BigInt) -> Option<u64> {
+fn positive_power_of_two_exponent(value: &BigInt) -> Option<i128> {
     if value.sign() != Sign::Plus {
         return None;
     }
 
     let exponent = value.trailing_zeros()?;
-    (value.bits().checked_sub(1) == Some(exponent)).then_some(exponent)
+    (value.bits() - 1 == exponent).then_some(i128::from(exponent))
 }
 
 /// Convert a canonical rational to finite binary64 without rounding.
 ///
 /// Callers must provide a reduced value with a positive denominator, as
 /// guaranteed by [`RationalVector`] storage or by normalization in
-/// [`exact_rational_to_finite_f64`]. This lets canonical vectors avoid another
+/// [`rational_to_exact_f64`]. This lets canonical vectors avoid another
 /// reduction while raw rational inputs still pass through normalization when
 /// needed. The optional `index` identifies the failing solution component.
 ///
@@ -374,48 +339,26 @@ fn positive_power_of_two_exponent(value: &BigInt) -> Option<u64> {
 /// [`UnrepresentableReason::RequiresRounding`] if only a rounded finite result
 /// is available, or [`UnrepresentableReason::NotFinite`] if rounding cannot
 /// produce a finite result.
-fn reduced_rational_to_finite_f64(
+#[inline]
+fn reduced_rational_to_exact_f64(
     exact: &BigRational,
     index: Option<usize>,
 ) -> Result<f64, LaError> {
     let Some(denominator_exp) = positive_power_of_two_exponent(exact.denom()) else {
         cold_path();
+        rational_to_rounded_f64(exact, index)?;
         return Err(LaError::unrepresentable(
             index,
-            rounded_rational_unrepresentable_reason(exact),
-        ));
-    };
-    let Ok(denominator_exp) = i32::try_from(denominator_exp) else {
-        cold_path();
-        return Err(LaError::unrepresentable(
-            index,
-            rounded_rational_unrepresentable_reason(exact),
+            UnrepresentableReason::RequiresRounding,
         ));
     };
 
-    big_int_exp_ref_to_finite_f64(exact.numer(), -denominator_exp, index, || {
-        rounded_rational_unrepresentable_reason(exact)
-    })
-}
-
-/// Classify a failed exact-rational-to-`f64` conversion by the rounded result.
-///
-/// Strict exact conversion has already failed when this helper is called. It
-/// preserves the [`UnrepresentableReason`] recovery contract: callers may retry
-/// with a rounded API only when that rounded result would still be finite.
-fn rounded_rational_unrepresentable_reason(exact: &BigRational) -> UnrepresentableReason {
-    match exact.to_f64() {
-        Some(value) if value.is_finite() => UnrepresentableReason::RequiresRounding,
-        _ => UnrepresentableReason::NotFinite,
-    }
+    dyadic_to_exact_f64(exact.numer(), -denominator_exp, index)
 }
 
 /// Convert an exact rational result to a rounded finite `f64` using IEEE 754
 /// round-to-nearest, ties-to-even.
-fn exact_rational_to_rounded_f64(
-    exact: &BigRational,
-    index: Option<usize>,
-) -> Result<f64, LaError> {
+fn rational_to_rounded_f64(exact: &BigRational, index: Option<usize>) -> Result<f64, LaError> {
     if exact.denom().sign() == Sign::NoSign {
         cold_path();
         return Err(LaError::unrepresentable(
@@ -427,22 +370,13 @@ fn exact_rational_to_rounded_f64(
         return Ok(0.0);
     }
 
-    let Some(value) = exact.to_f64() else {
-        cold_path();
-        return Err(LaError::unrepresentable(
-            index,
-            UnrepresentableReason::NotFinite,
-        ));
-    };
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        cold_path();
-        Err(LaError::unrepresentable(
-            index,
-            UnrepresentableReason::NotFinite,
-        ))
-    }
+    exact
+        .to_f64()
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| {
+            cold_path();
+            LaError::unrepresentable(index, UnrepresentableReason::NotFinite)
+        })
 }
 
 impl ExactF64Conversion for BigRational {
@@ -450,13 +384,26 @@ impl ExactF64Conversion for BigRational {
 
     #[inline]
     fn try_to_f64(&self) -> Result<Self::Output, LaError> {
-        exact_rational_to_finite_f64(self, None)
+        rational_to_exact_f64(self, None)
     }
 
     #[inline]
     fn to_rounded_f64(&self) -> Result<Self::Output, LaError> {
-        exact_rational_to_rounded_f64(self, None)
+        rational_to_rounded_f64(self, None)
     }
+}
+
+/// Convert in index order so the first failing component keeps its location.
+#[inline]
+fn convert_vector<const D: usize>(
+    values: &[BigRational; D],
+    convert: impl Fn(&BigRational, Option<usize>) -> Result<f64, LaError>,
+) -> Result<Vector<D>, LaError> {
+    let mut result = [0.0; D];
+    for (index, value) in values.iter().enumerate() {
+        result[index] = convert(value, Some(index))?;
+    }
+    Vector::try_new(result)
 }
 
 impl<const D: usize> ExactF64Conversion for [BigRational; D] {
@@ -464,20 +411,12 @@ impl<const D: usize> ExactF64Conversion for [BigRational; D] {
 
     #[inline]
     fn try_to_f64(&self) -> Result<Self::Output, LaError> {
-        let mut result = [0.0; D];
-        for (index, value) in self.iter().enumerate() {
-            result[index] = exact_rational_to_finite_f64(value, Some(index))?;
-        }
-        Vector::try_new(result)
+        convert_vector(self, rational_to_exact_f64)
     }
 
     #[inline]
     fn to_rounded_f64(&self) -> Result<Self::Output, LaError> {
-        let mut result = [0.0; D];
-        for (index, value) in self.iter().enumerate() {
-            result[index] = exact_rational_to_rounded_f64(value, Some(index))?;
-        }
-        Vector::try_new(result)
+        convert_vector(self, rational_to_rounded_f64)
     }
 }
 
@@ -486,12 +425,8 @@ impl<const D: usize> ExactF64Conversion for RationalVector<D> {
 
     #[inline]
     fn try_to_f64(&self) -> Result<Self::Output, LaError> {
-        let mut result = [0.0; D];
-        for (index, value) in self.as_array().iter().enumerate() {
-            // Canonical storage already proves reduction and a positive denominator.
-            result[index] = reduced_rational_to_finite_f64(value, Some(index))?;
-        }
-        Vector::try_new(result)
+        // Canonical storage already proves reduction and a positive denominator.
+        convert_vector(self.as_array(), reduced_rational_to_exact_f64)
     }
 
     #[inline]
@@ -519,74 +454,31 @@ fn shifted_magnitude_to_u64(value: &BigInt, shift: u64) -> Option<u64> {
     }
 }
 
-/// Return whether a bit is set in the magnitude of `value`.
-fn magnitude_bit_is_set(value: &BigInt, bit: u64) -> bool {
-    let word_bits = u64::from(u64::BITS);
-    let Ok(word_index) = usize::try_from(bit / word_bits) else {
-        return false;
-    };
-    let bit_index = u32::try_from(bit % word_bits).unwrap_or(0);
-    value
-        .iter_u64_digits()
-        .nth(word_index)
-        .is_some_and(|word| word & (1_u64 << bit_index) != 0)
-}
-
-/// Return whether any magnitude bit below `exclusive_end` is set.
-fn magnitude_has_lower_bits(value: &BigInt, exclusive_end: u64) -> bool {
-    let word_bits = u64::from(u64::BITS);
-    let Ok(full_words) = usize::try_from(exclusive_end / word_bits) else {
-        return value.sign() != Sign::NoSign;
-    };
-    let partial_bits = u32::try_from(exclusive_end % word_bits).unwrap_or(0);
-    let mut digits = value.iter_u64_digits();
-
-    for _ in 0..full_words {
-        if digits.next().unwrap_or(0) != 0 {
-            return true;
-        }
-    }
-
-    if partial_bits == 0 {
-        false
-    } else {
-        let mask = (1_u64 << partial_bits) - 1;
-        digits.next().is_some_and(|word| word & mask != 0)
-    }
-}
-
-/// Right-shift a magnitude and round the retained integer to nearest-even.
+/// Right-shift a magnitude and round the retained significand to nearest-even.
 ///
+/// Callers retain at most 53 bits, so even a carry fits in `u64`.
 /// The guard bit rounds upward exactly when lower discarded bits are nonzero
 /// or the retained integer is odd. This is the IEEE 754 tie rule from
 /// `REFERENCES.md` \[9-10\], applied before binary64 exponent assembly.
-fn rounded_shifted_magnitude_to_u64(value: &BigInt, shift: u64) -> Option<u64> {
+fn rounded_significand(value: &BigInt, shift: u64) -> u64 {
     if shift > value.bits() {
-        return Some(0);
+        return 0;
     }
     let retained = shifted_magnitude_to_u64(value, shift).unwrap_or(0);
     if shift == 0 {
-        return Some(retained);
+        return retained;
     }
 
     let guard_bit = shift - 1;
-    let increment = magnitude_bit_is_set(value, guard_bit)
-        && (magnitude_has_lower_bits(value, guard_bit) || retained & 1 != 0);
-    retained.checked_add(u64::from(increment))
-}
-
-/// Classify an inexact integer conversion, evaluating rounding only in the
-/// maximum exponent bin where it can overflow to infinity.
-#[inline]
-fn inexact_big_int_reason(
-    top_bit_exp: i64,
-    rounded_reason: impl FnOnce() -> UnrepresentableReason,
-) -> UnrepresentableReason {
-    if top_bit_exp < F64_MAX_BINARY_EXPONENT {
-        UnrepresentableReason::RequiresRounding
-    } else {
-        rounded_reason()
-    }
+    // Inspect the magnitude for either sign. A set bit below the guard
+    // distinguishes a value above halfway from an exact tie.
+    let magnitude = value.magnitude();
+    let increment = magnitude.bit(guard_bit)
+        && (retained & 1 != 0
+            || magnitude
+                .trailing_zeros()
+                .is_some_and(|bit| bit < guard_bit));
+    retained + u64::from(increment)
 }
 
 /// Round a `BigInt × 2^exp` pair directly to finite binary64.
@@ -595,160 +487,88 @@ fn inexact_big_int_reason(
 /// significand and rounding decision. It therefore avoids constructing a
 /// potentially enormous [`BigRational`] denominator for very negative
 /// exponents.
-fn big_int_exp_ref_to_rounded_f64(
-    value: &BigInt,
-    exp: i32,
-    index: Option<usize>,
-) -> Result<f64, LaError> {
-    if value.sign() == Sign::NoSign {
-        return Ok(0.0);
-    }
-
-    let sign = if value.sign() == Sign::Minus {
-        1_u64 << 63
-    } else {
-        0
+fn dyadic_to_rounded_f64(value: &BigInt, exp: i32) -> Result<f64, LaError> {
+    let sign = match value.sign() {
+        Sign::NoSign => return Ok(0.0),
+        Sign::Minus => 1_u64 << 63,
+        Sign::Plus => 0,
     };
-    let Ok(bit_len) = i64::try_from(value.bits()) else {
-        cold_path();
-        return Err(LaError::unrepresentable(
-            index,
-            UnrepresentableReason::NotFinite,
-        ));
-    };
-    let Some(mut top_bit_exp) = i64::from(exp).checked_add(bit_len - 1) else {
-        cold_path();
-        return Err(LaError::unrepresentable(
-            index,
-            UnrepresentableReason::NotFinite,
-        ));
-    };
+    let bit_len = i128::from(value.bits());
+    let mut top_bit_exp = i128::from(exp) + bit_len - 1;
     if top_bit_exp > F64_MAX_BINARY_EXPONENT {
         cold_path();
         return Err(LaError::unrepresentable(
-            index,
+            None,
             UnrepresentableReason::NotFinite,
         ));
     }
 
-    if top_bit_exp >= F64_MIN_NORMAL_EXPONENT {
-        let mut significand = if bit_len <= F64_SIGNIFICAND_BITS {
-            let Some(magnitude) = shifted_magnitude_to_u64(value, 0) else {
-                cold_path();
-                unreachable!("nonzero integer must expose magnitude digits");
-            };
-            let shift = u32::try_from(F64_SIGNIFICAND_BITS - bit_len)
-                .unwrap_or_else(|_| unreachable!("normal significand shift must fit u32"));
-            magnitude
-                .checked_shl(shift)
-                .unwrap_or_else(|| unreachable!("normal significand must fit u64"))
-        } else {
-            let shift = u64::try_from(bit_len - F64_SIGNIFICAND_BITS)
-                .unwrap_or_else(|_| unreachable!("positive significand shift must fit u64"));
-            rounded_shifted_magnitude_to_u64(value, shift)
-                .unwrap_or_else(|| unreachable!("rounded binary64 significand must fit u64"))
-        };
-
-        if significand == 1_u64 << F64_SIGNIFICAND_BITS {
-            significand >>= 1;
-            top_bit_exp += 1;
-        }
-        if top_bit_exp > F64_MAX_BINARY_EXPONENT {
-            cold_path();
-            return Err(LaError::unrepresentable(
-                index,
-                UnrepresentableReason::NotFinite,
-            ));
-        }
-
-        let biased_exp = u64::try_from(top_bit_exp + F64_EXPONENT_BIAS)
-            .unwrap_or_else(|_| unreachable!("normal exponent must be positive"));
-        return Ok(f64::from_bits(
-            sign | (biased_exp << F64_FRACTION_BITS) | (significand & F64_FRACTION_MASK),
-        ));
-    }
-
-    let subnormal_shift = i64::from(exp) - F64_MIN_BINARY_EXPONENT;
-    let significand = if subnormal_shift >= 0 {
+    // Round once at the target spacing, even when a carry changes the exponent.
+    let subnormal = top_bit_exp < F64_MIN_NORMAL_EXPONENT;
+    let shift = if subnormal {
+        i128::from(exp) - F64_MIN_BINARY_EXPONENT
+    } else {
+        F64_SIGNIFICAND_BITS - bit_len
+    };
+    let mut significand = if shift >= 0 {
         let Some(magnitude) = shifted_magnitude_to_u64(value, 0) else {
             cold_path();
             unreachable!("nonzero integer must expose magnitude digits");
         };
-        let shift = u32::try_from(subnormal_shift)
-            .unwrap_or_else(|_| unreachable!("subnormal left shift must fit u32"));
+        let shift =
+            u32::try_from(shift).unwrap_or_else(|_| unreachable!("left shift is at most 52 bits"));
         magnitude
             .checked_shl(shift)
-            .unwrap_or_else(|| unreachable!("subnormal significand must fit u64"))
+            .unwrap_or_else(|| unreachable!("binary64 significand must fit u64"))
     } else {
-        let shift = u64::try_from(-subnormal_shift)
-            .unwrap_or_else(|_| unreachable!("subnormal right shift must fit u64"));
-        rounded_shifted_magnitude_to_u64(value, shift)
-            .unwrap_or_else(|| unreachable!("rounded subnormal significand must fit u64"))
+        let shift =
+            u64::try_from(-shift).unwrap_or_else(|_| unreachable!("right shift must fit u64"));
+        rounded_significand(value, shift)
     };
 
-    // Rounding up to 2^52 naturally sets the smallest normal exponent bit.
-    Ok(f64::from_bits(sign | significand))
+    if subnormal {
+        // A carry into bit 52 encodes the smallest normal directly.
+        return Ok(f64::from_bits(sign | significand));
+    }
+    if significand == 1_u64 << F64_SIGNIFICAND_BITS {
+        significand >>= 1;
+        top_bit_exp += 1;
+        if top_bit_exp > F64_MAX_BINARY_EXPONENT {
+            cold_path();
+            return Err(LaError::unrepresentable(
+                None,
+                UnrepresentableReason::NotFinite,
+            ));
+        }
+    }
+
+    let biased_exp = u64::try_from(top_bit_exp + F64_EXPONENT_BIAS)
+        .unwrap_or_else(|_| unreachable!("normal exponent must be positive"));
+    Ok(f64::from_bits(
+        sign | (biased_exp << F64_FRACTION_BITS) | (significand & F64_FRACTION_MASK),
+    ))
 }
 
 /// Borrowed core for exact integer-and-exponent conversion.
 ///
 /// The normalized significand is read directly from the [`BigInt`] digits, so
 /// successful strict conversion does not clone an already-computed exact
-/// result. `rounded_reason` is evaluated only when finite output would require
-/// rounding.
+/// result. Only an inexact value in the highest binade needs a carry check
+/// to distinguish finite rounding from overflow.
 /// After stripping trailing zeros, an odd magnitude with bit length `b` is
 /// representable exactly when `b ≤ 53`, `exp ≥ -1074`, and
 /// `exp + b - 1 ≤ 1023`; see `REFERENCES.md` \[9-10\].
-fn big_int_exp_ref_to_finite_f64(
-    value: &BigInt,
-    exp: i32,
-    index: Option<usize>,
-    rounded_reason: impl FnOnce() -> UnrepresentableReason,
-) -> Result<f64, LaError> {
-    if value.sign() == Sign::NoSign {
+#[inline]
+fn dyadic_to_exact_f64(value: &BigInt, exp: i128, index: Option<usize>) -> Result<f64, LaError> {
+    let Some(trailing_zeros) = value.trailing_zeros() else {
         return Ok(0.0);
-    }
+    };
 
     let is_negative = value.sign() == Sign::Minus;
-    let mut exp = i64::from(exp);
-    let Some(trailing_zeros) = value.trailing_zeros() else {
-        cold_path();
-        unreachable!("nonzero integer must have a least-significant set bit");
-    };
-    let Ok(trailing_zeros_i64) = i64::try_from(trailing_zeros) else {
-        cold_path();
-        return Err(LaError::unrepresentable(
-            index,
-            UnrepresentableReason::NotFinite,
-        ));
-    };
-    let Some(updated_exp) = exp.checked_add(trailing_zeros_i64) else {
-        cold_path();
-        return Err(LaError::unrepresentable(
-            index,
-            UnrepresentableReason::NotFinite,
-        ));
-    };
-    exp = updated_exp;
-
-    let Some(bit_len) = value.bits().checked_sub(trailing_zeros) else {
-        cold_path();
-        unreachable!("trailing-zero count cannot exceed integer bit length");
-    };
-    let Ok(bit_len) = i64::try_from(bit_len) else {
-        cold_path();
-        return Err(LaError::unrepresentable(
-            index,
-            UnrepresentableReason::NotFinite,
-        ));
-    };
-    let Some(top_bit_exp) = exp.checked_add(bit_len - 1) else {
-        cold_path();
-        return Err(LaError::unrepresentable(
-            index,
-            UnrepresentableReason::NotFinite,
-        ));
-    };
+    let exp = exp + i128::from(trailing_zeros);
+    let magnitude_bits = value.bits();
+    let bit_len = i128::from(magnitude_bits) - i128::from(trailing_zeros);
+    let top_bit_exp = exp + bit_len - 1;
     if top_bit_exp > F64_MAX_BINARY_EXPONENT {
         cold_path();
         return Err(LaError::unrepresentable(
@@ -758,11 +578,22 @@ fn big_int_exp_ref_to_finite_f64(
     }
     if exp < F64_MIN_BINARY_EXPONENT || bit_len > F64_SIGNIFICAND_BITS {
         cold_path();
-        // Rounding can overflow only when the exact value already occupies the
-        // maximum binary64 exponent bin. Avoid the full rounding calculation
-        // for every ordinary inexact conversion.
-        let reason = inexact_big_int_reason(top_bit_exp, rounded_reason);
-        return Err(LaError::unrepresentable(index, reason));
+        if top_bit_exp == F64_MAX_BINARY_EXPONENT {
+            // In this binade an inexact value necessarily has more than
+            // 53 significant bits. Round the original magnitude, including
+            // any trailing zeros, and check for a carry into 2^1024.
+            let shift = magnitude_bits - u64::from(f64::MANTISSA_DIGITS);
+            if rounded_significand(value, shift) == 1_u64 << F64_SIGNIFICAND_BITS {
+                return Err(LaError::unrepresentable(
+                    index,
+                    UnrepresentableReason::NotFinite,
+                ));
+            }
+        }
+        return Err(LaError::unrepresentable(
+            index,
+            UnrepresentableReason::RequiresRounding,
+        ));
     }
 
     let Some(mantissa) = shifted_magnitude_to_u64(value, trailing_zeros) else {
@@ -803,24 +634,6 @@ fn big_int_exp_ref_to_finite_f64(
             sign | (biased_exp << F64_FRACTION_BITS) | (significand & F64_FRACTION_MASK),
         ))
     }
-}
-
-fn big_int_exp_to_finite_f64(
-    value: &BigInt,
-    exp: i32,
-    index: Option<usize>,
-) -> Result<f64, LaError> {
-    big_int_exp_ref_to_finite_f64(value, exp, index, || {
-        match big_int_exp_ref_to_rounded_f64(value, exp, index) {
-            Ok(_) => UnrepresentableReason::RequiresRounding,
-            Err(_) => UnrepresentableReason::NotFinite,
-        }
-    })
-}
-
-/// Convert a `BigInt × 2^exp` determinant pair to a rounded finite `f64`.
-fn big_int_exp_to_rounded_f64(value: &BigInt, exp: i32) -> Result<f64, LaError> {
-    big_int_exp_ref_to_rounded_f64(value, exp, None)
 }
 
 // -----------------------------------------------------------------------
@@ -993,7 +806,7 @@ fn decompose_proven_finite_vector<const D: usize>(v: &Vector<D>) -> Decomposed<[
 #[inline]
 fn component_to_big_int(component: Component, scale: ScaleExponent) -> BigInt {
     match component {
-        Component::Zero => BigInt::from(0),
+        Component::Zero => BigInt::ZERO,
         Component::NonZero {
             mantissa,
             exponent,
@@ -1014,7 +827,7 @@ fn build_big_int_matrix<const D: usize>(
 }
 
 /// Build a length-`D` integer vector from components, scaled to a shared base.
-fn build_big_int_vec<const D: usize>(
+fn build_big_int_vector<const D: usize>(
     components: &[Component; D],
     scale: ScaleExponent,
 ) -> [BigInt; D] {
@@ -1078,7 +891,7 @@ fn det4_big_int<const D: usize>(a: &[[BigInt; D]; D]) -> BigInt {
         return det - &a[0][3] * c03;
     }
 
-    let mut det = BigInt::from(0);
+    let mut det = BigInt::ZERO;
 
     if a[0][0].sign() != Sign::NoSign {
         let c00 = det3_big_int_entries([
@@ -1120,7 +933,7 @@ fn det4_big_int<const D: usize>(a: &[[BigInt; D]; D]) -> BigInt {
 /// D≤4 and fraction-free Bareiss elimination otherwise.
 pub(crate) fn det_big_int<const D: usize>(mut a: [[BigInt; D]; D]) -> BigInt {
     if D == 0 {
-        return BigInt::from(1);
+        return BigInt::ONE;
     }
 
     match D {
@@ -1133,7 +946,7 @@ pub(crate) fn det_big_int<const D: usize>(mut a: [[BigInt; D]; D]) -> BigInt {
                 BareissResult::Upper { odd_swaps } => odd_swaps,
                 BareissResult::Singular { .. } => {
                     cold_path();
-                    return BigInt::from(0);
+                    return BigInt::ZERO;
                 }
             };
 
@@ -1170,51 +983,54 @@ fn bareiss_forward_eliminate<const D: usize>(
     a: &mut [[BigInt; D]; D],
     mut rhs: Option<&mut [BigInt; D]>,
 ) -> BareissResult {
-    let zero = BigInt::from(0);
-    let mut prev_pivot = BigInt::from(1);
+    let zero = BigInt::ZERO;
     let mut odd_swaps = false;
 
     for k in 0..D {
         // First-non-zero pivot search.
         if a[k][k] == zero {
-            let mut found = false;
-            for i in (k + 1)..D {
-                if a[i][k] != zero {
-                    a.swap(k, i);
-                    if let Some(r) = &mut rhs {
-                        r.swap(k, i);
-                    }
-                    odd_swaps.toggle();
-                    found = true;
-                    break;
-                }
-            }
-            if !found {
+            let Some(pivot_row) = ((k + 1)..D).find(|&row| a[row][k] != zero) else {
                 cold_path();
                 return BareissResult::Singular { pivot_col: k };
+            };
+            a.swap(k, pivot_row);
+            if let Some(r) = &mut rhs {
+                r.swap(k, pivot_row);
             }
+            odd_swaps.toggle();
         }
 
-        // The final pivot has now been proven non-zero. There are no rows or
-        // columns left to eliminate, and `prev_pivot` would never be read again.
+        // The final pivot is nonzero and has no rows below it.
         if k + 1 == D {
             break;
         }
 
-        // Elimination.  The Bareiss update reads the current `a[i][k]`
-        // in both the inner `j`-loop and the RHS update, so zero it only
-        // *after* those reads.
-        for i in (k + 1)..D {
+        // Pivot searches only swap rows at or below k. The completed rows
+        // retain both pivots while we update the disjoint trailing rows.
+        let (upper, below) = a.split_at_mut(k + 1);
+        let pivot_row = &upper[k];
+        let pivot = &pivot_row[k];
+        let previous_pivot = k.checked_sub(1).map(|i| &upper[i][i]);
+        for (i, row) in (k + 1..D).zip(below) {
+            // Leave zero in the eliminated cell and retain its multiplier
+            // for the entire row, including the optional augmented column.
+            let multiplier = take(&mut row[k]);
+            let update = |value: &BigInt, above: &BigInt| {
+                let numerator = pivot * value - &multiplier * above;
+                // The first step has divisor one. Return the numerator
+                // directly to avoid copying its digits during division.
+                match previous_pivot {
+                    Some(divisor) => numerator / divisor,
+                    None => numerator,
+                }
+            };
             for j in (k + 1)..D {
-                a[i][j] = (&a[k][k] * &a[i][j] - &a[i][k] * &a[k][j]) / &prev_pivot;
+                row[j] = update(&row[j], &pivot_row[j]);
             }
             if let Some(r) = &mut rhs {
-                r[i] = (&a[k][k] * &r[i] - &a[i][k] * &r[k]) / &prev_pivot;
+                r[i] = update(&r[i], &r[k]);
             }
-            a[i][k].clone_from(&zero);
         }
-
-        prev_pivot.clone_from(&a[k][k]);
     }
 
     // Post-conditions (debug builds only): `a` is upper triangular with
@@ -1242,12 +1058,16 @@ fn bareiss_forward_eliminate<const D: usize>(
 ///
 /// # Errors
 /// Returns [`LaError::DeterminantScaleOverflow`] if the final sum does not fit
-/// the internal `i32` exponent representation. The error retains the minimum
-/// non-zero entry exponent across the original matrix.
+/// the internal `i32` exponent representation. The error retains the rejected
+/// sum and the minimum exponent among non-zero matrix entries.
 fn determinant_scale_exp<const D: usize>(total: i64, e_min: i32) -> Result<i32, LaError> {
     let Ok(total_exp) = i32::try_from(total) else {
         cold_path();
-        return Err(LaError::determinant_scale_overflow(D, e_min));
+        return Err(LaError::DeterminantScaleOverflow {
+            dim: D,
+            min_exponent: e_min,
+            total_exponent: Some(total),
+        });
     };
     Ok(total_exp)
 }
@@ -1279,10 +1099,10 @@ fn scaled_det_int_finite<const D: usize>(m: &Matrix<D>) -> (BigInt, [ScaleExpone
         has_zero_row |= decomposed.min_exponent().is_none();
         let scale = ScaleExponent::for_decomposed(&decomposed);
         scales[row] = scale;
-        build_big_int_vec(decomposed.components(), scale)
+        build_big_int_vector(decomposed.components(), scale)
     });
     if has_zero_row {
-        return (BigInt::from(0), scales);
+        return (BigInt::ZERO, scales);
     }
     (det_big_int(a), scales)
 }
@@ -1305,14 +1125,6 @@ fn exact_det_int_finite<const D: usize>(m: &Matrix<D>) -> Result<(BigInt, i32), 
     let minimum = scales.iter().map(|scale| scale.get()).min().unwrap_or(0);
     let total_exp = determinant_scale_exp::<D>(total, minimum)?;
     Ok((det_int, total_exp))
-}
-
-/// Compute the exact determinant of a `D×D` matrix using direct `BigInt`
-/// expansions for D≤4 or integer-only Bareiss elimination for D≥5, then return
-/// the result as a `BigRational`.
-fn exact_det_finite<const D: usize>(m: &Matrix<D>) -> Result<BigRational, LaError> {
-    let (det_int, total_exp) = exact_det_int_finite(m)?;
-    Ok(big_int_exp_to_big_rational(det_int, total_exp))
 }
 
 /// Solve `A x = b` exactly after matrix and RHS finiteness has been proven.
@@ -1365,7 +1177,7 @@ fn bareiss_solve_components<const D: usize>(
         (independent_matrix_scale, independent_rhs_scale)
     };
     let a = build_big_int_matrix(matrix.components(), matrix_scale);
-    let rhs = build_big_int_vec(rhs.components(), rhs_scale);
+    let rhs = build_big_int_vector(rhs.components(), rhs_scale);
     let mut x = solve_big_int(a, rhs)?;
 
     let solution_scale_exp = rhs_scale
@@ -1373,7 +1185,7 @@ fn bareiss_solve_components<const D: usize>(
         .checked_sub(matrix_scale.get())
         .unwrap_or_else(|| unreachable!("finite f64 scale difference cannot overflow i32"));
     if solution_scale_exp != 0 {
-        let solution_scale = big_int_exp_to_big_rational(BigInt::from(1_u8), solution_scale_exp);
+        let solution_scale = dyadic_to_rational(BigInt::ONE, solution_scale_exp);
         for component in &mut x {
             *component *= &solution_scale;
         }
@@ -1410,14 +1222,14 @@ pub(crate) fn solve_big_int<const D: usize>(
         }
     }
 
-    let mut denominator = BigInt::from(1);
+    let mut denominator = BigInt::ONE;
     for i in (0..D).rev() {
         let mut sum = &rhs[i] * &denominator;
         for j in (i + 1)..D {
             sum -= &a[i][j] * &rhs[j];
         }
         let (numerator, factor) = BigRational::new(sum, take(&mut a[i][i])).into_raw();
-        if factor != BigInt::from(1) {
+        if factor != BigInt::ONE {
             denominator *= &factor;
             for solved in &mut rhs[i + 1..] {
                 *solved *= &factor;
@@ -1427,71 +1239,6 @@ pub(crate) fn solve_big_int<const D: usize>(
     }
 
     Ok(rhs.map(|numerator| BigRational::new(numerator, denominator.clone())))
-}
-
-/// Exact determinant converted to finite `f64` without rounding.
-///
-/// This preserves the strict contract of [`Matrix::det_exact_f64`]: if the exact
-/// determinant is not representable as a finite binary64 value, callers receive
-/// a typed [`LaError::Unrepresentable`] instead of a rounded result.
-///
-/// # Errors
-/// Returns [`LaError::DeterminantScaleOverflow`] if determinant scaling
-/// overflows the internal exponent representation.
-///
-/// Returns [`LaError::Unrepresentable`] with
-/// [`UnrepresentableReason::RequiresRounding`] when the exact determinant is
-/// finite but not exactly representable as binary64, or
-/// [`UnrepresentableReason::NotFinite`] when no finite `f64` can represent it.
-#[inline]
-fn det_exact_f64_finite<const D: usize>(m: &Matrix<D>) -> Result<f64, LaError> {
-    let (det_int, total_exp) = exact_det_int_finite(m)?;
-    big_int_exp_to_finite_f64(&det_int, total_exp, None)
-}
-
-/// Exact determinant rounded to finite `f64`.
-///
-/// This is the intentionally lossy counterpart to [`det_exact_f64_finite`] and
-/// the private implementation target for [`Matrix::det_exact_rounded_f64`].
-///
-/// # Errors
-/// Returns [`LaError::DeterminantScaleOverflow`] if determinant scaling
-/// overflows the internal exponent representation.
-///
-/// Returns [`LaError::Unrepresentable`] with
-/// [`UnrepresentableReason::NotFinite`] if rounding cannot produce a finite `f64`.
-#[inline]
-fn det_exact_rounded_f64_finite<const D: usize>(m: &Matrix<D>) -> Result<f64, LaError> {
-    let (det_int, total_exp) = exact_det_int_finite(m)?;
-    big_int_exp_to_rounded_f64(&det_int, total_exp)
-}
-
-/// Exact determinant sign for an already finite matrix.
-///
-/// The fast `f64` filter treats overflowed or underflow-sensitive scalar
-/// intermediates as inconclusive, then falls back to exact integer sign
-/// computation: direct expansion for D≤4 or Bareiss elimination for D≥5.
-///
-#[inline]
-fn det_sign_exact_finite<const D: usize>(m: &Matrix<D>) -> DeterminantSign {
-    if let Ok(Some(estimate)) = m.det_direct_with_errbound() {
-        let det_f64 = estimate.determinant();
-        let error_bound = estimate.absolute_error_bound();
-        if det_f64 > error_bound {
-            return DeterminantSign::Positive;
-        }
-        if det_f64 < -error_bound {
-            return DeterminantSign::Negative;
-        }
-    }
-
-    cold_path();
-    let (det_int, _) = scaled_det_int_finite(m);
-    match det_int.sign() {
-        Sign::Plus => DeterminantSign::Positive,
-        Sign::Minus => DeterminantSign::Negative,
-        Sign::NoSign => DeterminantSign::Zero,
-    }
 }
 
 impl<const D: usize> Matrix<D> {
@@ -1530,7 +1277,8 @@ impl<const D: usize> Matrix<D> {
     /// overflows the internal exponent representation.
     #[inline]
     pub fn det_exact(&self) -> Result<BigRational, LaError> {
-        exact_det_finite(self)
+        let (det_int, total_exp) = exact_det_int_finite(self)?;
+        Ok(dyadic_to_rational(det_int, total_exp))
     }
 
     /// Exact determinant converted to `f64`.
@@ -1564,11 +1312,14 @@ impl<const D: usize> Matrix<D> {
     /// Returns [`LaError::DeterminantScaleOverflow`] if determinant scaling
     /// overflows the internal exponent representation.
     ///
-    /// Returns [`LaError::Unrepresentable`] if the exact determinant cannot be
-    /// represented exactly as a finite `f64`.
+    /// Returns [`LaError::Unrepresentable`] with
+    /// [`UnrepresentableReason::RequiresRounding`] if the determinant needs
+    /// rounding to fit in a finite `f64`, or [`UnrepresentableReason::NotFinite`]
+    /// if even the rounded result would overflow.
     #[inline]
     pub fn det_exact_f64(&self) -> Result<f64, LaError> {
-        det_exact_f64_finite(self)
+        let (det_int, total_exp) = exact_det_int_finite(self)?;
+        dyadic_to_exact_f64(&det_int, i128::from(total_exp), None)
     }
 
     /// Exact determinant rounded to `f64`.
@@ -1611,21 +1362,25 @@ impl<const D: usize> Matrix<D> {
     /// Returns [`LaError::DeterminantScaleOverflow`] if determinant scaling
     /// overflows the internal exponent representation.
     ///
-    /// Returns [`LaError::Unrepresentable`] if rounding cannot produce a finite `f64`.
+    /// Returns [`LaError::Unrepresentable`] with [`UnrepresentableReason::NotFinite`]
+    /// if the determinant cannot be rounded to a finite `f64`.
     #[inline]
     pub fn det_exact_rounded_f64(&self) -> Result<f64, LaError> {
-        det_exact_rounded_f64_finite(self)
+        let (det_int, total_exp) = exact_det_int_finite(self)?;
+        dyadic_to_rounded_f64(&det_int, total_exp)
     }
 
-    /// Exact linear system solve using hybrid integer/rational arithmetic.
+    /// Solve `A x = b` exactly for the stored entries and return a [`RationalVector`].
     ///
     /// Requires the `exact` Cargo feature.
     ///
-    /// Solves `A x = b` where `A` is `self` and `b` is the given vector.
-    /// Returns the exact solution as [`RationalVector<D>`]. Every finite `f64`
-    /// is exactly representable as a rational, so the conversion is lossless
-    /// and the result is exact for the stored binary64 entries. It cannot
+    /// Each stored `f64` is lifted to a rational without loss. The solve cannot
     /// recover precision lost before matrix or vector construction.
+    ///
+    /// To obtain a [`Vector`], call [`ExactF64Conversion::try_to_f64`] on the
+    /// solution for strict conversion or [`ExactF64Conversion::to_rounded_f64`]
+    /// for nearest-even rounding. Both borrow the same solution and report
+    /// [`LaError::Unrepresentable`] with the first failing component index.
     ///
     /// # When to use
     ///
@@ -1663,6 +1418,29 @@ impl<const D: usize> Matrix<D> {
     /// let x = a.solve_exact(b)?;
     /// assert_eq!(x.as_array()[0], BigRational::from_integer(1.into()));
     /// assert_eq!(x.as_array()[1], BigRational::from_integer(2.into()));
+    /// assert_eq!(x.try_to_f64()?.into_array(), [1.0, 2.0]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// When the solution needs rounding, reuse the same exact result.
+    ///
+    /// ```
+    /// use la_stack::prelude::*;
+    ///
+    /// # fn main() -> Result<(), LaError> {
+    /// let a = Matrix::try_from_rows([[3.0]])?;
+    /// let b = Vector::try_new([1.0])?;
+    /// let x = a.solve_exact(b)?;
+    /// core::assert_matches!(
+    ///     x.try_to_f64(),
+    ///     Err(LaError::Unrepresentable {
+    ///         index: Some(0),
+    ///         reason: UnrepresentableReason::RequiresRounding,
+    ///         ..
+    ///     })
+    /// );
+    /// assert_eq!(x.to_rounded_f64()?.into_array(), [1.0 / 3.0]);
     /// # Ok(())
     /// # }
     /// ```
@@ -1674,84 +1452,6 @@ impl<const D: usize> Matrix<D> {
         bareiss_solve_finite(self, &b).map(RationalVector::from_canonical_array)
     }
 
-    /// Exact linear system solve converted to `f64`.
-    ///
-    /// Requires the `exact` Cargo feature.
-    ///
-    /// Computes the exact [`BigRational`] solution via
-    /// [`solve_exact`](Self::solve_exact) and converts each component to `f64`
-    /// only if that component is exactly representable as a finite binary64
-    /// value. The candidate conversion follows IEEE 754 round-to-nearest,
-    /// ties-to-even, but is returned only when no rounding is required.
-    ///
-    /// When callers also need the exact solution or may recover with explicit
-    /// rounding, compute [`solve_exact`](Self::solve_exact) once and use
-    /// [`ExactF64Conversion`] on the returned [`RationalVector`].
-    ///
-    /// # Examples
-    /// ```
-    /// use la_stack::prelude::*;
-    ///
-    /// # fn main() -> Result<(), LaError> {
-    /// let a = Matrix::<2>::try_from_rows([[1.0, 2.0], [3.0, 4.0]])?;
-    /// let b = Vector::<2>::try_new([5.0, 11.0])?;
-    /// let x = a.solve_exact_f64(b)?.into_array();
-    /// assert!((x[0] - 1.0).abs() <= f64::EPSILON);
-    /// assert!((x[1] - 2.0).abs() <= f64::EPSILON);
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// # Errors
-    /// Returns [`LaError::Singular`] if the matrix is exactly singular.
-    /// Returns [`LaError::Unrepresentable`] if any component of the exact solution
-    /// cannot be represented exactly as a finite `f64`.
-    #[inline]
-    pub fn solve_exact_f64(&self, b: Vector<D>) -> Result<Vector<D>, LaError> {
-        self.solve_exact(b)?.try_to_f64()
-    }
-
-    /// Exact linear system solve rounded to `f64`.
-    ///
-    /// Requires the `exact` Cargo feature.
-    ///
-    /// Computes the exact [`BigRational`] solution via
-    /// [`solve_exact`](Self::solve_exact) and rounds each component to a finite
-    /// binary64 value using IEEE 754 round-to-nearest, ties-to-even. Unlike
-    /// [`solve_exact_f64`](Self::solve_exact_f64), this method is intentionally
-    /// lossy and may round non-dyadic or underflowing nonzero exact components.
-    ///
-    /// # Examples
-    /// ```
-    /// use core::assert_matches;
-    /// use la_stack::prelude::*;
-    ///
-    /// # fn main() -> Result<(), LaError> {
-    /// let a = Matrix::<1>::try_from_rows([[3.0]])?;
-    /// let b = Vector::<1>::try_new([1.0])?;
-    ///
-    /// assert_matches!(
-    ///     a.solve_exact_f64(b),
-    ///     Err(LaError::Unrepresentable {
-    ///         index: Some(0),
-    ///         reason: UnrepresentableReason::RequiresRounding,
-    ///         ..
-    ///     })
-    /// );
-    /// assert_eq!(a.solve_exact_rounded_f64(b)?.into_array(), [1.0 / 3.0]);
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// # Errors
-    /// Returns [`LaError::Singular`] if the matrix is exactly singular.
-    /// Returns [`LaError::Unrepresentable`] if rounding any component cannot
-    /// produce a finite `f64`.
-    #[inline]
-    pub fn solve_exact_rounded_f64(&self, b: Vector<D>) -> Result<Vector<D>, LaError> {
-        self.solve_exact(b)?.to_rounded_f64()
-    }
-
     /// Exact determinant sign using adaptive-precision arithmetic.
     ///
     /// Requires the `exact` Cargo feature.
@@ -1761,20 +1461,19 @@ impl<const D: usize> Matrix<D> {
     /// the stored binary64 entries. This cannot recover precision lost before
     /// matrix construction.
     ///
-    /// For D ≤ 4, a fast f64 filter is tried first: `det_direct()` is compared
-    /// against a conservative error bound derived from the matrix permanent.
-    /// If the f64 result clearly exceeds the bound, the sign is returned
-    /// immediately without allocating. Otherwise, exact integer arithmetic
-    /// computes the sign without constructing any `BigRational` values: direct
-    /// `BigInt` expansions for D ≤ 4 and Bareiss elimination for D ≥ 5.
+    /// For D ≤ 4, [`Self::det_direct_with_errbound`] and the
+    /// [strict sign test](crate::DeterminantWithErrorBound::certified_nonzero_sign)
+    /// can certify a nonzero sign without allocation. If the bound is unavailable
+    /// or inconclusive, or if the filter overflows, the method evaluates the
+    /// determinant with direct [`BigInt`] formulas. For D ≥ 5, it skips the
+    /// filter and uses fraction-free Bareiss elimination. Neither path constructs
+    /// a rational determinant.
     ///
     /// # When to use
     ///
-    /// Use this when the sign of the determinant over the stored entries must be
-    /// correct regardless of floating-point conditioning (e.g. geometric
-    /// predicates on near-degenerate stored coordinates). For well-conditioned
-    /// matrices the fast filter resolves the sign without touching
-    /// `BigRational`, so the overhead is minimal.
+    /// Call this method directly when you need a definitive sign, including
+    /// exact zero. Applying the filter yourself first would repeat work on
+    /// fallback. For the determinant value, see [`Self::det_exact`].
     ///
     /// # Examples
     /// ```
@@ -1793,14 +1492,21 @@ impl<const D: usize> Matrix<D> {
     /// ```
     #[inline]
     pub fn det_sign_exact(&self) -> DeterminantSign {
-        det_sign_exact_finite(self)
+        if let Ok(Some(estimate)) = self.det_direct_with_errbound()
+            && let Some(sign) = estimate.certified_nonzero_sign()
+        {
+            return sign;
+        }
+
+        cold_path();
+        let (det_int, _) = scaled_det_int_finite(self);
+        DeterminantSign::from_integer_sign(det_int.sign())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use core::assert_matches;
-    use std::array::from_fn;
 
     use num_traits::{FromPrimitive, Signed};
     use pastey::paste;
@@ -2032,35 +1738,6 @@ mod tests {
         assert_eq!(m.det_sign_exact(), DeterminantSign::Negative);
     }
 
-    /// For D ≤ 4, well-conditioned matrices should hit the fast filter
-    /// and never allocate `BigRational`.  We can't directly observe this,
-    /// but we verify correctness for a range of known signs.
-    #[test]
-    fn det_sign_exact_fast_filter_positive_4x4() {
-        let m = Matrix::<4>::try_from_rows([
-            [2.0, 1.0, 0.0, 0.0],
-            [1.0, 3.0, 1.0, 0.0],
-            [0.0, 1.0, 4.0, 1.0],
-            [0.0, 0.0, 1.0, 5.0],
-        ])
-        .unwrap();
-        // SPD tridiagonal → positive det.
-        assert_eq!(m.det_sign_exact(), DeterminantSign::Positive);
-    }
-
-    #[test]
-    fn det_sign_exact_fast_filter_negative_4x4() {
-        // Swap rows 0 and 1 of the above → negate det.
-        let m = Matrix::<4>::try_from_rows([
-            [1.0, 3.0, 1.0, 0.0],
-            [2.0, 1.0, 0.0, 0.0],
-            [0.0, 1.0, 4.0, 1.0],
-            [0.0, 0.0, 1.0, 5.0],
-        ])
-        .unwrap();
-        assert_eq!(m.det_sign_exact(), DeterminantSign::Negative);
-    }
-
     #[test]
     fn det_sign_exact_subnormal_entries() {
         // Subnormal f64 values should convert losslessly.
@@ -2086,7 +1763,7 @@ mod tests {
             matrix.det_direct().unwrap().unwrap().to_bits(),
             (-f64::from_bits(1)).to_bits()
         );
-        assert_eq!(matrix.det_errbound(), Ok(None));
+        assert_eq!(matrix.det_direct_with_errbound(), Ok(None));
         assert!(matrix.det_exact().unwrap().is_positive());
         assert_eq!(matrix.det_sign_exact(), DeterminantSign::Positive);
     }
@@ -2113,7 +1790,7 @@ mod tests {
         .unwrap();
 
         assert!(matrix.det_direct().unwrap().unwrap().is_sign_positive());
-        assert_eq!(matrix.det_errbound(), Ok(None));
+        assert_eq!(matrix.det_direct_with_errbound(), Ok(None));
         assert!(matrix.det_exact().unwrap().is_negative());
         assert_eq!(matrix.det_sign_exact(), DeterminantSign::Negative);
     }
@@ -2248,9 +1925,78 @@ mod tests {
                 }
             };
             prop_assert_eq!(&decomposed, &exact);
-            let reconstructed = exact_rational_to_finite_f64(&exact, None);
+            let reconstructed = rational_to_exact_f64(&exact, None);
 
             prop_assert_eq!(reconstructed, Ok(value));
+        }
+    }
+
+    #[test]
+    fn integer_scale_cancels_only_shared_powers_of_two() {
+        for exp in [i32::MIN, -i32::MAX, -1, 0, i32::MAX] {
+            assert_eq!(dyadic_to_rational(BigInt::ZERO, exp), BigRational::ZERO);
+        }
+        for (exp, numerator, denominator) in [(-132, -3, 4), (-130, -3, 1), (-129, -6, 1)] {
+            let value = BigInt::from(-3) << 130_u32;
+            let reduced = dyadic_to_rational(value, exp);
+            assert_eq!(reduced.numer(), &BigInt::from(numerator));
+            assert_eq!(reduced.denom(), &BigInt::from(denominator));
+        }
+    }
+
+    #[test]
+    fn magnitude_rounds_ties_to_even_across_word_boundaries() {
+        for shift in [1_u64, 63, 64, 65, 127, 128, 129] {
+            let half = BigInt::ONE << (shift - 1);
+            let even_tie = (BigInt::from(2) << shift) + &half;
+            let odd_tie = (BigInt::from(3) << shift) + half;
+            for (value, expected) in [
+                (&even_tie - 1_u8, 2),
+                (&even_tie + 1_u8, 3),
+                (even_tie, 2),
+                (odd_tie, 4),
+            ] {
+                assert_eq!(rounded_significand(&value, shift), expected);
+                assert_eq!(rounded_significand(&-value, shift), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn rounding_carries_across_the_normal_boundary_for_both_signs() {
+        // In units of 2^-1076, the smallest normal is 2^54 and the largest
+        // subnormal is four units below it. The midpoint ties to the normal.
+        let normal = 1_u64 << 54;
+        for (units, expected) in [
+            (normal - 3, f64::MIN_POSITIVE.next_down()),
+            (normal - 2, f64::MIN_POSITIVE),
+            (normal - 1, f64::MIN_POSITIVE),
+        ] {
+            let value = BigInt::from(units);
+            let negative = -&value;
+            for (signed, result) in [(&value, expected), (&negative, -expected)] {
+                assert_eq!(
+                    dyadic_to_rounded_f64(signed, -1076).map(f64::to_bits),
+                    Ok(result.to_bits())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn integer_conversion_classifies_extreme_exponents() {
+        for value in [BigInt::ONE, -BigInt::ONE] {
+            assert_unrepresentable(
+                &dyadic_to_exact_f64(&value, i128::from(i32::MIN), None),
+                None,
+                UnrepresentableReason::RequiresRounding,
+            );
+            for result in [
+                dyadic_to_exact_f64(&value, i128::from(i32::MAX), None),
+                dyadic_to_rounded_f64(&value, i32::MAX),
+            ] {
+                assert_unrepresentable(&result, None, UnrepresentableReason::NotFinite);
+            }
         }
     }
 
@@ -2258,17 +2004,16 @@ mod tests {
     fn wide_low_exponent_value_reports_non_finite_rounded_result() {
         // (2^2099 - 1) × 2^-1075 lies just below 2^1024 and rounds to +∞.
         let value = (BigInt::from(1_u8) << 2099_u32) - BigInt::from(1_u8);
-        let result = big_int_exp_to_finite_f64(&value, -1075, None);
+        let result = dyadic_to_exact_f64(&value, -1075, None);
 
         assert!(!result.as_ref().unwrap_err().requires_rounding());
         assert_unrepresentable(&result, None, UnrepresentableReason::NotFinite);
     }
 
     #[test]
-    fn direct_big_int_rounding_handles_extreme_negative_exponent_without_large_denominator() {
-        let positive = big_int_exp_ref_to_rounded_f64(&BigInt::from(1_u8), i32::MIN, None).unwrap();
-        let negative =
-            big_int_exp_ref_to_rounded_f64(&BigInt::from(-1_i8), i32::MIN, None).unwrap();
+    fn dyadic_rounding_preserves_signed_zero_at_min_exponent() {
+        let positive = dyadic_to_rounded_f64(&BigInt::from(1_u8), i32::MIN).unwrap();
+        let negative = dyadic_to_rounded_f64(&BigInt::from(-1_i8), i32::MIN).unwrap();
 
         assert_eq!(positive.to_bits(), 0.0_f64.to_bits());
         assert_eq!(negative.to_bits(), (-0.0_f64).to_bits());
@@ -2276,14 +2021,14 @@ mod tests {
 
     proptest! {
         #[test]
-        fn direct_big_int_rounding_matches_rational_oracle(
+        fn dyadic_rounding_matches_rational_oracle(
             value in any::<i128>(),
             exp in -1200_i32..=1200_i32,
         ) {
             let value = BigInt::from(value);
-            let direct = big_int_exp_ref_to_rounded_f64(&value, exp, None);
-            let exact = big_int_exp_to_big_rational(value, exp);
-            let oracle = exact_rational_to_rounded_f64(&exact, None);
+            let direct = dyadic_to_rounded_f64(&value, exp);
+            let exact = dyadic_to_rational(value, exp);
+            let oracle = rational_to_rounded_f64(&exact, None);
 
             prop_assert_eq!(direct.map(f64::to_bits), oracle.map(f64::to_bits));
         }
@@ -2388,44 +2133,34 @@ mod tests {
 
     #[test]
     fn determinant_scale_exp_rejects_positive_overflow() {
+        let total = i64::from(i32::MAX) + 1;
+        let error = determinant_scale_exp::<3_000_000>(total, 1023).unwrap_err();
         assert_eq!(
-            determinant_scale_exp::<3_000_000>(i64::from(i32::MAX) + 1, 1023),
-            Err(LaError::DeterminantScaleOverflow {
+            error,
+            LaError::DeterminantScaleOverflow {
                 dim: 3_000_000,
                 min_exponent: 1023,
-            })
+                total_exponent: Some(total),
+            }
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("row exponent sum 2147483648 is outside the i32 range")
         );
     }
 
     #[test]
     fn determinant_scale_exp_rejects_negative_overflow() {
+        let total = -1074 * 3_000_000_i64;
         assert_eq!(
-            determinant_scale_exp::<3_000_000>(-1074 * 3_000_000_i64, -1074),
+            determinant_scale_exp::<3_000_000>(total, -1074),
             Err(LaError::DeterminantScaleOverflow {
                 dim: 3_000_000,
                 min_exponent: -1074,
+                total_exponent: Some(total),
             })
         );
-    }
-
-    #[test]
-    fn negative_exponent_from_magnitude_covers_i32_domain_boundaries() {
-        assert_eq!(negative_exponent_from_magnitude(0), 0);
-        assert_eq!(negative_exponent_from_magnitude(1), -1);
-        assert_eq!(
-            negative_exponent_from_magnitude(i32::MAX.cast_unsigned().into()),
-            -i32::MAX
-        );
-        assert_eq!(
-            negative_exponent_from_magnitude(i32::MIN.unsigned_abs().into()),
-            i32::MIN
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "negative exponent magnitude exceeds the i32 domain")]
-    fn negative_exponent_from_magnitude_rejects_values_above_i32_domain() {
-        let _ = negative_exponent_from_magnitude(u64::from(i32::MIN.unsigned_abs()) + 1);
     }
 
     // -----------------------------------------------------------------------
@@ -2472,7 +2207,7 @@ mod tests {
         let m = Matrix::<2>::try_from_rows([[1.0, 2.0], [3.0, 4.0]]).unwrap();
         let (det_int, total_exp) = exact_det_int_finite(&m).unwrap();
         // Reconstruct and verify.
-        let det = big_int_exp_to_big_rational(det_int, total_exp);
+        let det = dyadic_to_rational(det_int, total_exp);
         assert_eq!(det, BigRational::from_integer(BigInt::from(-2)));
     }
 
@@ -2489,7 +2224,7 @@ mod tests {
         // det([[0.5, 0.25], [1.0, 1.0]]) = 0.5×1.0 − 0.25×1.0 = 0.25
         let m = Matrix::<2>::try_from_rows([[0.5, 0.25], [1.0, 1.0]]).unwrap();
         let (det_int, total_exp) = exact_det_int_finite(&m).unwrap();
-        let det = big_int_exp_to_big_rational(det_int, total_exp);
+        let det = dyadic_to_rational(det_int, total_exp);
         assert_eq!(det, BigRational::new(BigInt::from(1), BigInt::from(4)));
     }
 
@@ -2499,61 +2234,61 @@ mod tests {
         let m = Matrix::<3>::try_from_rows([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
             .unwrap();
         let (det_int, total_exp) = exact_det_int_finite(&m).unwrap();
-        let det = big_int_exp_to_big_rational(det_int, total_exp);
+        let det = dyadic_to_rational(det_int, total_exp);
         assert_eq!(det, BigRational::from_integer(BigInt::from(-1)));
     }
 
     // -----------------------------------------------------------------------
-    // big_int_exp_to_big_rational tests
+    // dyadic_to_rational tests
     // -----------------------------------------------------------------------
 
     #[test]
-    fn big_int_exp_to_big_rational_zero() {
-        let r = big_int_exp_to_big_rational(BigInt::from(0), -50);
+    fn dyadic_to_rational_zero() {
+        let r = dyadic_to_rational(BigInt::from(0), -50);
         assert_eq!(r, BigRational::from_integer(BigInt::from(0)));
     }
 
     #[test]
-    fn big_int_exp_to_big_rational_positive_exp() {
+    fn dyadic_to_rational_positive_exp() {
         // 3 × 2^2 = 12
-        let r = big_int_exp_to_big_rational(BigInt::from(3), 2);
+        let r = dyadic_to_rational(BigInt::from(3), 2);
         assert_eq!(r, BigRational::from_integer(BigInt::from(12)));
     }
 
     #[test]
-    fn big_int_exp_to_big_rational_negative_exp_reduced() {
+    fn dyadic_to_rational_negative_exp_reduced() {
         // 6 × 2^(-2) = 6/4 → reduced to 3/2 (strip one shared factor of 2)
-        let r = big_int_exp_to_big_rational(BigInt::from(6), -2);
+        let r = dyadic_to_rational(BigInt::from(6), -2);
         assert_eq!(*r.numer(), BigInt::from(3));
         assert_eq!(*r.denom(), BigInt::from(2));
     }
 
     #[test]
-    fn big_int_exp_to_big_rational_negative_exp_reduces_to_integer() {
+    fn dyadic_to_rational_negative_exp_reduces_to_integer() {
         // 8 × 2^(-3) = 1 after stripping every denominator factor.
-        let r = big_int_exp_to_big_rational(BigInt::from(8), -3);
+        let r = dyadic_to_rational(BigInt::from(8), -3);
         assert_eq!(r, BigRational::from_integer(BigInt::from(1)));
     }
 
     #[test]
-    fn big_int_exp_to_big_rational_negative_exp_already_odd() {
+    fn dyadic_to_rational_negative_exp_already_odd() {
         // 3 × 2^(-2) = 3/4 (already in lowest terms since 3 is odd)
-        let r = big_int_exp_to_big_rational(BigInt::from(3), -2);
+        let r = dyadic_to_rational(BigInt::from(3), -2);
         assert_eq!(*r.numer(), BigInt::from(3));
         assert_eq!(*r.denom(), BigInt::from(4));
     }
 
     #[test]
-    fn big_int_exp_to_big_rational_negative_value() {
+    fn dyadic_to_rational_negative_value() {
         // -5 × 2^1 = -10
-        let r = big_int_exp_to_big_rational(BigInt::from(-5), 1);
+        let r = dyadic_to_rational(BigInt::from(-5), 1);
         assert_eq!(r, BigRational::from_integer(BigInt::from(-10)));
     }
 
     #[test]
-    fn big_int_exp_to_big_rational_negative_value_with_denominator() {
+    fn dyadic_to_rational_negative_value_with_denominator() {
         // -3 × 2^(-2) = -3/4
-        let r = big_int_exp_to_big_rational(BigInt::from(-3), -2);
+        let r = dyadic_to_rational(BigInt::from(-3), -2);
         assert_eq!(*r.numer(), BigInt::from(-3));
         assert_eq!(*r.denom(), BigInt::from(4));
     }
@@ -2733,14 +2468,14 @@ mod tests {
     // solve_exact: macro-generated per-dimension tests (D=2..5)
     // -----------------------------------------------------------------------
 
-    /// Helper: build an arbitrary RHS vector for dimension `$d`.
+    /// Take exactly D entries from the signed, mixed-scale fixture.
     fn arbitrary_rhs<const D: usize>() -> Vector<D> {
         let values = [1.0, -2.5, 3.0, 0.25, -4.0];
-        let mut arr = [0.0f64; D];
-        for (dst, src) in arr.iter_mut().zip(values.iter()) {
-            *dst = *src;
-        }
-        Vector::<D>::new(arr)
+        Vector::new(
+            *values
+                .first_chunk::<D>()
+                .expect("fixture covers D through 5"),
+        )
     }
 
     macro_rules! gen_solve_exact_tests {
@@ -2751,7 +2486,7 @@ mod tests {
                     let a = Matrix::<$d>::identity();
                     let b = arbitrary_rhs::<$d>();
                     let exact = a.solve_exact(b).unwrap();
-                    let strict_f64 = a.solve_exact_f64(b).unwrap().into_array();
+                    let strict_f64 = exact.try_to_f64().unwrap().into_array();
 
                     for i in 0..$d {
                         assert_eq!(exact.as_array()[i], f64_to_big_rational(b.as_array()[i]));
@@ -2854,48 +2589,32 @@ mod tests {
     gen_integer_solve_canonical_tests!(7);
     gen_integer_solve_canonical_tests!(8);
 
-    /// For D ≤ 4, `solve_exact_f64` should agree with `Lu::solve` on
-    /// well-conditioned matrices.
-    macro_rules! gen_solve_exact_f64_agrees_with_lu {
+    /// A = D I + J is strictly diagonally dominant. The small integer products
+    /// and sums are exact in binary64 for the target vectors below.
+    fn integer_system<const D: usize>(target: [f64; D]) -> (Matrix<D>, Vector<D>) {
+        let diagonal = f64::from(u32::try_from(D).unwrap()) + 1.0;
+        let rows = from_fn(|r| from_fn(|c| if r == c { diagonal } else { 1.0 }));
+        let rhs = rows.map(|row| {
+            row.into_iter()
+                .zip(target)
+                .fold(0.0, |sum, (a, x)| a.mul_add(x, sum))
+        });
+        (Matrix::try_from_rows(rows).unwrap(), Vector::new(rhs))
+    }
+
+    /// Compare a representable exact solution with [`Lu::solve`](crate::Lu::solve).
+    macro_rules! gen_exact_solution_agrees_with_lu {
         ($d:literal) => {
             paste! {
                 #[test]
-                fn [<solve_exact_f64_agrees_with_lu_ $d d>]() {
-                    // Diagonally dominant integer matrix with an exactly
-                    // representable target solution.  The exact result can
-                    // therefore be parsed into f64 without rounding.
-                    let mut rows = [[0.0f64; $d]; $d];
-                    for r in 0..$d {
-                        for c in 0..$d {
-                            rows[r][c] = if r == c {
-                                f64::from($d) + 1.0
-                            } else {
-                                1.0
-                            };
-                        }
-                    }
-                    let a = Matrix::<$d>::try_from_rows(rows).unwrap();
-                    let x_true = {
-                        let mut arr = [0.0f64; $d];
-                        for (dst, src) in arr.iter_mut().zip([1.0, -2.0, 3.0, -4.0, 5.0]) {
-                            *dst = src;
-                        }
-                        arr
-                    };
-                    let mut b_arr = [0.0f64; $d];
-                    for i in 0..$d {
-                        let mut sum = 0.0;
-                        for j in 0..$d {
-                            sum = rows[i][j].mul_add(x_true[j], sum);
-                        }
-                        b_arr[i] = sum;
-                    }
-                    let b = Vector::<$d>::new(b_arr);
-                    let exact = a.solve_exact_f64(b).unwrap().into_array();
+                fn [<exact_solution_agrees_with_lu_ $d d>]() {
+                    let target = from_fn::<_, $d, _>(|i| [1.0, -2.0, 3.0, -4.0, 5.0][i]);
+                    let (a, b) = integer_system(target);
+                    let exact = a.solve_exact(b).unwrap().try_to_f64().unwrap().into_array();
                     let lu_sol = a.lu(DEFAULT_SINGULAR_TOL).unwrap()
                         .solve(b).unwrap().into_array();
                     for i in 0..$d {
-                        assert_eq!(exact[i].to_bits(), x_true[i].to_bits());
+                        assert_eq!(exact[i].to_bits(), target[i].to_bits());
                         let eps = lu_sol[i].abs().mul_add(1e-12, 1e-12);
                         assert!((exact[i] - lu_sol[i]).abs() <= eps);
                     }
@@ -2904,61 +2623,21 @@ mod tests {
         };
     }
 
-    gen_solve_exact_f64_agrees_with_lu!(2);
-    gen_solve_exact_f64_agrees_with_lu!(3);
-    gen_solve_exact_f64_agrees_with_lu!(4);
-    gen_solve_exact_f64_agrees_with_lu!(5);
+    gen_exact_solution_agrees_with_lu!(2);
+    gen_exact_solution_agrees_with_lu!(3);
+    gen_exact_solution_agrees_with_lu!(4);
+    gen_exact_solution_agrees_with_lu!(5);
 
-    /// Round-trip: for a well-conditioned integer matrix `A` and integer
-    /// target `x0`, solving `A x = A x0` must return `x0` exactly.  All
-    /// intermediate values stay small enough that `A * x0` is exactly
-    /// representable in `f64`, so the round-trip is a precise equality
-    /// check on the hybrid BigInt/BigRational path.
+    /// Solve A x = A x₀ and compare the exact rational components with x₀.
     macro_rules! gen_solve_exact_roundtrip_tests {
         ($d:literal) => {
             paste! {
                 #[test]
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "dimensions and indices are at most five and exactly representable as f64"
-                )]
                 fn [<solve_exact_roundtrip_ $d d>]() {
-                    // A = D * I + J (diag = D+1, off-diag = 1).  Invertible
-                    // for any D >= 1 and cheap to multiply by hand.
-                    let mut rows = [[0.0f64; $d]; $d];
-                    for r in 0..$d {
-                        for c in 0..$d {
-                            rows[r][c] = if r == c {
-                                f64::from($d) + 1.0
-                            } else {
-                                1.0
-                            };
-                        }
-                    }
-                    let a = Matrix::<$d>::try_from_rows(rows).unwrap();
-
-                    // x0 = [1, 2, ..., D].
-                    let mut x0 = [0.0f64; $d];
-                    for i in 0..$d {
-                        x0[i] = (i + 1) as f64;
-                    }
-
-                    // b = A * x0 computed in f64.  With small integers the
-                    // multiply-add sequence is exact.
-                    let mut b_arr = [0.0f64; $d];
-                    for r in 0..$d {
-                        let mut sum = 0.0_f64;
-                        for c in 0..$d {
-                            sum = rows[r][c].mul_add(x0[c], sum);
-                        }
-                        b_arr[r] = sum;
-                    }
-                    let b = Vector::<$d>::new(b_arr);
-
+                    let target = from_fn::<_, $d, _>(|i| f64::from(u32::try_from(i + 1).unwrap()));
+                    let (a, b) = integer_system(target);
                     let x = a.solve_exact(b).unwrap();
-                    for i in 0..$d {
-                        assert_eq!(x.as_array()[i], f64_to_big_rational(x0[i]));
-                    }
+                    assert_eq!(x.as_array(), &target.map(f64_to_big_rational));
                 }
             }
         };
@@ -3475,11 +3154,8 @@ mod tests {
 
     /// Hilbert matrices are symmetric positive-definite, so
     /// `det_sign_exact` must return [`DeterminantSign::Positive`] for every D.
-    /// For D=2..=4 the
-    /// fast f64 filter resolves the positive sign without falling
-    /// through (Hilbert's determinant is tiny but still well above the
-    /// `det_errbound` cushion); for D=5 the filter is skipped entirely
-    /// and the Bareiss path handles inputs whose `(mantissa, exponent)`
+    /// For D=2..=4, the estimate exceeds its bound despite the small Hilbert
+    /// determinant. For D=5, Bareiss handles inputs whose `(mantissa, exponent)`
     /// pairs all differ.
     macro_rules! gen_det_sign_exact_hilbert_positive_tests {
         ($d:literal) => {
@@ -3534,78 +3210,63 @@ mod tests {
     gen_solve_exact_hilbert_residual_tests!(5);
 
     // -----------------------------------------------------------------------
-    // solve_exact_f64: dimension-specific tests
+    // Strict and rounded conversion of exact solutions
     // -----------------------------------------------------------------------
 
     #[test]
-    fn solve_exact_f64_known_2x2() {
+    fn exact_solution_known_2x2() {
         let a = Matrix::<2>::try_from_rows([[1.0, 2.0], [3.0, 4.0]]).unwrap();
         let b = Vector::<2>::new([5.0, 11.0]);
-        let x = a.solve_exact_f64(b).unwrap().into_array();
-        assert!((x[0] - 1.0).abs() <= f64::EPSILON);
-        assert!((x[1] - 2.0).abs() <= f64::EPSILON);
+        let solution = a.solve_exact(b).unwrap();
+        assert_eq!(solution.try_to_f64().unwrap().into_array(), [1.0, 2.0]);
     }
 
     #[test]
-    fn solve_exact_f64_overflow_returns_err() {
-        // [[1/big, 0], [0, 1/big]] x = [big, big] → x = [big², big²],
-        // which overflows f64.
+    fn exact_solution_overflow_rejects_both_conversions() {
         let big = f64::MAX / 2.0;
         let a = Matrix::<2>::try_from_rows([[1.0 / big, 0.0], [0.0, 1.0 / big]]).unwrap();
         let b = Vector::<2>::new([big, big]);
-        assert_unrepresentable(
-            &a.solve_exact_f64(b),
-            Some(0),
-            UnrepresentableReason::NotFinite,
-        );
+        let solution = a.solve_exact(b).unwrap();
+        for result in [solution.try_to_f64(), solution.to_rounded_f64()] {
+            assert_unrepresentable(&result, Some(0), UnrepresentableReason::NotFinite);
+        }
     }
 
     #[test]
-    fn solve_exact_f64_huge_non_dyadic_component_returns_not_finite() {
+    fn exact_solution_huge_non_dyadic_component_returns_not_finite() {
         let a = Matrix::<1>::try_from_rows([[3.0 * f64::MIN_POSITIVE]]).unwrap();
         let b = Vector::<1>::new([f64::MAX]);
-
-        assert_unrepresentable(
-            &a.solve_exact_f64(b),
-            Some(0),
-            UnrepresentableReason::NotFinite,
-        );
+        let solution = a.solve_exact(b).unwrap();
+        for result in [solution.try_to_f64(), solution.to_rounded_f64()] {
+            assert_unrepresentable(&result, Some(0), UnrepresentableReason::NotFinite);
+        }
     }
 
     #[test]
-    fn solve_exact_rounded_f64_overflow_returns_err() {
-        let big = f64::MAX / 2.0;
-        let a = Matrix::<2>::try_from_rows([[1.0 / big, 0.0], [0.0, 1.0 / big]]).unwrap();
-        let b = Vector::<2>::new([big, big]);
-
-        assert_unrepresentable(
-            &a.solve_exact_rounded_f64(b),
-            Some(0),
-            UnrepresentableReason::NotFinite,
-        );
-    }
-
-    #[test]
-    fn solve_exact_f64_underflow_returns_err_for_nonzero_exact_component() {
+    fn exact_solution_underflow_requires_rounding_to_zero() {
         let tiny = f64::from_bits(1);
         let a = Matrix::<1>::try_from_rows([[2.0]]).unwrap();
         let b = Vector::<1>::new([tiny]);
-
+        let solution = a.solve_exact(b).unwrap();
         assert_unrepresentable(
-            &a.solve_exact_f64(b),
+            &solution.try_to_f64(),
             Some(0),
             UnrepresentableReason::RequiresRounding,
+        );
+        assert_eq!(
+            solution.to_rounded_f64().unwrap().as_array()[0].to_bits(),
+            0
         );
     }
 
     #[test]
-    fn solve_exact_f64_accepts_smallest_subnormal_result() {
+    fn exact_solution_accepts_smallest_subnormal_result() {
         let tiny = f64::from_bits(1);
         let a = Matrix::<1>::identity();
         let b = Vector::<1>::new([tiny]);
-
+        let solution = a.solve_exact(b).unwrap();
         assert_eq!(
-            a.solve_exact_f64(b).unwrap().into_array()[0].to_bits(),
+            solution.try_to_f64().unwrap().as_array()[0].to_bits(),
             tiny.to_bits()
         );
     }
@@ -3638,11 +3299,18 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // f64_to_big_rational tests
+    // A 1×1 determinant exercises the complete binary64-to-rational path.
     // -----------------------------------------------------------------------
 
+    fn scalar_determinant(value: f64) -> BigRational {
+        Matrix::try_from_rows([[value]])
+            .unwrap()
+            .det_exact()
+            .unwrap()
+    }
+
     #[test]
-    fn f64_to_big_rational_scalar_cases() {
+    fn det_exact_1x1_scalar_cases() {
         let cases = [
             ("positive zero", 0.0, 0, 1),
             ("negative zero", -0.0, 0, 1),
@@ -3657,7 +3325,7 @@ mod tests {
 
         for (label, value, numerator, denominator) in cases {
             assert_eq!(
-                f64_to_big_rational(value),
+                scalar_determinant(value),
                 BigRational::new(BigInt::from(numerator), BigInt::from(denominator)),
                 "{label}"
             );
@@ -3665,10 +3333,10 @@ mod tests {
     }
 
     #[test]
-    fn f64_to_big_rational_subnormal() {
+    fn det_exact_1x1_subnormal() {
         let tiny = 5e-324_f64; // smallest positive subnormal
         assert!(tiny.is_subnormal());
-        let r = f64_to_big_rational(tiny);
+        let r = scalar_determinant(tiny);
         // 5e-324 = 1 × 2^(-1074)
         assert_eq!(
             r,
@@ -3677,18 +3345,17 @@ mod tests {
     }
 
     #[test]
-    fn f64_to_big_rational_already_lowest_terms() {
+    fn det_exact_1x1_already_lowest_terms() {
         // 0.5 should produce numer=1, denom=2 (already reduced).
-        let r = f64_to_big_rational(0.5);
+        let r = scalar_determinant(0.5);
         assert_eq!(*r.numer(), BigInt::from(1));
         assert_eq!(*r.denom(), BigInt::from(2));
     }
 
     #[test]
-    fn f64_to_big_rational_round_trip() {
-        // -0.0 is excluded: it maps to BigRational(0) which round-trips
-        // to +0.0 (covered by the negative-zero case in f64_to_big_rational_scalar_cases).
+    fn det_exact_1x1_round_trip() {
         let values = [
+            -0.0,
             0.0,
             1.0,
             -1.0,
@@ -3704,10 +3371,13 @@ mod tests {
             5e-324,
         ];
         for &v in &values {
-            let r = f64_to_big_rational(v);
-            let back = r.to_f64().expect("round-trip to_f64 failed");
+            let r = scalar_determinant(v);
+            assert_eq!(r, f64_to_big_rational(v));
+            let back = r.try_to_f64().unwrap();
+            // Rational zero has no sign.
+            let expected = if v == 0.0 { 0.0 } else { v };
             assert_eq!(
-                v.to_bits(),
+                expected.to_bits(),
                 back.to_bits(),
                 "round-trip failed for {v}: got {back}"
             );

@@ -5,8 +5,24 @@
 use core::assert_matches;
 use std::array::from_fn;
 
-use la_stack::prelude::*;
 use pastey::paste;
+
+use la_stack::prelude::*;
+
+#[path = "../benches/common/bench_utils.rs"]
+mod bench_utils;
+#[cfg(feature = "exact")]
+#[path = "common/interval_solve_oracle.rs"]
+mod oracle;
+#[cfg(feature = "exact")]
+#[path = "common/proptest_config.rs"]
+mod proptest_config;
+#[path = "../benches/common/interval_solve.rs"]
+mod solve_fixtures;
+
+#[cfg(feature = "exact")]
+use oracle::{assert_encloses, exact, exact_solve};
+use solve_fixtures::{Family, Outcome};
 
 fn point(value: f64) -> Interval {
     Interval::point(value).expect("finite fixture")
@@ -16,13 +32,25 @@ fn point(value: f64) -> Interval {
 fn division_domain_and_range_failures_are_distinct() {
     for divisor in [(-1.0, 1.0), (0.0, 0.0), (-0.0, 2.0), (-2.0, -0.0)] {
         let divisor = Interval::try_new(divisor.0, divisor.1).unwrap();
-        for result in [
-            divisor.try_recip(),
-            Interval::ZERO.try_div(&divisor),
-            Interval::ONE.try_div(&divisor),
+        for (result, expected_operation) in [
+            (divisor.try_recip(), ArithmeticOperation::IntervalReciprocal),
+            (
+                Interval::ZERO.try_div(&divisor),
+                ArithmeticOperation::IntervalDivision,
+            ),
+            (
+                Interval::ONE.try_div(&divisor),
+                ArithmeticOperation::IntervalDivision,
+            ),
         ] {
             match result {
-                Err(LaError::IntervalZeroDivisor { lower, upper, .. }) => {
+                Err(LaError::IntervalZeroDivisor {
+                    operation,
+                    lower,
+                    upper,
+                    ..
+                }) => {
+                    assert_eq!(operation, expected_operation);
                     assert_eq!(lower, divisor.lower());
                     assert_eq!(upper, divisor.upper());
                 }
@@ -80,7 +108,7 @@ fn known_solution<const D: usize>() {
             }
         })
     });
-    let matrix = IntervalMatrix::<D>::from_rows(rows);
+    let mut matrix = IntervalMatrix::<D>::from_rows(rows);
     let rhs = [point(-6.0); D];
     assert_eq!(matrix.solve(&rhs), Ok([point(3.0); D]));
     assert_eq!(matrix.as_rows(), &rows);
@@ -90,6 +118,34 @@ fn known_solution<const D: usize>() {
         matrix.solve(&uncertain_rhs),
         Ok([Interval::try_new(2.0, 3.0).unwrap(); D])
     );
+
+    // Remove the last usable pivot. Any earlier swaps must stay local to
+    // the failed solve, including the corresponding RHS permutation.
+    let col = D - 1;
+    let row = rows.iter().position(|r| r[col] != Interval::ZERO).unwrap();
+    let mut retry_rhs = rhs;
+    retry_rhs[row] = point(-8.0);
+    let original_rhs = retry_rhs;
+    let uncertain = Interval::try_new(-2.0, 0.0).unwrap();
+    matrix.set(row, col, uncertain).unwrap();
+    let mut edited = rows;
+    edited[row][col] = uncertain;
+    assert_matches!(
+        matrix.solve(&retry_rhs),
+        Err(LaError::IntervalSolveInconclusive { pivot_col, .. }) if pivot_col == col
+    );
+    assert_eq!(matrix.as_rows(), &edited);
+    assert_eq!(retry_rhs, original_rhs);
+    assert_eq!(
+        matrix.set(row, D, rows[row][col]),
+        Err(LaError::index_out_of_bounds(row, D, D))
+    );
+    assert_eq!(matrix.as_rows(), &edited);
+    matrix.set(row, col, rows[row][col]).unwrap();
+    assert_eq!(matrix.as_rows(), &rows);
+    let mut expected = [point(3.0); D];
+    expected[col] = point(4.0);
+    assert_eq!(matrix.solve(&retry_rhs), Ok(expected));
 }
 
 macro_rules! dimension_tests {
@@ -194,7 +250,7 @@ fn solve_is_allocation_free_and_errors_remain_descriptive() {
             .try_recip()
             .unwrap_err()
             .to_string(),
-        "interval divisor [-1, 2] contains zero"
+        "interval reciprocal rejected divisor [-1, 2] because it contains zero"
     );
     assert_eq!(
         IntervalMatrix::<1>::zero()
@@ -213,45 +269,40 @@ fn solve_is_allocation_free_and_errors_remain_descriptive() {
     );
 }
 
-#[cfg(feature = "exact")]
-#[path = "common/interval_solve_oracle.rs"]
-mod oracle;
-
-#[cfg(feature = "exact")]
-#[path = "common/proptest_config.rs"]
-mod proptest_config;
-
-#[path = "../benches/common/interval_solve.rs"]
-mod solve_fixtures;
-
-#[path = "../benches/common/bench_utils.rs"]
-mod bench_utils;
-
 fn benchmark_fixtures<const D: usize>() {
-    for family in solve_fixtures::Family::ALL {
+    for family in Family::ALL {
         for index in 0..solve_fixtures::CASES {
-            let input = solve_fixtures::input::<D>(family, index);
-            solve_fixtures::validate(&input);
+            let input = solve_fixtures::validated_input::<D>(family, index);
+            let outcome = input.outcome();
+            // The perturbation 2^(-20-index) reaches the radius 2^-48 at index 28.
+            let expected = match family {
+                Family::Dense | Family::UncertainDense => Outcome::Enclosed,
+                Family::NearSingular if index < 28 => Outcome::Enclosed,
+                Family::NearSingular | Family::Singular => Outcome::Inconclusive,
+                Family::RangeExhausted => Outcome::RangeExhausted,
+            };
+            assert_eq!(outcome, expected);
             #[cfg(feature = "exact")]
             {
-                use oracle::{assert_encloses, exact, exact_solve};
                 // The midpoint system recovers the exact dyadic construction;
                 // solve it independently before accepting benchmark evidence.
                 let midpoint = |x: Interval| (exact(x.lower()) + exact(x.upper())) / exact(2.0);
-                let rows = input.matrix.into_rows().map(|r| r.map(midpoint));
-                let rhs = input.rhs.map(midpoint);
+                let rows = input.matrix().into_rows().map(|r| r.map(midpoint));
+                let rhs = input.rhs().map(midpoint);
                 let exact_solution = exact_solve(rows, rhs);
-                if family == solve_fixtures::Family::Singular {
+                if family == Family::Singular {
                     assert!(exact_solution.is_none());
                 } else {
                     let exact_solution = exact_solution.unwrap();
-                    if family == solve_fixtures::Family::RangeExhausted {
+                    if family == Family::RangeExhausted {
                         assert!(exact_solution[D - 1].abs() > exact(f64::MAX));
                     } else {
-                        assert_eq!(exact_solution, input.known_solution.map(exact));
-                        if input.expected == solve_fixtures::Outcome::Enclosed {
+                        let alternating =
+                            from_fn(|i| exact(if i.is_multiple_of(2) { 1.0 } else { -1.0 }));
+                        assert_eq!(exact_solution, alternating);
+                        if outcome == Outcome::Enclosed {
                             assert_encloses(
-                                &input.matrix.solve(&input.rhs).unwrap(),
+                                &input.matrix().solve(input.rhs()).unwrap(),
                                 &exact_solution,
                             );
                         }
@@ -276,12 +327,11 @@ fn benchmark_corpus_has_independently_validated_outcomes() {
 mod exact_tests {
     use proptest::prelude::*;
 
-    use super::oracle::{assert_encloses, exact, exact_solve};
     use super::proptest_config::with_default_cases;
     use super::*;
 
-    fn check_point_system<const D: usize>(a: [[i8; D]; D], b: [i8; D]) {
-        let a = a.map(|row| row.map(|x| f64::from(x) / 10.0));
+    fn check_point_system<const D: usize>(raw: [[i8; D]; D], b: [i8; D]) {
+        let a = raw.map(|row| row.map(|x| f64::from(x) / 10.0));
         let b = b.map(|x| f64::from(x) / 10.0);
         let exact_solution = exact_solve(a.map(|row| row.map(exact)), b.map(exact));
         match IntervalMatrix::try_from_point_rows(a)
@@ -298,23 +348,54 @@ mod exact_tests {
                     // Point inputs have not widened before the first pivot.
                     // In D=1 this also checks every possible fallback.
                     assert!(a.iter().all(|row| row[0] == 0.0));
+                } else if pivot_col == 1 {
+                    // A nonzero two-column minor before rounding has magnitude
+                    // at least 0.01. Dividing by a pivot of at most 12.8 leaves
+                    // far more separation than one interval elimination loses.
+                    let pivot = raw.iter().find(|row| row[0] != 0).unwrap();
+                    for row in raw {
+                        assert_eq!(
+                            i32::from(pivot[0]) * i32::from(row[1]),
+                            i32::from(pivot[1]) * i32::from(row[0]),
+                        );
+                    }
                 }
             }
             other => panic!("unexpected result for bounded random system: {other:?}"),
         }
     }
 
-    fn check_uncertain_system<const D: usize>(a: [[i8; D]; D], b: [i8; D]) {
-        let radius = 1.0 / 1024.0;
-        let rows = from_fn(|i| {
+    fn dominant_rows<const D: usize>(a: [[i8; D]; D]) -> [[f64; D]; D] {
+        from_fn(|i| {
             from_fn(|j| {
-                let center = if i == j {
+                if i == j {
                     f64::from(u32::try_from(4 * D).unwrap())
                 } else {
                     f64::from(a[i][j]) / 128.0
-                };
-                Interval::try_new(center - radius, center + radius).unwrap()
+                }
             })
+        })
+    }
+
+    fn check_permuted_point_system<const D: usize>(a: [[i8; D]; D], b: [i8; D]) {
+        // The diagonal is 4D and every off-diagonal magnitude is at most one.
+        // Rotate the equations to require row swaps without changing the solution.
+        let mut rows = dominant_rows(a);
+        let mut rhs = b.map(f64::from);
+        let expected = exact_solve(rows.map(|row| row.map(exact)), rhs.map(exact)).unwrap();
+        rows.rotate_left(1);
+        rhs.rotate_left(1);
+        let solution = IntervalMatrix::try_from_point_rows(rows)
+            .unwrap()
+            .solve(&rhs.map(point))
+            .expect("permuted diagonally dominant point systems must certify");
+        assert_encloses(&solution, &expected);
+    }
+
+    fn check_uncertain_system<const D: usize>(a: [[i8; D]; D], b: [i8; D]) {
+        let radius = 1.0 / 1024.0;
+        let rows = dominant_rows(a).map(|row| {
+            row.map(|center| Interval::try_new(center - radius, center + radius).unwrap())
         });
         let rhs =
             b.map(|x| Interval::try_new(f64::from(x) - radius, f64::from(x) + radius).unwrap());
@@ -388,6 +469,10 @@ mod exact_tests {
                     #[test]
                     fn [<point_systems_match_rational_oracle_d $d>](a in any::<[[i8; $d]; $d]>(), b in any::<[i8; $d]>()) {
                         check_point_system(a, b);
+                    }
+                    #[test]
+                    fn [<permuted_point_systems_must_certify_d $d>](a in any::<[[i8; $d]; $d]>(), b in any::<[i8; $d]>()) {
+                        check_permuted_point_system(a, b);
                     }
                     #[test]
                     fn [<uncertain_systems_enclose_rational_samples_d $d>](a in any::<[[i8; $d]; $d]>(), b in any::<[i8; $d]>()) {

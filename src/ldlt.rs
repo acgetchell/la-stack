@@ -10,19 +10,16 @@
 //! Cholesky/LDLT background and pivoted symmetric-indefinite alternatives.
 //!
 //! # Preconditions
-//! The input matrix must be **symmetric**.  This is a correctness contract, not a hint:
-//! the factorization algorithm reads only the lower triangle and implicitly assumes the
-//! upper triangle mirrors it exactly. Asymmetric inputs return [`LaError::Asymmetric`]
-//! with an allowed absolute difference of `0.0` before factorization starts. IEEE-754
-//! signed zeros compare equal and are accepted. Callers who know their matrices may
-//! not be symmetric at all should use [`crate::Lu`] instead.
+//! The input matrix must be **exactly symmetric** because factorization reads
+//! only the lower triangle. IEEE-754 signed zeros compare equal. The first
+//! unequal pair produces [`LaError::Asymmetric`] before factorization starts.
+//! Use [`crate::Lu`] for matrices that may be asymmetric.
 
 use core::hint::cold_path;
 
-use crate::matrix::SymmetricMatrix;
+use crate::matrix::{SymmetricMatrix, first_non_finite_cell};
 use crate::scaled_product::diagonal_determinant;
-use crate::vector::Vector;
-use crate::{ArithmeticOperation, FactorizationKind, LaError, Tolerance};
+use crate::{ArithmeticOperation, FactorizationKind, LaError, Tolerance, Vector};
 
 /// LDLT factorization (`A = L D Lᵀ`) for exactly symmetric positive-definite matrices.
 ///
@@ -32,8 +29,8 @@ use crate::{ArithmeticOperation, FactorizationKind, LaError, Tolerance};
 /// This factorization is **not** a general-purpose symmetric-indefinite LDLT (no pivoting).
 /// It assumes the input matrix is exactly symmetric and numerically positive
 /// definite under the caller's absolute pivot tolerance. An uncoupled computed
-/// zero or a tolerance-small positive pivot returns [`LaError::Singular`]; a
-/// computed zero with non-zero remaining coupling returns
+/// zero or a tolerance-small positive pivot returns [`LaError::Singular`].
+/// A negative pivot or a zero pivot with nonzero remaining coupling returns
 /// [`LaError::NotPositiveSemidefinite`]. Because pivots are computed in
 /// binary64, success is not an exact proof that the stored matrix is positive
 /// definite.
@@ -49,6 +46,22 @@ use crate::{ArithmeticOperation, FactorizationKind, LaError, Tolerance};
 /// - `D` is stored on the diagonal.
 /// - The strict lower triangle stores the multipliers of `L`.
 /// - The diagonal of `L` is implicit ones.
+///
+/// # Examples
+/// Reuse the factors for both [`Self::solve`] and [`Self::det`].
+///
+/// ```
+/// use la_stack::prelude::*;
+///
+/// # fn main() -> Result<(), LaError> {
+/// let a = Matrix::try_from_rows([[2.0, 1.0], [1.0, 1.0]])?;
+/// let factors = a.ldlt(DEFAULT_SINGULAR_TOL)?;
+/// let x = factors.solve(Vector::try_new([3.0, 2.0])?)?;
+/// assert_eq!(x.as_array(), &[1.0, 1.0]);
+/// assert_eq!(factors.det()?, 1.0);
+/// # Ok(())
+/// # }
+/// ```
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ldlt<const D: usize> {
@@ -178,22 +191,6 @@ impl<const D: usize> Ldlt<D> {
         })
     }
 
-    /// Return the first non-finite factor cell in row-major order.
-    fn non_finite_factor_error(rows: &[[f64; D]; D]) -> Option<LaError> {
-        for (row, values) in rows.iter().enumerate() {
-            for (col, value) in values.iter().enumerate() {
-                if !value.is_finite() {
-                    return Some(LaError::non_finite_computation_matrix(
-                        ArithmeticOperation::LdltFactorization,
-                        row,
-                        col,
-                    ));
-                }
-            }
-        }
-        None
-    }
-
     /// Classify a failed diagonal check outside the successful factorization path.
     fn pivot_failure(
         rows: &[[f64; D]; D],
@@ -208,8 +205,12 @@ impl<const D: usize> Ldlt<D> {
                 pivot_col,
             );
         }
-        if let Some(error) = Self::non_finite_factor_error(rows) {
-            return error;
+        if let Some((row, col)) = first_non_finite_cell(rows) {
+            return LaError::non_finite_computation_matrix(
+                ArithmeticOperation::LdltFactorization,
+                row,
+                col,
+            );
         }
         if pivot < 0.0 {
             return LaError::not_positive_semidefinite_negative(pivot_col, pivot);
@@ -239,24 +240,20 @@ impl<const D: usize> Ldlt<D> {
     /// # fn main() -> Result<(), LaError> {
     /// // Symmetric SPD matrix.
     /// let a = Matrix::<2>::try_from_rows([[4.0, 2.0], [2.0, 3.0]])?;
-    /// let ldlt = a.ldlt(DEFAULT_SINGULAR_TOL)?;
-    ///
-    /// assert!((ldlt.det()? - 8.0).abs() <= 1e-12);
+    /// let det = a.ldlt(DEFAULT_SINGULAR_TOL)?.det()?;
+    /// assert!((det - 8.0).abs() <= 1e-12);
     /// # Ok(())
     /// # }
     /// ```
     ///
-    /// Diagonal pivots are multiplied directly while each non-zero running
-    /// product remains finite and normal. If direct accumulation detects range
-    /// loss, the product is recomputed from the stored pivots with power-of-two
-    /// scaling; the factorization itself is not repeated.
-    /// The final product is rounded to `f64`; a non-zero magnitude below the
-    /// binary64 range may round to zero. No certified absolute error bound is
-    /// provided.
+    /// Pivots are multiplied directly unless a running product reaches the
+    /// lowest or highest normal exponent or leaves the normal range. In that
+    /// case the exact product of the stored pivots is rounded once to `f64`.
+    /// A tiny result can round to signed zero. Factorization error remains,
+    /// and no certified absolute error bound is provided.
     ///
     /// # Errors
-    /// Returns [`LaError::NonFinite`] if the final scaled determinant cannot be
-    /// represented as a finite `f64`.
+    /// Returns [`LaError::NonFinite`] if the product rounds to infinity.
     #[inline]
     pub const fn det(&self) -> Result<f64, LaError> {
         diagonal_determinant(&self.factors.storage, false)
@@ -275,10 +272,8 @@ impl<const D: usize> Ldlt<D> {
     ///
     /// # fn main() -> Result<(), LaError> {
     /// let a = Matrix::<2>::try_from_rows([[4.0, 2.0], [2.0, 3.0]])?;
-    /// let ldlt = a.ldlt(DEFAULT_SINGULAR_TOL)?;
-    ///
     /// let b = Vector::<2>::try_new([1.0, 2.0])?;
-    /// let x = ldlt.solve(b)?.into_array();
+    /// let x = a.ldlt(DEFAULT_SINGULAR_TOL)?.solve(b)?.into_array();
     ///
     /// assert!((x[0] - (-0.125)).abs() <= 1e-12);
     /// assert!((x[1] - 0.75).abs() <= 1e-12);
@@ -385,19 +380,17 @@ impl<const D: usize> Ldlt<D> {
 
 #[cfg(test)]
 mod tests {
+    use core::array::from_fn;
     use core::hint::black_box;
 
     use approx::assert_abs_diff_eq;
     use pastey::paste;
 
     use super::*;
-    use crate::DEFAULT_SINGULAR_TOL;
-    use crate::matrix::Matrix;
+    use crate::{DEFAULT_SINGULAR_TOL, Matrix};
 
-    const TWO_NEG_800: f64 = f64::from_bits(223_u64 << 52);
     const TWO_NEG_38: f64 = f64::from_bits(985_u64 << 52);
     const TWO_POS_43: f64 = f64::from_bits(1066_u64 << 52);
-    const TWO_POS_800: f64 = f64::from_bits(1823_u64 << 52);
 
     macro_rules! gen_ldlt_identity_tests {
         ($d:literal) => {
@@ -409,14 +402,7 @@ mod tests {
 
                     assert_abs_diff_eq!(ldlt.det().unwrap(), 1.0, epsilon = 1e-12);
 
-                    let b_arr = {
-                        let mut arr = [0.0f64; $d];
-                        let values = [1.0f64, 2.0, 3.0, 4.0, 5.0];
-                        for (dst, src) in arr.iter_mut().zip(values.iter()) {
-                            *dst = *src;
-                        }
-                        arr
-                    };
+                    let b_arr = from_fn(|i| f64::from(u32::try_from(i + 1).unwrap()));
                     let b = Vector::<$d>::new(black_box(b_arr));
                     let x = ldlt.solve(b).unwrap().into_array();
 
@@ -438,14 +424,7 @@ mod tests {
             paste! {
                 #[test]
                 fn [<ldlt_det_and_solve_diagonal_spd_ $d d>]() {
-                    let diag = {
-                        let mut arr = [0.0f64; $d];
-                        let values = [1.0f64, 2.0, 3.0, 4.0, 5.0];
-                        for (dst, src) in arr.iter_mut().zip(values.iter()) {
-                            *dst = *src;
-                        }
-                        arr
-                    };
+                    let diag = from_fn::<_, $d, _>(|i| f64::from(u32::try_from(i + 1).unwrap()));
 
                     let mut rows = [[0.0f64; $d]; $d];
                     for i in 0..$d {
@@ -455,23 +434,11 @@ mod tests {
                     let a = Matrix::<$d>::try_from_rows(black_box(rows)).unwrap();
                     let ldlt = a.ldlt(DEFAULT_SINGULAR_TOL).unwrap();
 
-                    let expected_det = {
-                        let mut acc = 1.0;
-                        for i in 0..$d {
-                            acc *= diag[i];
-                        }
-                        acc
-                    };
+                    let expected_det = diag.iter().product::<f64>();
                     assert_abs_diff_eq!(ldlt.det().unwrap(), expected_det, epsilon = 1e-12);
 
-                    let b_arr = {
-                        let mut arr = [0.0f64; $d];
-                        let values = [5.0f64, 4.0, 3.0, 2.0, 1.0];
-                        for (dst, src) in arr.iter_mut().zip(values.iter()) {
-                            *dst = *src;
-                        }
-                        arr
-                    };
+                    let values = [5.0, 4.0, 3.0, 2.0, 1.0];
+                    let b_arr = *values.first_chunk::<$d>().expect("fixture covers D through 5");
 
                     let b = Vector::<$d>::new(black_box(b_arr));
                     let x = ldlt.solve(b).unwrap().into_array();
@@ -796,75 +763,6 @@ mod tests {
     }
 
     #[test]
-    fn det_rejects_product_overflow() {
-        let a = Matrix::<5>::try_from_rows([
-            [1.0e100, 0.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0e100, 0.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0e100, 0.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0e100, 0.0],
-            [0.0, 0.0, 0.0, 0.0, 1.0e100],
-        ])
-        .unwrap();
-        let ldlt = a.ldlt(DEFAULT_SINGULAR_TOL).unwrap();
-        assert_eq!(
-            ldlt.det(),
-            Err(LaError::non_finite_computation_step(
-                ArithmeticOperation::Determinant,
-                4
-            ))
-        );
-    }
-
-    #[test]
-    fn det_balances_extreme_diagonals_independently_of_storage_order() {
-        let zero_tolerance = Tolerance::try_new(0.0).unwrap();
-        for diagonal in [
-            [TWO_NEG_800, TWO_NEG_800, TWO_POS_800, TWO_POS_800],
-            [TWO_POS_800, TWO_POS_800, TWO_NEG_800, TWO_NEG_800],
-        ] {
-            let mut rows = [[0.0; 4]; 4];
-            for (i, value) in diagonal.into_iter().enumerate() {
-                rows[i][i] = value;
-            }
-
-            let ldlt = Matrix::<4>::try_from_rows(rows)
-                .unwrap()
-                .ldlt(zero_tolerance)
-                .unwrap();
-            assert_eq!(ldlt.det(), Ok(1.0));
-        }
-    }
-
-    #[test]
-    fn det_balances_extreme_diagonals_in_large_dimension() {
-        let zero_tolerance = Tolerance::try_new(0.0).unwrap();
-        for diagonal in [
-            [TWO_NEG_800, TWO_NEG_800, TWO_POS_800, TWO_POS_800, 1.0, 1.0],
-            [TWO_POS_800, TWO_POS_800, TWO_NEG_800, TWO_NEG_800, 1.0, 1.0],
-        ] {
-            let mut rows = [[0.0; 6]; 6];
-            for (i, value) in diagonal.into_iter().enumerate() {
-                rows[i][i] = value;
-            }
-
-            let ldlt = Matrix::<6>::try_from_rows(rows)
-                .unwrap()
-                .ldlt(zero_tolerance)
-                .unwrap();
-            assert_eq!(ldlt.det(), Ok(1.0));
-        }
-    }
-
-    #[test]
-    fn det_rounds_final_tiny_magnitude_to_zero() {
-        let zero_tolerance = Tolerance::try_new(0.0).unwrap();
-        let matrix = Matrix::<2>::try_from_rows([[TWO_NEG_800, 0.0], [0.0, TWO_NEG_800]]).unwrap();
-        let det = matrix.ldlt(zero_tolerance).unwrap().det().unwrap();
-
-        assert_eq!(det.to_bits(), 0.0f64.to_bits());
-    }
-
-    #[test]
     fn ldlt_d1_classifies_positive_zero_and_negative_inputs() {
         let positive = Matrix::<1>::try_from_rows([[2.0]])
             .unwrap()
@@ -928,7 +826,7 @@ mod tests {
             *entry = value;
             value += 1.0;
         }
-        let rhs = core::array::from_fn(|row| {
+        let rhs = from_fn(|row| {
             rows[row]
                 .iter()
                 .zip(expected_x.iter())
@@ -975,12 +873,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             a.ldlt(DEFAULT_SINGULAR_TOL),
-            Err(LaError::asymmetric(0, 1, 3, 2.0, -2.0, 0.0))
+            Err(LaError::asymmetric(0, 1, 3, 2.0, -2.0))
         );
     }
 
     #[test]
-    fn approximately_symmetric_input_is_rejected_before_factoring_another_operator() {
+    fn ldlt_rejects_approximate_symmetry() {
         // The tolerance-based diagnostic accepts this exact power-of-two
         // counterexample because 4 <= 1e-12 * 2^43. Factoring only its lower
         // triangle would instead replace the upper zero with 4: the original
@@ -992,20 +890,12 @@ mod tests {
         assert_eq!(matrix.is_symmetric(diagnostic_tolerance), Ok(true));
         assert_eq!(
             matrix.ldlt(DEFAULT_SINGULAR_TOL),
-            Err(LaError::asymmetric(0, 1, 2, 0.0, 4.0, 0.0))
+            Err(LaError::asymmetric(0, 1, 2, 0.0, 4.0))
         );
     }
 
-    // -----------------------------------------------------------------------
-    // Const-evaluability tests.
-    //
-    // These prove that `Ldlt::det` and `Ldlt::solve` are truly `const fn`
-    // by forcing the compiler to evaluate them inside a `const` initializer.
-    // `Ldlt::factor` is not (yet) `const fn` because the rank-1 update loop
-    // uses array indexing patterns that still require non-const helpers on
-    // some toolchains; we therefore construct `Ldlt<D>` directly.
-    // -----------------------------------------------------------------------
-
+    // Build factors directly to test const evaluation of det and solve
+    // independently of the runtime factorization.
     macro_rules! gen_ldlt_const_eval_tests {
         ($d:literal) => {
             paste! {

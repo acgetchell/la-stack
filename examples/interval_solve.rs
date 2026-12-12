@@ -1,6 +1,11 @@
 #![forbid(unsafe_code)]
 
-//! Divide by a zero-free interval and enclose the solutions of an interval system.
+//! Enclose a quotient with [`Interval::try_div`] and solutions with [`IntervalMatrix::solve`].
+//!
+//! Distinguish a divisor containing zero, an inconclusive pivot, and a result
+//! outside the finite interval range.
+//!
+//! Run `cargo run --locked --example interval_solve`.
 
 use la_stack::prelude::*;
 
@@ -25,6 +30,7 @@ fn main() -> Result<(), LaError> {
     assert!(matches!(
         Interval::ONE.try_div(&crosses_zero),
         Err(LaError::IntervalZeroDivisor {
+            operation: ArithmeticOperation::IntervalDivision,
             lower: -1.0,
             upper: 1.0,
             ..

@@ -50,9 +50,10 @@ No generated content was used without human oversight.
 
 ### Absolute error bound for closed-form determinants
 
-`Matrix::det_errbound()` returns a conservative Shewchuk-style absolute error bound \[[8]\]
-for `Matrix::det_direct()` in dimensions 2–4 when every rounded intermediate is normal
-or an exact structural zero. The returned bound is the rounded product
+`Matrix::det_direct_with_errbound()` pairs the closed-form estimate with a
+conservative Shewchuk-style absolute error bound \[[8]\]. For dimensions 2–4,
+the analysis assumes every rounded intermediate is normal or an exact
+structural zero. The returned bound is the rounded product
 `fl(ERR_COEFF_D · p_hat)`, where `p_hat` is the computed approximation to
 `p(|A|) = perm(|A|)`, the absolute Leibniz sum. The dimension-specific constants
 `ERR_COEFF_2`, `ERR_COEFF_3`, and `ERR_COEFF_4` cover rounding in the determinant,
@@ -60,10 +61,9 @@ the permanent, and the final multiplication.
 The [coefficient derivation](docs/mathematical_basis.md#derivation-of-the-returned-determinant-bound)
 counts the longest rounding paths in both dense and sparse evaluation trees and
 proves the returned binary64 bound using the arithmetic model in \[[9], [10], [11]\].
-The method returns `None` when gradual underflow could violate the relative-error model.
-The same bound is used internally by `det_sign_exact()`'s fast filter, but
-`det_errbound()` itself is available without the `exact` feature, so downstream crates
-can build custom adaptive-precision logic with pure f64 arithmetic.
+The method returns `Ok(None)` when gradual underflow could violate the relative-error model.
+With default features, `certified_nonzero_sign()` on the pair proves a sign
+when the estimate's magnitude exceeds the bound.
 
 ### Certified fixed-vector reductions
 
@@ -81,10 +81,12 @@ original coordinates rather than an already-rounded difference vector.
 
 ### Exact determinant sign (adaptive-precision integer arithmetic)
 
-`det_sign_exact()` uses a Shewchuk-style f64 error-bound filter \[[8]\] (the same bound exposed
-by `det_errbound()` above) backed by exact `BigInt` arithmetic. Each f64 entry is decomposed
+For D ≤ 4, `det_sign_exact()` first applies the Shewchuk-style error-bound
+filter \[[8]\] described above. When that test cannot certify a sign or D ≥ 5,
+exact `BigInt` arithmetic resolves it. Each `f64` entry is decomposed
 into `mantissa × 2^exponent`. Each row uses its own minimum nonzero exponent `e_i`
-to form an integer row; the determinant is reconstructed as `det_int × 2^(Σ e_i)`.
+to form an integer row. The determinant is `det_int × 2^(Σ e_i)`, so its
+sign follows from `det_int` alone.
 Zero rows use exponent zero. Dimensions 0–4 use direct integer determinant
 expansions; D ≥ 5 uses integer-only Bareiss elimination \[[7]\]. Neither
 path constructs `BigRational` values or performs GCD normalization.
@@ -92,8 +94,8 @@ See `src/exact.rs` for the full architecture description.
 
 ### Exact linear system solve (hybrid Bareiss / BigRational)
 
-`solve_exact()`, `solve_exact_f64()`, and `solve_exact_rounded_f64()` share the determinant
-path's exact f64 decomposition and integer scaling. Matrix and RHS entries are decomposed via
+`Matrix::solve_exact()` shares the determinant path's exact `f64` decomposition
+and integer scaling. Matrix and RHS entries are decomposed via
 IEEE 754 bit extraction \[[9]\]. Matrix and RHS scales start from their respective minimum
 exponents. When `|e_rhs − e_matrix| ≤ 64`, both sides use `min(e_rhs, e_matrix)` as the shared
 scale; when `|e_rhs − e_matrix| > 64`, they retain independent scales so one side is not
@@ -107,13 +109,20 @@ The invariant and denominator-growth argument are in the
 Row swaps from first-non-zero pivoting are applied to both the
 matrix and RHS. After back-substitution, multiplying by the exact power-of-two scale ratio
 `2^(e_rhs − e_matrix)` recovers the solution to the original `A x = b` system.
+The returned `RationalVector` supports [strict and rounded conversion](#exact-to-binary64-conversion)
+without repeating elimination.
 
 ### Exact rational inputs and row denominator clearing
 
 `RationalMatrix` and `RationalVector` accept exact rational coefficients and
 canonicalize each quotient to lowest terms with a positive denominator. For row
 `i`, a positive denominator LCM `s_i` makes `A_int[i, :] = s_i A[i, :]` integral.
-The LCM is accumulated with `lcm(a, b) = (a / gcd(a, b)) b`, using Euclidean GCD.
+For positive operands, `lcm(a, b) = (a / gcd(a, b)) × b`. When a GCD is needed,
+the crate calls `Integer::lcm` on [`u128`](https://docs.rs/num-integer/0.1.47/src/num_integer/lib.rs.html#873)
+if both operands fit in `u64`, and on [`BigInt`](https://docs.rs/num-bigint/0.4.8/src/num_bigint/biguint.rs.html#247)
+otherwise. Both implementations use Stein's binary GCD algorithm and divide
+out the common factor before multiplying.
+
 Determinant multilinearity gives `det(A_int) = (Π s_i) det(A)` \[[12]\]: the
 positive scales preserve sign, and determinant values divide by their product.
 General solves include the RHS denominator in each row's LCM, preserving the solution
@@ -281,17 +290,14 @@ for scaling, ordering, and exact-certification boundaries.
 
 ### Scaled determinant products
 
-`Lu::det` and `Ldlt::det` first multiply factor diagonals directly. A zero,
-subnormal, or non-finite running product triggers a complete replay with
-normalized mantissas and a separate power-of-two exponent. Each nonzero factor
-has `1 ≤ mantissa < 2`; normalization therefore keeps intermediate mantissa
-products away from overflow and underflow \[[9], [10]\].
-
-The last factor is deferred so a subnormal final result needs only one final
-rounding in the destination range. Earlier mantissa products still round:
-scaling does not make the product exact or supply a certified error bound.
-This crate-specific range-management implementation also retains LU permutation
-parity. See the [scaled-product description](docs/mathematical_basis.md#scaled-determinant-products).
+The triangular closed forms, `Lu::det` and `Ldlt::det` multiply diagonal
+entries directly away from the binary64 range limits. Near either limit the
+crate uses the binary64 encoding and round-to-nearest, ties-to-even rule
+\[[9], [10]\] to round the exact product of the stored diagonal entries once.
+The replay policy, integer accumulator, and handling of LU permutation parity
+are crate-specific. See the
+[scaled-product description](docs/mathematical_basis.md#scaled-determinant-products)
+for the derivation and remaining sources of error.
 
 ### Scaled Euclidean vector norm
 
@@ -303,7 +309,9 @@ a deterministic coordinate order and documents its binary64 rounding contract;
 it does not generally claim a certified error bound or correct rounding. A
 fixed-size integer sum of exact binary64 squares handles the upper range, using
 the representation and nearest-even rounding model in \[[9], [10]\] to distinguish
-finite results from overflow.
+finite results from overflow. The same accumulator supports
+[matrix infinity norms and scaled symmetry tolerances](docs/mathematical_basis.md#matrix-infinity-norm-and-symmetry-tolerance)
+by summing nonnegative products.
 
 ### Unsigned vector angles
 

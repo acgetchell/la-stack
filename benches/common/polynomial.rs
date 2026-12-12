@@ -48,16 +48,17 @@ pub(crate) fn coincident_lifted<const N: usize>() -> ValidatedPolynomialInput<N>
     });
     let matrix = from_fn(|row| {
         from_fn(|col| {
-            let exponents = match col.cmp(&axes) {
-                Ordering::Less => vec![powers[row][col]],
-                Ordering::Equal => (0..axes).map(|axis| 2 * powers[row][axis]).collect(),
-                Ordering::Greater => vec![0],
-            };
-            SparsePolynomial::try_from_terms(
-                exponents
-                    .into_iter()
-                    .map(|e| (e, BigRational::from_integer(1.into()))),
-            )
+            match col.cmp(&axes) {
+                Ordering::Less => {
+                    SparsePolynomial::try_from_terms([(powers[row][col], BigRational::ONE)])
+                }
+                Ordering::Equal => SparsePolynomial::try_from_terms(
+                    powers[row][..axes]
+                        .iter()
+                        .map(|&power| (2 * power, BigRational::ONE)),
+                ),
+                Ordering::Greater => SparsePolynomial::try_from_terms([(0, BigRational::ONE)]),
+            }
             .or_abort("integer polynomial coefficients")
         })
     });

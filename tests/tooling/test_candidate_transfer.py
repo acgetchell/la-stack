@@ -4,7 +4,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
-from research_repo_tools import release_staging
+from research_repo_tools import release_staging, staged_benchmark
 from research_repo_tools.evidence import deterministic_json, sha256
 from research_repo_tools.release_assets import GitHubRelease, ReleaseTarget
 
@@ -39,12 +39,17 @@ def release_record(files: dict[str, bytes]) -> GitHubRelease:
     )
 
 
-@pytest.mark.parametrize("failure", ["none", "tag", "commit", "attempt", "digest", "asset-id", "bytes"])
-def test_checkout_free_fetch_authenticates_entire_original_transfer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failure: str
+@pytest.mark.parametrize(
+    ("job", "failure"),
+    [(job, failure) for job in ("fetch", "confirm-draft") for failure in ("none", "tag", "commit", "attempt", "digest", "asset-id")] + [("fetch", "bytes")],
+)
+def test_checkout_free_reads_authenticate_entire_original_transfer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], job: str, failure: str
 ) -> None:
     workflow = read_workflow(ROOT / ".github/workflows/release-benchmarks.yml")
-    step = next(item for item in workflow["jobs"]["fetch"]["steps"] if item.get("name") == "Retrieve exact independently selected draft assets")
+    confirm = job == "confirm-draft"
+    operation = "confirm-benchmark" if confirm else "receive-benchmark"
+    step = next(item for item in workflow["jobs"][job]["steps"] if item.get("id") == ("confirm" if confirm else "retrieve"))
     monkeypatch.chdir(tmp_path)
     transfer = staged_transfer(TARGET, FILES)
     digest = "c" * 64 if failure == "digest" else sha256(transfer)
@@ -66,7 +71,7 @@ def test_checkout_free_fetch_authenticates_entire_original_transfer(
             assets=tuple((name, identifier + 1, size, digest) for name, identifier, size, digest in observed.assets),
             asset_states=tuple((identifier + 1, state) for identifier, state in observed.asset_states),
         )
-    monkeypatch.setattr(release_staging, "_observe_release_target", lambda *_args, **_kwargs: observed)
+    monkeypatch.setattr(staged_benchmark if confirm else release_staging, "_observe_release_target", lambda *_args, **_kwargs: observed)
 
     def download(_root: Path, _repo: str, identifier: int, _size: int) -> bytes:
         payload = tuple(FILES.values())[identifier - 1]
@@ -77,12 +82,15 @@ def test_checkout_free_fetch_authenticates_entire_original_transfer(
     status = run_release_step(
         step["run"],
         tmp_path,
-        ("workflow", "receive-benchmark"),
-        expected_arguments=["--repository", REPOSITORY, "--directory", "incoming-candidate"],
+        ("workflow", operation),
+        expected_arguments=["--repository", REPOSITORY] if confirm else ["--repository", REPOSITORY, "--directory", "incoming-candidate"],
     )
     if failure == "none":
         assert status == 0, capsys.readouterr().err
-        assert {p.name: p.read_bytes() for p in destination.iterdir()} == FILES
+        if confirm:
+            assert not destination.exists()
+        else:
+            assert {p.name: p.read_bytes() for p in destination.iterdir()} == FILES
     else:
         assert status != 0
         diagnostic = {

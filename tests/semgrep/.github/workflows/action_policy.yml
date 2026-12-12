@@ -1,8 +1,6 @@
 name: Action policy fixtures
 on:
   workflow_dispatch:
-  # ruleid: la-stack.github-actions.no-pull-request-target
-  pull_request_target:
 
 jobs:
   approved-dependency-review:
@@ -33,14 +31,9 @@ jobs:
       - name: Allowed pinned checkout
         # ok: la-stack.github-actions.external-action-sha-pinned
         # ok: la-stack.github-actions.external-action-version-comment
-        # ok: la-stack.github-actions.checkout-persist-credentials-false
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-
-      - name: Checkout without explicit credential persistence
-        # ruleid: la-stack.github-actions.checkout-persist-credentials-false
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
       - name: Moving tag action
         # ruleid: la-stack.github-actions.external-action-sha-pinned
@@ -64,27 +57,3 @@ jobs:
         # ok: la-stack.github-actions.external-action-sha-pinned
         # ok: la-stack.github-actions.external-action-version-comment
         uses: ./.github/actions/local-action
-
-      - name: Interpolated github-script
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          # ruleid: la-stack.github-actions.github-script-no-expression-interpolation
-          script: |
-            core.info("${{ github.ref_name }}");
-
-      - name: Env-backed github-script
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          SAFE_REF_NAME: ${{ github.ref_name }}
-        with:
-          # ok: la-stack.github-actions.github-script-no-expression-interpolation
-          script: |
-            core.info(process.env.SAFE_REF_NAME);
-
-      - name: Unlocked uv sync
-        # ruleid: la-stack.github-actions.uv-sync-locked-in-workflows
-        run: uv sync
-
-      - name: Locked uv sync
-        # ok: la-stack.github-actions.uv-sync-locked-in-workflows
-        run: uv sync --locked

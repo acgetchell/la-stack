@@ -5,6 +5,9 @@
 use std::hint::black_box;
 
 use criterion::{BenchmarkGroup, Criterion, measurement::WallTime};
+
+#[cfg(feature = "exact")]
+use la_stack::{BigRational, ExactF64Conversion, RationalMatrix, RationalVector};
 use la_stack::{Interval, IntervalMatrix, Matrix, Tolerance, Vector};
 
 #[path = "common/bench_utils.rs"]
@@ -24,10 +27,25 @@ fn register<const D: usize>(c: &mut Criterion) {
             .or_abort("identity asymmetry"),
         None
     );
+    let direct = matrix.det_direct().or_abort("identity direct determinant");
+    let paired = matrix
+        .det_direct_with_errbound()
+        .or_abort("identity bounded determinant");
+    let (direct_name, paired_name) = if D <= 4 {
+        assert_eq!(direct, Some(1.0));
+        let pair = paired.or_abort("identity must admit a determinant certificate");
+        assert_eq!(pair.determinant().to_bits(), 1.0_f64.to_bits());
+        assert!((0.0..1.0).contains(&pair.absolute_error_bound()));
+        ("det_direct", "det_with_bound")
+    } else {
+        assert_eq!(direct, None);
+        assert_eq!(paired, None);
+        ("det_direct_unsupported", "det_with_bound_unsupported")
+    };
 
     let mut group = c.benchmark_group(format!("public_d{D}"));
     macro_rules! bench {
-        ($name:literal, $expression:expr) => {
+        ($name:expr, $expression:expr) => {
             group.bench_function($name, |b| b.iter(|| black_box($expression)));
         };
     }
@@ -38,18 +56,12 @@ fn register<const D: usize>(c: &mut Criterion) {
     bench!("matrix_zero", Matrix::<D>::zero());
     bench!("matrix_identity", Matrix::<D>::identity());
     bench!(
-        "det_direct",
+        direct_name,
         black_box(&matrix)
             .det_direct()
             .or_abort("direct determinant")
     );
-    bench!(
-        "det_bound",
-        black_box(&matrix)
-            .det_errbound()
-            .or_abort("determinant bound")
-    );
-    bench!("det_with_bound", {
+    bench!(paired_name, {
         black_box(&matrix)
             .det_direct_with_errbound()
             .or_abort("bounded determinant")
@@ -102,8 +114,16 @@ fn register_intervals<const D: usize>(
     matrix: &Matrix<D>,
 ) {
     let rows = *matrix.as_rows();
-    let interval = Interval::point(1.0).or_abort("public interval fixture");
+    let interval = Interval::point(2.0).or_abort("public interval fixture");
     let intervals = IntervalMatrix::from_matrix(matrix);
+    let update = |mut value: IntervalMatrix<D>, entry| {
+        value.set(0, 0, entry).or_abort("interval matrix mutation");
+        value
+    };
+    let mut expected = intervals.into_rows();
+    assert_ne!(expected[0][0], interval);
+    expected[0][0] = interval;
+    assert_eq!(update(intervals, interval).into_rows(), expected);
     assert!(
         intervals
             .det()
@@ -139,13 +159,10 @@ fn register_intervals<const D: usize>(
             black_box(intervals).into_rows()
         )
     );
-    bench!("interval_matrix_set", {
-        let mut value = black_box(intervals);
-        value
-            .set(0, 0, black_box(interval))
-            .or_abort("interval matrix mutation");
-        value
-    });
+    bench!(
+        "interval_matrix_set",
+        update(black_box(intervals), black_box(interval))
+    );
     bench!(
         "interval_det",
         black_box(&intervals).det().or_abort("interval determinant")
@@ -193,7 +210,6 @@ fn register_scalars(c: &mut Criterion) {
 
 #[cfg(feature = "exact")]
 fn register_exact<const D: usize>(c: &mut Criterion) {
-    use la_stack::{BigRational, RationalMatrix, RationalVector};
     let entry = BigRational::from_integer(1.into());
     let matrix = RationalMatrix::<D>::try_from_fn(|i, j| {
         BigRational::from_integer(i32::from(i == j).into())
@@ -260,7 +276,6 @@ fn register_exact<const D: usize>(c: &mut Criterion) {
 
 #[cfg(feature = "exact")]
 fn register_exact_scalar_conversions(c: &mut Criterion) {
-    use la_stack::{BigRational, ExactF64Conversion};
     let scalar = BigRational::new(1.into(), 2.into());
     assert_eq!(scalar.try_to_f64().or_abort("exact scalar fixture"), 0.5);
     assert_eq!(

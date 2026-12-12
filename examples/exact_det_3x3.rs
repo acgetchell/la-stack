@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
 
-//! Exact determinant value for a near-singular 3×3 matrix.
+//! Compute the exact determinant of a nearly singular 3×3 matrix.
 //!
-//! This example demonstrates `det_exact()` and [`ExactF64Conversion`], retaining
-//! the rational determinant exact for the stored binary64 entries before
-//! converting that same value without repeating exact evaluation.
+//! [`Matrix::det_exact`] preserves the rational value of the stored binary64
+//! entries. [`ExactF64Conversion`] converts that result without repeating
+//! the determinant calculation.
 //!
-//! Run with: `cargo run --features exact --example exact_det_3x3`
+//! Run `cargo run --locked --features exact --example exact_det_3x3`.
 
 use la_stack::prelude::*;
 
@@ -25,9 +25,7 @@ fn main() -> Result<(), LaError> {
         [7.0, 8.0, 9.0],
     ])?;
 
-    let Some(det_f64_approx) = m.det_direct()? else {
-        unreachable!("D=3 is supported by det_direct");
-    };
+    let det_f64_approx = m.det()?;
     let det_exact = m.det_exact()?;
     let det_exact_as_f64 = det_exact.try_to_f64()?;
     assert_eq!(
@@ -48,7 +46,7 @@ fn main() -> Result<(), LaError> {
         println!("]");
     }
     println!();
-    println!("f64 det_direct()   = {det_f64_approx:+.6e}");
+    println!("f64 det()          = {det_f64_approx:+.6e}");
     println!("det_exact()        = {det_exact}");
     println!("exact.try_to_f64() = {det_exact_as_f64:+.6e}");
     println!();

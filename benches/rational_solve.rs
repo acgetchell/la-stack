@@ -8,11 +8,11 @@ use criterion::Criterion;
 
 #[path = "common/bench_utils.rs"]
 mod bench_utils;
-#[path = "common/rational_solve.rs"]
-pub mod rational_solve;
+#[path = "common/structured_solve.rs"]
+mod structured_solve;
 
 use bench_utils::OrAbort;
-use rational_solve::{Structure, solve_input};
+use structured_solve::{Structure, solve_input};
 
 fn bench_dimension<const D: usize>(criterion: &mut Criterion) {
     for structure in Structure::ALL {

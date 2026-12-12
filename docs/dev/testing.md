@@ -59,7 +59,7 @@ Existing patterns include:
   `gen_ldlt_diagonal_tests!`.
 - [`src/exact.rs`](../../src/exact.rs): `gen_exact_identity_tests!`,
   `gen_det_exact_f64_agrees_with_det_direct!`, `gen_solve_exact_tests!`, and
-  `gen_solve_exact_f64_agrees_with_lu!`.
+  `gen_exact_solution_agrees_with_lu!`.
 
 Single-dimension tests are appropriate for inherently dimension-specific known
 values or errors requiring a particular layout; they need not be macro-generated.

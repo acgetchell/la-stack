@@ -9,15 +9,17 @@ use std::collections::{BTreeMap, btree_map::Entry};
 use std::mem::take;
 
 use num_rational::BigRational;
-use num_traits::{One, Zero};
+use num_traits::Zero;
 
-use crate::rational::canonicalize_rational;
-use crate::{LaError, NonFiniteLocation, NonFiniteOrigin, PolynomialWork};
+use crate::rational::try_canonicalize_rational;
+use crate::{LaError, NonFiniteLocation, PolynomialWork};
 
-/// Largest supported order of [`polynomial_determinant`].
+/// Largest matrix order supported by [`polynomial_determinant`] with the `exact` feature.
 pub const MAX_POLYNOMIAL_MATRIX_DIM: usize = 8;
 
 /// An exact polynomial `Σ coefficient[e] * t^e` with nonnegative `u128` exponents.
+///
+/// Requires the `exact` Cargo feature.
 ///
 /// Terms are stored in increasing exponent order. Coefficients are reduced
 /// rational numbers with positive denominators; zero coefficients are absent.
@@ -31,6 +33,23 @@ pub const MAX_POLYNOMIAL_MATRIX_DIM: usize = 8;
 /// perturbation-variable assignment and interpretation of coefficient signs
 /// belong to callers, who must prove their encoding preserves the desired order
 /// and exponent addition. No multivariate ordering is inferred here.
+///
+/// # Examples
+/// In `t + t⁴ − t + t⁶` the linear terms cancel, leaving `t⁴` first.
+///
+/// ```
+/// use la_stack::prelude::*;
+///
+/// # fn main() -> Result<(), LaError> {
+/// let one = BigRational::from_integer(1.into());
+/// let p = SparsePolynomial::try_from_terms([
+///     (1, one.clone()), (4, one.clone()), (1, -one.clone()), (6, one.clone()),
+/// ])?;
+/// assert_eq!(p.leading_term(), Some((4, &one)));
+/// assert_eq!(p.terms().len(), 2);
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 #[must_use]
 pub struct SparsePolynomial {
@@ -80,13 +99,11 @@ impl SparsePolynomial {
     ) -> Result<Self, LaError> {
         let mut polynomial = Self::zero();
         for (index, (exponent, coefficient)) in terms.into_iter().enumerate() {
-            if coefficient.denom().is_zero() {
-                return Err(LaError::NonFinite {
-                    location: NonFiniteLocation::PolynomialTerm { index, exponent },
-                    origin: NonFiniteOrigin::Input,
-                });
-            }
-            polynomial.add_term(exponent, canonicalize_rational(coefficient));
+            let coefficient = try_canonicalize_rational(
+                coefficient,
+                NonFiniteLocation::PolynomialTerm { index, exponent },
+            )?;
+            polynomial.add_term(exponent, coefficient);
         }
         Ok(polynomial)
     }
@@ -132,11 +149,47 @@ impl SparsePolynomial {
     }
 }
 
+/// Integer coefficients multiply without any denominator cancellation.
+fn multiply_coefficients(left: &BigRational, right: &BigRational) -> BigRational {
+    if left.is_integer() && right.is_integer() {
+        BigRational::from_integer(left.numer() * right.numer())
+    } else {
+        left * right
+    }
+}
+
 /// Caller-selected work limits for one [`polynomial_determinant`] invocation.
+///
+/// Requires the `exact` Cargo feature.
 ///
 /// No default policy is supplied. All limits, including zero, are valid.
 /// These count combinatorial work, not elapsed time, bytes or integer bit
 /// operations: a single rational product can be expensive for wide inputs.
+///
+/// # Examples
+/// Even an all-zero 2 × 2 matrix needs four structural transitions.
+///
+/// ```
+/// use la_stack::prelude::*;
+///
+/// # fn main() -> Result<(), LaError> {
+/// let zero = SparsePolynomial::zero();
+/// let matrix = [[zero.clone(), zero.clone()], [zero.clone(), zero]];
+/// let budget = PolynomialDeterminantBudget {
+///     max_subset_transitions: 3,
+///     max_term_products: 0,
+/// };
+/// core::assert_matches!(
+///     polynomial_determinant(&matrix, budget),
+///     Err(LaError::PolynomialBudgetExceeded {
+///         work: PolynomialWork::SubsetTransitions, completed: 0, requested: 4, ..
+///     })
+/// );
+/// let enough = PolynomialDeterminantBudget { max_subset_transitions: 4, ..budget };
+/// assert!(polynomial_determinant(&matrix, enough)?.is_zero());
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[must_use]
 pub struct PolynomialDeterminantBudget {
@@ -152,11 +205,14 @@ pub struct PolynomialDeterminantBudget {
 
 /// Compute the complete exact determinant polynomial of a borrowed square array.
 ///
-/// Supports orders `0..=8`; the empty determinant is the constant one. Singular
-/// polynomial matrices return the zero polynomial successfully. All cancellation
-/// terms are retained, so [`SparsePolynomial::leading_term`] is valid only after
-/// the complete calculation succeeds. There is no early sign fallback, truncation,
-/// division, rounding or conditioning-dependent numerical error.
+/// Requires the `exact` Cargo feature. Orders zero through [`MAX_POLYNOMIAL_MATRIX_DIM`]
+/// are supported. The empty determinant is the constant one. A singular
+/// polynomial matrix yields the zero polynomial.
+///
+/// Contributions to each exponent are summed exactly and zero coefficients
+/// are removed. Later contributions can cancel any provisional leading term.
+/// Read [`SparsePolynomial::leading_term`] only from the completed result.
+/// Evaluation uses no division, truncation, or floating-point arithmetic.
 ///
 /// The kernel allocates `2^D` sparse states (at most 256) and consumes each partial
 /// once all its predecessors have contributed. Inputs are neither cloned nor
@@ -166,10 +222,14 @@ pub struct PolynomialDeterminantBudget {
 /// Rust's allocator behavior. Limits do not promise a byte or wall-clock bound.
 ///
 /// # Errors
-/// In order: [`LaError::UnsupportedDimension`] for `D > 8`,
-/// [`LaError::PolynomialBudgetExceeded`] for insufficient structural transitions,
-/// then product-budget or [`LaError::PolynomialExponentOverflow`] failures during
-/// evaluation. An overflowing intermediate exponent is an error even if later
+/// - [`LaError::UnsupportedDimension`] if `D` exceeds [`MAX_POLYNOMIAL_MATRIX_DIM`].
+/// - [`LaError::PolynomialBudgetExceeded`] with [`PolynomialWork::SubsetTransitions`]
+///   if the structural work exceeds the budget before evaluation, or with
+///   [`PolynomialWork::TermProducts`] before the first unaffordable product.
+/// - [`LaError::PolynomialExponentOverflow`] if the exponents of an admitted
+///   product cannot be added in `u128`.
+///
+/// An overflowing intermediate exponent is an error even if later
 /// contributions could cancel it. Errors discard partial results and leave the
 /// input reusable. Traversal is increasing subset mask, column, left exponent,
 /// then right exponent, making budget accounting deterministic.
@@ -210,7 +270,7 @@ pub fn polynomial_determinant<const D: usize>(
         });
     }
     let mut partials = vec![SparsePolynomial::zero(); state_count];
-    partials[0].add_term(0, BigRational::one());
+    partials[0].add_term(0, BigRational::ONE);
     let mut products = 0;
     for mask in 0..state_count - 1 {
         let row = mask.count_ones() as usize;
@@ -243,7 +303,7 @@ pub fn polynomial_determinant<const D: usize>(
                                 left,
                                 right,
                             })?;
-                    let coefficient = left_coefficient * right_coefficient;
+                    let coefficient = multiply_coefficients(left_coefficient, right_coefficient);
                     next.add_term(exponent, if negative { -coefficient } else { coefficient });
                 }
             }

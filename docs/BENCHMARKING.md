@@ -76,7 +76,7 @@ by the automatic benchmark job.
 | Former automatic action | Validator or current owner |
 | --- | --- |
 | Install and verify the locked tools | The same `setup-tools` action runs in every native CI job. |
-| Run `just test-bench-inputs` on Linux | `test-rust-ci` runs the ordinary all-feature workspace suite, including `angle_bench_inputs`, `vs_linalg_inputs`, `exact_bench_config`, `column_basis`, `rational_dot`, `interval_solve`, and `polynomial_bench_inputs`. |
+| Run `just test-bench-inputs` on Linux | `test-rust-ci` runs the ordinary all-feature workspace suite, including `angle_bench_inputs`, `bench_utils`, `vs_linalg_inputs`, `exact_bench_config`, `column_basis`, `rational_dot`, `interval_solve`, and `polynomial_bench_inputs`. |
 | Build the exact harness for timing | `bench-compile` builds the workspace benchmark targets and exact-feature targets with warnings denied. |
 | Execute the full exact harness and its fixture checks | `test-bench-exact` runs every exact case in Criterion's `--test` mode without timing samples. |
 | Save or download a main baseline, sample a PR, and report cross-runner regressions | The manual workflow collects one exploratory run. Accepted release evidence is attached through [Releasing](RELEASING.md#step-2-publish-after-the-pr-is-merged). |
@@ -92,8 +92,8 @@ gh workflow run benchmarks.yml --ref "$REVIEWED_REF"
 
 It runs `just test-bench-inputs` followed by `just bench-exact --noplot` on one
 hosted Linux runner. This samples the entire exact target, including diagnostic
-cases. At eight seconds per case, the default warm-up and measurement for 418
-cases total about 56 minutes, before build and analysis. The job has a 90-minute
+cases. At eight seconds per case, the default warm-up and measurement for 415
+cases total about 55 minutes, before build and analysis. The job has a 90-minute
 limit. Successful runs keep
 `target/criterion/` in the `exploratory-exact-<run-id>-<attempt>` Actions artifact
 for 14 days. The Actions job log identifies the checked-out revision.
@@ -114,9 +114,9 @@ for diagnostics.
 
 The `public-release-and-paired-lu-peers-v4` policy includes column bases,
 interval division/solves, rational dot products, and polynomial determinants.
-The full la-stack selection has 736 default-feature and 667 exact-feature cases.
+The full la-stack selection has 732 default-feature and 664 exact-feature cases.
 Local `performance-release`, `performance-local`, and full `performance-measure`
-measure all 1,403 cases on both revisions under one captured harness.
+measure all 1,396 cases on both revisions under one captured harness.
 Every supported release provides column bases, interval division/solves, rational
 dot products and polynomial determinants. The full and non-exact declarations
 reject releases before v0.5.2 before native compilation. Every suite is required
@@ -157,7 +157,7 @@ acquisition; only the precise declared outputs may change afterward.
 | Interval arithmetic, assembly, determinant and sign | `interval` and `public_api`, default; scalar edge regimes, storage at D=2–5, sign filters at D=3–7 |
 | Interval division, reciprocal and solve enclosures | `interval_solve`, default, 5 scalar cases and 30 batches at D=1–6, including typed fallback outcomes |
 | LU/LDLT, factorization-inclusive and prepared solves/determinants, norms and dot products | `vs_linalg` la-stack rows, default, D=2–64, with norm scenarios and D=8 stress inputs |
-| Direct determinant, error bound and paired result access | `public_api`, default. D=2–4 measure computation. The three D=5 rows measure returning `Ok(None)` for an unsupported dimension. The `exact` suite retains its exact-feature baseline rows. |
+| Direct determinant alone and paired with its absolute error bound | `public_api` and `exact` measure both operations at D=2–4. At D=5, the two `public_api` rows ending in `_unsupported` measure only the `Ok(None)` dispatch. |
 | Rational construction, storage, mutation, determinant/sign/solve and dispatch | `public_api`, `exact`, `rational_solve`, exact; small/wide inputs and structured dyadic/non-dyadic systems through D=8 |
 | Rational dot products | `rational_dot`, exact, 54 prepared/slice cases at lengths 2–8, 14 and 22 |
 | Sparse polynomial determinants | `polynomial`, exact, 5 coincident lifted fixtures at orders 4–8, including borrowed leading-term extraction |
@@ -184,8 +184,8 @@ The paired-suite migration implements that decision within the current schema-6
 schedule; historical acquisitions retain their original policy and bytes.
 
 The shared reporter prints the discovered case count and nominal timing budget
-before samples are acquired. The plan requires 2,838 measurements and a nominal
-378.4-minute warmup-plus-measurement budget, excluding compilation, gates and analysis.
+before samples are acquired. The plan requires 2,824 measurements and a nominal
+376.5-minute warmup-plus-measurement budget, excluding compilation, gates and analysis.
 `performance-release` records preparation, measurement and promotion elapsed seconds and exit
 status in ignored `target/bench-reports/full/runtime.txt`, including failures.
 The timer starts after Just's prerequisite checks. Use `time just performance-release`
@@ -228,6 +228,10 @@ selection measures its default rows once and its `public_exact_*` rows once
 with `exact`; it never repeats default rows in the exact phase. Dimensionless
 interval and tolerance operations have one shared scalar owner.
 
+For D=5 determinant computation use `d5/la_stack_det`, which includes LU.
+Historical `public_d5/det_direct` and `public_d5/det_with_bound` samples
+also measured unsupported dispatch. Exclude them from determinant timings.
+
 **`angle`** (`benches/angle.rs`) measures unsigned angles in ambient dimensions
 3–6 using dense, nearly parallel, nearly antipodal, mixed-scale, and subnormal
 inputs. Structured sparse fixtures vary support size and position; dense and
@@ -260,11 +264,11 @@ factorization in the dependency version used here.
 **`exact`** (`benches/exact.rs`) measures exact-arithmetic methods over lifted
 binary64 inputs (`det_exact`, `solve_exact`, `det_sign_exact`, strict `*_result`
 conversions, and lossy `*_rounded_f64` conversions) alongside the f64 `det`
-baseline across D=2-5. Its supported D=2-4 range also includes `det_direct`, the
-paired `det_direct_with_errbound`, and the bound-only `det_errbound`. The same
-suite compares row-cleared Bareiss operations with direct `BigRational` Gaussian
-operations over already-exact rational inputs across D=2-8. Use it to understand
-exact-arithmetic cost and track optimization progress.
+baseline across D=2–5. At D=2–4 it also measures `det_direct` and
+`det_direct_with_errbound`. The same suite compares row-cleared Bareiss
+operations with direct `BigRational` Gaussian elimination over already-exact
+rational inputs across D=2–8. Use it to understand exact-arithmetic cost and
+track optimization progress.
 
 The `exact_exponent_spread_row_d{2..5}` diagnostics vary row scales over
 0–2,000 binary exponent bits while preserving the exact determinant. The
@@ -404,8 +408,11 @@ cases remain in the complete samples even when omitted from selected report rows
 Every case requires 100 samples, mean and median estimates, 95% confidence
 intervals and nanoseconds. Host, CPU, architecture, tool versions, dependencies,
 source/harness membership and hashes, commands, environments, discovery and
-acquisition declarations are retained with the run. Runs with incompatible
-required provenance are rejected.
+acquisition declarations are retained with the run. Every suite and the non-exact
+diagnostic also require a matching RRT `cargo-fingerprint`. It records digests of
+Cargo features, profiles, compiler settings, build tools and relevant environment
+overrides. Start a fresh acquisition when those inputs change. Historical evidence
+keeps its original probe set.
 
 Outputs are `target/bench-reports/full/{run.json,evidence.json,report.md}`.
 They survive worktree cleanup. Same-version local comparisons require distinct
@@ -826,10 +833,18 @@ cargo test --locked --release --features bench,exact \
 
 The counting allocator is not linked into Criterion timing executables.
 
-The f64-input random-corpus and adversarial groups run the same exact-arithmetic
-benches (`det_sign_exact`, `det_exact`, `solve_exact`,
-`solve_exact_f64_result`, `solve_exact_rounded_f64`) so tables are comparable
-across input classes.
+The fixed, random-corpus and adversarial groups share five workloads.
+`det_sign_exact`, `det_exact` and `solve_exact` time the corresponding
+operations. The other two keep their benchmark IDs across revisions and
+include the full solve in each timed iteration.
+
+- `solve_exact_f64_result` calls `solve_exact` followed by `try_to_f64`
+  and measures the complete `Result`, including expected conversion errors.
+- `solve_exact_rounded_f64` calls `solve_exact` followed by `to_rounded_f64`
+  and requires a finite rounded solution.
+
+During setup, the oracle checks both conversions on one exact solution.
+The `canonical_conversion_*` groups isolate conversion costs.
 
 Before timing begins, every fixed, adversarial, and corpus input is consumed into
 a private-field `ValidatedExactInput` after checks by an independent exact
@@ -884,12 +899,12 @@ under `target/criterion/`.
 
 ## Release Notes
 
-Local Criterion baselines are optional during release. Save them only if you
-want convenience baselines for follow-up development on the same machine:
+Local Criterion baselines are optional during release. For follow-up development
+on the same machine, save a baseline under the tag or use the default comparison
+name `last`.
 
 ```bash
-just bench-save-baseline <tag>
-just bench-save-last
+just bench-save-baseline last
 ```
 
 The durable baseline is derived from the accepted Step 1 local acquisition.
@@ -908,19 +923,20 @@ Keep the old archive and use fresh scratch and a distinct owner. Run the normal 
 
 For a compatible successor, retain the ID, workload inventory, first tag and suite contracts. Switch to schema 6 and the approved paired trial schedule.
 Restore paired provenance, select the README trial and review the selected baseline tag and commit.
-[Series setup](https://github.com/acgetchell/research-repo-tools/blob/v0.3.5/docs/REUSING_BENCHMARKS.md#starting-a-benchmark-series-after-earlier-releases)
+[Series setup](https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/docs/REUSING_BENCHMARKS.md#starting-a-benchmark-series-after-earlier-releases)
 
 ### Hosted Release Verification
 
 Staging attaches the exact crate, policy, frozen acceptance and canonical benchmark archive.
 The checkout-free retrieval job in `release-benchmarks.yml` receives those assets by their original IDs and digests.
 The read-only verification job checks the original acquisition and native acceptance at the exact tag.
+The final checkout-free job confirms that the live draft still contains the reviewed inventory.
 The dispatch receipt supports recovery after a lost response. The published-event workflow then freezes
 the immutable release identity. Crates.io approval checks the original acceptance and the reproduced crate on each side of deployment approval.
 
 There is no hosted measurement budget. Local sampling remains 100 samples,
 100,000 resamples, 95% confidence, 3-second warmup and 5-second measurement.
-The 2,838 case observations imply 378.4
+The 2,824 case observations imply 376.5
 minutes of nominal warmup/measurement plus setup; this is a planning estimate,
 not measured runtime or an upper bound. Resume retains completed suite pairs
 inside the single scheduled trial without discarding original provenance.

@@ -2,6 +2,7 @@
 
 //! Provisional numerical column selection for fixed rectangular arrays.
 
+use crate::matrix::first_non_finite_cell;
 use crate::{ArithmeticOperation, LaError, Tolerance};
 
 /// Numerical column selection for an `R`-row, `C`-column input.
@@ -12,6 +13,21 @@ use crate::{ArithmeticOperation, LaError, Tolerance};
 /// The selected indices are unique, strictly increasing, and less than `C`;
 /// their count is at most `min(R, C)`. Storage is stack-backed, with capacity
 /// `R`. Neither the indices nor their count certify exact independence or rank.
+///
+/// # Examples
+/// A pivot at the tolerance is skipped. A later column can still be selected.
+///
+/// ```
+/// use la_stack::prelude::*;
+///
+/// # fn main() -> Result<(), LaError> {
+/// let rows = [[1.0, 0.0, 0.0], [0.0, 0.125, 1.0]];
+/// let basis = column_basis(&rows, Tolerance::try_new(0.125)?)?;
+/// assert_eq!(basis.columns(), &[0, 2]);
+/// assert_eq!(basis.rank(), 2);
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[must_use]
 pub struct ColumnBasis<const R: usize, const C: usize> {
@@ -50,7 +66,8 @@ impl<const R: usize, const C: usize> ColumnBasis<R, C> {
 /// threshold from the original input scale and pass it through
 /// [`Tolerance::try_new`]. Rescaling rows or columns can change the selection.
 /// Elimination uses partial row pivoting and fused multiply-add updates
-/// (Gaussian elimination, `REFERENCES.md` \[11, 12\]). No absolute rounding-error
+/// ([Gaussian elimination](https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#rectangular-column-selection)
+/// \[11, 12\]). No absolute rounding-error
 /// bound is provided. Rounding, underflow, growth, and ill-conditioning can alter
 /// the selected columns and rank even at zero tolerance. The result is provisional:
 /// exact certification of a square selected basis remains the caller's job.
@@ -84,16 +101,8 @@ pub const fn column_basis<const R: usize, const C: usize>(
     rows: &[[f64; C]; R],
     tolerance: Tolerance,
 ) -> Result<ColumnBasis<R, C>, LaError> {
-    let mut row = 0;
-    while row < R {
-        let mut col = 0;
-        while col < C {
-            if !rows[row][col].is_finite() {
-                return Err(LaError::non_finite_input_matrix(row, col));
-            }
-            col += 1;
-        }
-        row += 1;
+    if let Some((row, col)) = first_non_finite_cell(rows) {
+        return Err(LaError::non_finite_input_matrix(row, col));
     }
     let mut work = *rows;
     let mut basis = ColumnBasis {
@@ -104,18 +113,27 @@ pub const fn column_basis<const R: usize, const C: usize>(
     while col < C && basis.rank < R {
         let pivot_row = basis.rank;
         let mut candidate = pivot_row;
-        row = pivot_row + 1;
+        let mut pivot_abs = work[pivot_row][col].abs();
+        let mut row = pivot_row + 1;
         while row < R {
-            if work[row][col].abs() > work[candidate][col].abs() {
+            let magnitude = work[row][col].abs();
+            if magnitude > pivot_abs {
+                pivot_abs = magnitude;
                 candidate = row;
             }
             row += 1;
         }
-        if work[candidate][col].abs() > tolerance.get() {
+        if pivot_abs > tolerance.get() {
             work.swap(pivot_row, candidate);
             let pivot = work[pivot_row][col];
             row = pivot_row + 1;
             while row < R {
+                // With finite entries a zero multiplier can only change the
+                // sign of a zero, which cannot affect any pivot magnitude.
+                if work[row][col] == 0.0 {
+                    row += 1;
+                    continue;
+                }
                 // Partial pivoting bounds the multiplier by one. A nonzero
                 // accepted finite pivot makes division finite, even if it underflows.
                 let factor = work[row][col] / pivot;

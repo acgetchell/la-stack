@@ -5,14 +5,15 @@
 use std::hint::black_box;
 
 use criterion::Criterion;
+
 use la_stack::polynomial_determinant;
 
 #[path = "common/bench_utils.rs"]
 mod bench_utils;
-use bench_utils::OrAbort;
-
 #[path = "common/polynomial.rs"]
 mod polynomial;
+
+use bench_utils::OrAbort;
 use polynomial::{BUDGET, coincident_lifted};
 
 fn register<const N: usize>(criterion: &mut Criterion) {

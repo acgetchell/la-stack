@@ -39,33 +39,20 @@ jobs:
 
       - name: Run repository Semgrep rules
         id: semgrep
+        run: just semgrep
+
+      - name: Verify current reports and filter reviewed exceptions
+        id: report
+        if: ${{ !cancelled() && (steps.semgrep.outcome == 'success' || steps.semgrep.outcome == 'failure') }}
         run: |
-          # Semgrep misreads Python 3.15's positive RLIM_INFINITY on Linux.
-          # Keep its inherited stack finite until semgrep/semgrep#11979 is fixed.
-          if [[ "$(ulimit -Hs)" == unlimited ]]; then
-            ulimit -s 1048576
-          fi
-          set +e
-          uv run --locked --group dev semgrep \
-            --metrics off \
-            --error \
-            --strict \
-            --timeout 30 \
-            --config semgrep.yaml \
-            --sarif \
-            --output semgrep-raw.sarif \
-            .
-          status=$?
-          set -e
-          # GitHub ignores SARIF suppression metadata; honor reviewed inline exceptions.
-          jq '.runs[].results |= map(select(any(.suppressions[]?; .kind == "inSource") | not))' semgrep-raw.sarif > semgrep-results.sarif
-          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
-          exit 0
+          uv run --locked --group dev research-repo-tools semgrep check-reports
+          # GitHub ignores SARIF suppression metadata.
+          jq '.runs[].results |= map(select(any(.suppressions[]?; .kind == "inSource") | not))' target/security/semgrep/semgrep.sarif > semgrep-results.sarif
 
       - name: Upload SARIF results
         if: >-
-          always() &&
-          hashFiles('semgrep-results.sarif') != '' &&
+          !cancelled() &&
+          steps.report.outcome == 'success' &&
           (
             github.event_name != 'pull_request' ||
             github.event.pull_request.head.repo.full_name == github.repository
@@ -75,7 +62,3 @@ jobs:
           sarif_file: semgrep-results.sarif
           category: semgrep-repository-rules
           wait-for-processing: true
-
-      - name: Fail on repository rule findings
-        if: steps.semgrep.outputs.exit_code != '0'
-        run: exit 1

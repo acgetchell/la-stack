@@ -314,9 +314,25 @@ Once the staged inventory matches, [verify the staged benchmarks](RELEASING.md#2
 
 For an interrupted benchmark dispatch, reopen the original run with `just release-benchmarks "$TAG"`.
 If the response was lost, identify the original attempt-one run and complete `just release-benchmarks "$TAG" --recover-run "$RUN_ID"`.
-Its retained input record must match the local journal. GitHub reruns fail explicitly because RRT accepts only the original dispatch attempt.
-If attempt one failed or a rerun has already started, keep the draft unpublished and reconcile the original run, transfer and receipt.
-Use the ID from the restored receipt with `gh run watch "$RUN_ID" --repo acgetchell/la-stack --exit-status`.
+Its retained input record must match the local journal.
+
+If `fetch` or `confirm-draft` failed solely because GitHub read retries were exhausted, use the ID from that receipt.
+
+```bash
+just release-benchmarks "$TAG" --resume-fetch "$RUN_ID"
+```
+
+RRT checks the original transfer and every failed attempt before requesting a full rerun of the same workflow run.
+Set `ATTEMPT` to the attempt number in RRT's confirmation or inspection URL. GitHub can still show the previous failed attempt under the same run ID.
+
+```bash
+gh run view "$RUN_ID" --repo acgetchell/la-stack --attempt "$ATTEMPT" --json attempt,status,conclusion
+```
+
+If the requested attempt is still pending or not yet visible, wait and repeat only the status query.
+Continue only when that attempt reports `completed` and `success`.
+Avoid manual reruns and new dispatches. If proof is missing, the outcome is uncertain or another gate failed, keep the draft unpublished
+and reconcile the original run, transfer and receipt.
 After the original transfer verifies, [inspect the captured draft](RELEASING.md#210-inspect-the-draft).
 
 ### Inspect the draft asset digests
@@ -354,7 +370,7 @@ gh api "repos/{owner}/{repo}/releases/$RELEASE_ID" \
 - If the original release is immutable and matches the reviewed inventory, inspect the
   [published-event verifier](RELEASING.md#213-verify-the-published-github-release).
   If attempt one failed or its receipt is missing, preserve the event run ID, logs, release ID, asset inventory and frozen
-  acceptance. For a setup failure before verification and receipt upload, use the [original event recovery procedure](#recover-the-published-event-receipt).
+  acceptance. For a setup failure or failed receipt upload, use the [original event recovery procedure](#recover-the-published-event-receipt).
   After successful verification, [confirm the publisher registration](RELEASING.md#214-confirm-trusted-publishing) before dispatching.
   If a dispatch already exists,
   [inspect that dispatch](#recover-cratesio-publication) to resume from its current state.
@@ -362,9 +378,13 @@ gh api "repos/{owner}/{repo}/releases/$RELEASE_ID" \
 
 ## Recover the published-event receipt
 
-If the original published-event receipt is missing, inspect attempt one before reproducing the crate. The run must have completed with conclusion `failure`.
-A setup step before **Verify published release** must have failed, both **Verify published release** and **Retain published release receipt**
-must have been skipped, and the attempt must have no receipt artifact. Reconcile cancellations, timeouts and other outcomes with the original provider records.
+Inspect attempt one before reproducing the crate. The run must have completed with conclusion `failure` in one of two ways.
+
+- Setup failed before **Verify published release**. Both verification and **Retain published release receipt** were skipped and no receipt artifact exists.
+- **Verify published release** succeeded and only **Retain published release receipt** failed.
+  RRT authenticates any surviving receipt against the original event.
+
+Reconcile cancellations, timeouts and other outcomes with the original provider records.
 
 When these conditions hold, use the exact tagged checkout on a host matching the original `release-package` job, which currently runs on `ubuntu-24.04`.
 On the matching host, [set up the release environment](#recover-the-release-environment) and restore the
@@ -387,7 +407,7 @@ If the receipt, accepted native evidence or immutable asset identities differ, h
 
 ## Recover crates.io publication
 
-RRT 0.3.6 diagnostics about a missing publication or published-event receipt refer to “Step 2.5”.
+RRT 0.3.7 diagnostics about a missing publication or published-event receipt refer to “Step 2.5”.
 In this guide, [publish the GitHub release in step 2.12](RELEASING.md#212-publish-the-github-release) and
 [verify its event receipt in step 2.13](RELEASING.md#213-verify-the-published-github-release).
 
@@ -455,4 +475,4 @@ and `just doc-check`; PR tests use simulated providers and never upload crates.
 Native CI and successful approved publication remain separate rollout evidence.
 Once the registration and environment are correct, [dispatch the crates.io workflow](RELEASING.md#215-dispatch-the-cratesio-workflow).
 
-[draft-recovery]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/docs/PREPARING_DRAFTS.md#retry-and-recovery
+[draft-recovery]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/docs/PREPARING_DRAFTS.md#retry-and-recovery

@@ -1,12 +1,20 @@
 """Build disposable consumer checkouts from the repository under test."""
 
+import os
 import shutil
+import sys
+from collections import ChainMap
 from pathlib import Path
 
 from research_repo_tools.process import run_command
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PYTHON_ENV_FILES = ("pyproject.toml", "uv.lock", ".python-version")
+
+
+def installed_python_env(**overrides: str) -> ChainMap[str, str]:
+    """Layer command overrides and the installed uv environment over the parent environment."""
+    return ChainMap(overrides, {"UV_NO_SYNC": "1", "UV_PROJECT_ENVIRONMENT": sys.prefix}, os.environ)
 
 
 def copy_repo_files(destination: Path, *names: str | Path) -> None:

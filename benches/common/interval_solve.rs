@@ -18,11 +18,25 @@ pub(crate) enum Outcome {
     RangeExhausted,
 }
 
-pub(crate) struct Input<const D: usize> {
-    pub(crate) matrix: IntervalMatrix<D>,
-    pub(crate) rhs: [Interval; D],
-    pub(crate) known_solution: [f64; D],
-    pub(crate) expected: Outcome,
+/// A system checked against its expected solve outcome before timing.
+pub(crate) struct ValidatedInput<const D: usize> {
+    matrix: IntervalMatrix<D>,
+    rhs: [Interval; D],
+    outcome: Outcome,
+}
+
+impl<const D: usize> ValidatedInput<D> {
+    pub(crate) const fn matrix(&self) -> &IntervalMatrix<D> {
+        &self.matrix
+    }
+
+    pub(crate) const fn rhs(&self) -> &[Interval; D] {
+        &self.rhs
+    }
+
+    pub(crate) const fn outcome(&self) -> Outcome {
+        self.outcome
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,13 +72,13 @@ fn point(value: f64) -> Interval {
     Interval::point(value).or_abort("finite benchmark coefficient")
 }
 
-pub(crate) fn input<const D: usize>(family: Family, index: usize) -> Input<D> {
+pub(crate) fn validated_input<const D: usize>(family: Family, index: usize) -> ValidatedInput<D> {
     assert!(
         (1..=6).contains(&D) && index < CASES,
         "{} requires dimension 1..=6 and a corpus index below {CASES}",
         family.name(),
     );
-    let known_solution = from_fn(|i| if i.is_multiple_of(2) { 1.0 } else { -1.0 });
+    let known_solution: [f64; D] = from_fn(|i| if i.is_multiple_of(2) { 1.0 } else { -1.0 });
     let mut centers = [[0.0; D]; D];
     let mut radii = [[0.0; D]; D];
     let expected = match family {
@@ -132,20 +146,14 @@ pub(crate) fn input<const D: usize>(family: Family, index: usize) -> Input<D> {
                 .or_abort("finite coefficient bounds")
         })
     });
-    Input {
+    let input = ValidatedInput {
         matrix: IntervalMatrix::from_rows(rows),
         rhs,
-        known_solution,
-        expected,
-    }
-}
-
-/// Require the intended outcome before registering a timing row; no oracle work
-/// or assertions run in the timed closure.
-pub(crate) fn validate<const D: usize>(input: &Input<D>) {
-    match (input.expected, input.matrix.solve(&input.rhs)) {
+        outcome: expected,
+    };
+    match (expected, input.matrix().solve(input.rhs())) {
         (Outcome::Enclosed, Ok(bounds)) => {
-            for (bound, value) in bounds.into_iter().zip(input.known_solution) {
+            for (bound, value) in bounds.into_iter().zip(known_solution) {
                 assert!(bound.contains(value));
             }
         }
@@ -161,4 +169,5 @@ pub(crate) fn validate<const D: usize>(input: &Input<D>) {
         ) => {}
         (expected, actual) => panic!("expected {expected:?}, got {actual:?}"),
     }
+    input
 }

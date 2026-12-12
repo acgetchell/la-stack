@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 
-//! Unsigned angles for fixed vectors and borrowed coordinate slices.
+//! Compute unsigned angles with [`Vector::angle`] and [`VectorAngle::angle`].
 //!
 //! Results are in radians in `[0, π]`, with no certified error bound. The
 //! assertion tolerances below apply only to these known examples.
 //!
-//! Run with: `cargo run --locked --example vector_angles`
+//! Run `cargo run --locked --example vector_angles`.
 
 use std::f64::consts::FRAC_PI_2;
 

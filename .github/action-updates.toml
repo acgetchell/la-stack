@@ -1,5 +1,5 @@
 # Maintainer-owned coupled bumps. Dependabot handles other Actions.
-# Advance the CodeQL selectors and reviewed release together before running just update-actions.
+# Preview the CodeQL group with just update-actions --dry-run --candidate github/codeql-action@TAG=SHA.
 [actions]
 "astral-sh/setup-uv" = "latest"
 "github/codeql-action/analyze" = "v4.39.3"

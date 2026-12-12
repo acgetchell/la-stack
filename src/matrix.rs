@@ -4,9 +4,64 @@
 
 use core::hint::cold_path;
 
-use crate::ldlt::Ldlt;
-use crate::lu::Lu;
-use crate::{ArithmeticOperation, ERR_COEFF_2, ERR_COEFF_3, ERR_COEFF_4, LaError, Tolerance};
+use crate::norm::scaled_norm_inf;
+use crate::scaled_product::diagonal_product;
+use crate::{
+    ArithmeticOperation, ERR_COEFF_2, ERR_COEFF_3, ERR_COEFF_4, LaError, Ldlt, Lu, Tolerance,
+};
+
+/// Enter the exact row-sum fallback one binade before overflow.
+const UPPER_BINADE: f64 = f64::from_bits(2046_u64 << 52);
+
+/// The sign of the exact determinant of the stored entries.
+///
+/// With default features, [`DeterminantWithErrorBound::certified_nonzero_sign`]
+/// can prove [`Self::Positive`] or [`Self::Negative`]. An inconclusive filter
+/// returns `None`. [`Self::Zero`] means the determinant is exactly zero.
+#[cfg_attr(
+    feature = "exact",
+    doc = "With `exact`, [`Matrix::det_sign_exact`] and [`crate::RationalMatrix::det_sign`] also resolve exact zero."
+)]
+#[cfg_attr(
+    not(feature = "exact"),
+    doc = "Enable `exact` to resolve exact zero with `Matrix::det_sign_exact` or `RationalMatrix::det_sign`."
+)]
+///
+/// # Examples
+/// ```
+/// use la_stack::prelude::*;
+///
+/// # fn main() -> Result<(), LaError> {
+/// let sign = Matrix::<2>::identity().det_direct_with_errbound()?
+///     .and_then(DeterminantWithErrorBound::certified_nonzero_sign);
+/// assert_eq!(sign, Some(DeterminantSign::Positive));
+/// assert_eq!(sign.map(DeterminantSign::as_i8), Some(1));
+/// # Ok(())
+/// # }
+/// ```
+#[must_use]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeterminantSign {
+    /// The determinant is strictly negative.
+    Negative,
+    /// The determinant is exactly zero.
+    Zero,
+    /// The determinant is strictly positive.
+    Positive,
+}
+
+impl DeterminantSign {
+    /// Return the conventional numeric sign −1, 0, or +1.
+    #[inline]
+    #[must_use]
+    pub const fn as_i8(self) -> i8 {
+        match self {
+            Self::Negative => -1,
+            Self::Zero => 0,
+            Self::Positive => 1,
+        }
+    }
+}
 
 /// A closed-form determinant and its certified absolute error bound.
 ///
@@ -16,6 +71,22 @@ use crate::{ArithmeticOperation, ERR_COEFF_2, ERR_COEFF_3, ERR_COEFF_4, LaError,
 /// the same matrix in one call. The guarantee is unavailable when gradual
 /// underflow could invalidate the relative-error analysis or when the matrix
 /// dimension exceeds the closed-form D ≤ 4 scope.
+///
+/// # Examples
+/// Inspect the estimate and its matching bound, or use
+/// [`Self::certified_nonzero_sign`] to test the sign directly.
+///
+/// ```
+/// use la_stack::prelude::*;
+///
+/// # fn main() -> Result<(), LaError> {
+/// let a = Matrix::try_from_rows([[2.0, 1.0], [1.0, 2.0]])?;
+/// let estimate = a.det_direct_with_errbound()?;
+/// assert_eq!(estimate.map(DeterminantWithErrorBound::determinant), Some(3.0));
+/// assert!(estimate.is_some_and(|d| d.absolute_error_bound() < 1e-12));
+/// # Ok(())
+/// # }
+/// ```
 #[must_use]
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,6 +115,52 @@ impl DeterminantWithErrorBound {
     pub const fn absolute_error_bound(self) -> f64 {
         self.absolute_error_bound
     }
+
+    /// Return the determinant's sign if its estimated magnitude exceeds the bound.
+    ///
+    /// The comparison uses the [estimate](Self::determinant) and its
+    /// [absolute error bound](Self::absolute_error_bound) without recomputing
+    /// either value. It returns [`DeterminantSign::Positive`] when
+    /// `estimate > bound` and [`DeterminantSign::Negative`] when `estimate < -bound`.
+    ///
+    /// Returns `None` when `|estimate| ≤ bound`, including equality and a zero
+    /// estimate with a zero bound. This leaves the sign undecided even for
+    /// some nonsingular matrices. The filter never returns [`DeterminantSign::Zero`].
+    /// See the [adaptive guide](crate::guide::adaptive) for exact fallback.
+    ///
+    /// # Examples
+    /// ```
+    /// use la_stack::prelude::*;
+    ///
+    /// # fn main() -> Result<(), LaError> {
+    /// let swap = Matrix::try_from_rows([[0.0, 1.0], [1.0, 0.0]])?;
+    /// let estimate = swap.det_direct_with_errbound()?;
+    /// let sign = estimate.and_then(DeterminantWithErrorBound::certified_nonzero_sign);
+    /// assert_eq!(sign, Some(DeterminantSign::Negative));
+    ///
+    /// // The determinant is positive (one unit in the last place at 1.0),
+    /// // but the bound is too wide to establish its sign.
+    /// let near = Matrix::try_from_rows([[1.0, 1.0], [1.0, 1.0 + f64::EPSILON]])?;
+    /// let estimate = near.det_direct_with_errbound()?;
+    /// assert!(estimate.is_some_and(|d| d.certified_nonzero_sign().is_none()));
+    ///
+    /// let singular = Matrix::try_from_rows([[1.0, 2.0], [1.0, 2.0]])?;
+    /// let estimate = singular.det_direct_with_errbound()?;
+    /// assert!(estimate.is_some_and(|d| d.certified_nonzero_sign().is_none()));
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[inline]
+    #[must_use]
+    pub const fn certified_nonzero_sign(self) -> Option<DeterminantSign> {
+        if self.determinant > self.absolute_error_bound {
+            Some(DeterminantSign::Positive)
+        } else if self.determinant < -self.absolute_error_bound {
+            Some(DeterminantSign::Negative)
+        } else {
+            None
+        }
+    }
 }
 
 /// Finite fixed-size square matrix `D×D`, stored inline.
@@ -56,12 +173,28 @@ impl DeterminantWithErrorBound {
 ///
 /// Public construction and mutation reject NaN and infinity through
 /// [`try_from_rows`](Self::try_from_rows) and [`set`](Self::set). The storage
-/// field is private, so a
-/// `Matrix` value carries the invariant that every stored entry is finite.
+/// field is private, so every entry in a `Matrix` is finite.
 /// Algorithms therefore do not re-scan stored entries at every use; user-visible
 /// non-finite errors come from construction/mutation boundaries or from values
 /// computed during arithmetic, such as overflowed elimination or determinant
 /// intermediates.
+///
+/// # Examples
+/// Solve a square system with [`Self::lu`] and [`Lu::solve`].
+///
+/// ```
+/// use la_stack::prelude::*;
+///
+/// # fn main() -> Result<(), LaError> {
+/// let a = Matrix::try_from_rows([[2.0, 1.0], [0.0, 4.0]])?;
+/// let rhs = Vector::try_new([5.0, 4.0])?;
+/// let x = a.lu(DEFAULT_SINGULAR_TOL)?.solve(rhs)?;
+/// assert_eq!(x.as_array(), &[2.0, 1.0]);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Construction
 ///
 /// Direct field construction is intentionally unavailable to downstream callers:
 ///
@@ -212,21 +345,30 @@ impl<'a, const D: usize> Det4SharedMinorInput<'a, D> {
     }
 }
 
+/// Return the first non-finite stored cell in row-major order.
+#[inline]
+pub(crate) const fn first_non_finite_cell<const R: usize, const C: usize>(
+    rows: &[[f64; C]; R],
+) -> Option<(usize, usize)> {
+    let mut r = 0;
+    while r < R {
+        let mut c = 0;
+        while c < C {
+            if !rows[r][c].is_finite() {
+                return Some((r, c));
+            }
+            c += 1;
+        }
+        r += 1;
+    }
+    None
+}
+
 impl<const D: usize> SymmetricMatrix<D> {
     /// Consume the wrapper and return the underlying matrix.
     #[inline]
     pub(crate) const fn into_matrix(self) -> Matrix<D> {
         self.matrix
-    }
-
-    /// Construct a symmetric matrix proof without checking the invariant.
-    ///
-    /// This constructor is only for paths that have already validated exact
-    /// mirrored-entry equality with the same predicate as
-    /// [`try_new`](Self::try_new). Finiteness is carried by [`Matrix`].
-    #[inline]
-    const fn new_unchecked(matrix: Matrix<D>) -> Self {
-        Self { matrix }
     }
 
     /// Validate that every mirrored pair has exactly the same finite value.
@@ -235,8 +377,7 @@ impl<const D: usize> SymmetricMatrix<D> {
     /// mathematical-symmetry proof even though their bit patterns differ.
     ///
     /// # Errors
-    /// Returns [`LaError::Asymmetric`] with `allowed_abs_diff == 0.0` when the
-    /// first off-diagonal pair is not exactly equal.
+    /// Returns [`LaError::Asymmetric`] for the first unequal off-diagonal pair.
     #[inline]
     #[expect(
         clippy::float_cmp,
@@ -249,12 +390,12 @@ impl<const D: usize> SymmetricMatrix<D> {
                 let lower = matrix.rows[col][row];
                 if upper != lower {
                     cold_path();
-                    return Err(LaError::asymmetric(row, col, D, upper, lower, 0.0));
+                    return Err(LaError::asymmetric(row, col, D, upper, lower));
                 }
             }
         }
 
-        Ok(Self::new_unchecked(matrix))
+        Ok(Self { matrix })
     }
 }
 
@@ -280,7 +421,7 @@ impl<const D: usize> Matrix<D> {
     /// offending entry in row-major order when `rows` contains NaN or infinity.
     #[inline]
     pub const fn try_from_rows(rows: [[f64; D]; D]) -> Result<Self, LaError> {
-        if let Some((row, col)) = Self::first_non_finite_cell(&rows) {
+        if let Some((row, col)) = first_non_finite_cell(&rows) {
             Err(LaError::non_finite_input_matrix(row, col))
         } else {
             Ok(Self::from_rows_unchecked(rows))
@@ -317,7 +458,7 @@ impl<const D: usize> Matrix<D> {
     /// A live view keeps the matrix immutably borrowed, so validated mutation
     /// cannot occur until the view is no longer used:
     ///
-    /// ```compile_fail
+    /// ```compile_fail,E0502
     /// use la_stack::Matrix;
     ///
     /// let mut matrix = Matrix::<2>::identity();
@@ -441,14 +582,16 @@ impl<const D: usize> Matrix<D> {
     /// Returns [`LaError::IndexOutOfBounds`] when either index is not `< D`.
     #[inline]
     pub const fn try_get(&self, row: usize, col: usize) -> Result<f64, LaError> {
-        if row < D && col < D {
-            Ok(self.rows[row][col])
-        } else {
-            Err(LaError::index_out_of_bounds(row, col, D))
+        match self.get(row, col) {
+            Some(value) => Ok(value),
+            None => Err(LaError::index_out_of_bounds(row, col, D)),
         }
     }
 
     /// Set a finite element with bounds checking.
+    ///
+    /// Bounds are checked before the value. A rejected write preserves
+    /// every entry bit for bit, including the sign of zero.
     ///
     /// # Examples
     /// ```
@@ -493,13 +636,9 @@ impl<const D: usize> Matrix<D> {
     /// the largest absolute entry. Each row contributes its L₁ norm.
     ///
     /// # Non-finite handling
-    /// `Matrix` values are finite by construction. [`Self::norm_inf`] returns
-    /// [`LaError::NonFinite`] with the matrix cell whose addition first makes a
-    /// row sum non-finite.
-    ///
-    /// Row sums are accumulated in `f64` with ordinary addition.  This method
-    /// checks for overflowed accumulators, but it does not provide a certified
-    /// absolute rounding bound for the returned norm.
+    /// Row sums use ordinary left-to-right addition. If any sum reaches
+    /// `2^1023` or overflows, the norm is recomputed exactly and rounded to `f64`.
+    /// The returned norm has no certified absolute error bound.
     ///
     /// # Examples
     /// ```
@@ -524,8 +663,8 @@ impl<const D: usize> Matrix<D> {
     /// ```
     ///
     /// # Errors
-    /// Returns [`LaError::NonFinite`] with matrix coordinates when a row sum
-    /// overflows to NaN or infinity.
+    /// Returns [`LaError::NonFinite`] at the first matrix cell whose exact
+    /// absolute row prefix rounds to infinity.
     #[inline]
     pub const fn norm_inf(&self) -> Result<f64, LaError> {
         let mut max_row_sum: f64 = 0.0;
@@ -539,48 +678,19 @@ impl<const D: usize> Matrix<D> {
                 row_sum += row[c].abs();
                 c += 1;
             }
-            if !row_sum.is_finite() {
-                cold_path();
-                return Err(Self::norm_inf_overflow_error(row, r));
-            }
             if row_sum > max_row_sum {
                 max_row_sum = row_sum;
             }
             r += 1;
         }
 
-        Ok(max_row_sum)
-    }
-
-    /// Replay an overflowed infinity-norm row to locate the first non-finite sum.
-    ///
-    /// This runs only after the success-path traversal has found a non-finite
-    /// completed row sum. Because stored entries are finite and their absolute
-    /// values are non-negative, replaying the same additions must find the
-    /// first column whose addition overflowed; if every earlier prefix is
-    /// finite, the final column is that first failure.
-    #[cold]
-    const fn norm_inf_overflow_error(row: &[f64; D], row_index: usize) -> LaError {
-        let mut row_sum = 0.0;
-        let mut col = 0;
-        let last_col = D.saturating_sub(1);
-        while col < last_col {
-            row_sum += row[col].abs();
-            if !row_sum.is_finite() {
-                return LaError::non_finite_computation_matrix(
-                    ArithmeticOperation::MatrixInfinityNorm,
-                    row_index,
-                    col,
-                );
-            }
-            col += 1;
+        // All inputs are finite and nonnegative after abs. Even an
+        // overflowing prefix remains +∞ through the final maximum.
+        if max_row_sum >= UPPER_BINADE {
+            cold_path();
+            return scaled_norm_inf(&self.rows, 1.0, ArithmeticOperation::MatrixInfinityNorm);
         }
-
-        LaError::non_finite_computation_matrix(
-            ArithmeticOperation::MatrixInfinityNorm,
-            row_index,
-            last_col,
-        )
+        Ok(max_row_sum)
     }
 
     /// Returns `true` if the matrix is approximately symmetric within a relative tolerance.
@@ -696,8 +806,9 @@ impl<const D: usize> Matrix<D> {
     /// `D = 0` follows the empty-matrix convention: factorization succeeds,
     /// [`Lu::det`](crate::Lu::det) returns `1.0`, and solving a length-zero
     /// right-hand side returns a length-zero [`Vector`](crate::Vector).
-    /// Partial pivoting is a practical finite-precision strategy, not a
-    /// certified accuracy guarantee; see `REFERENCES.md` \[1-3, 11-12\].
+    /// Partial pivoting provides no certified error bound. See the
+    /// [stability references](https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#lu-decomposition-gaussian-elimination-with-partial-pivoting)
+    /// \[1-3, 11-12\].
     ///
     /// # Examples
     /// ```
@@ -705,10 +816,8 @@ impl<const D: usize> Matrix<D> {
     ///
     /// # fn main() -> Result<(), LaError> {
     /// let a = Matrix::<2>::try_from_rows([[1.0, 2.0], [3.0, 4.0]])?;
-    /// let lu = a.lu(DEFAULT_SINGULAR_TOL)?;
-    ///
     /// let b = Vector::<2>::try_new([5.0, 11.0])?;
-    /// let x = lu.solve(b)?.into_array();
+    /// let x = a.lu(DEFAULT_SINGULAR_TOL)?.solve(b)?.into_array();
     ///
     /// assert!((x[0] - 1.0).abs() <= 1e-12);
     /// assert!((x[1] - 2.0).abs() <= 1e-12);
@@ -753,12 +862,10 @@ impl<const D: usize> Matrix<D> {
     /// right-hand side returns a length-zero [`Vector`](crate::Vector).
     ///
     /// This is intended for exactly symmetric positive-definite matrices such
-    /// as nonsingular Gram matrices. Computed zero and tolerance-small positive
-    /// pivots are diagnosed as singular rather than returned in a usable
-    /// factorization. Because pivots are computed in binary64, success is not
-    /// an exact proof that the stored matrix is positive definite.
-    /// See `REFERENCES.md` \[4-6, 11-12\] for Cholesky/LDLT background and the
-    /// pivoted symmetric-indefinite alternative.
+    /// as nonsingular Gram matrices. Each computed pivot must exceed `tol`.
+    /// Rounding can affect these tests, so success does not certify exact
+    /// positive definiteness. See the [Cholesky and LDLT references](https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#ref-4)
+    /// \[4-6, 11-12\] for background and pivoted alternatives.
     ///
     /// # Symmetry validation
     /// The input matrix `self` must be exactly symmetric: every mirrored pair
@@ -767,8 +874,7 @@ impl<const D: usize> Matrix<D> {
     /// invariant, not merely a performance hint: LDLT reads only the lower
     /// triangle, so accepting an approximate mismatch would factor a different
     /// operator than the matrix supplied by the caller. Asymmetric inputs return
-    /// [`LaError::Asymmetric`] with an allowed absolute difference of `0.0`
-    /// before factorization starts.
+    /// [`LaError::Asymmetric`] before factorization starts.
     ///
     /// [`is_symmetric`](Self::is_symmetric) remains available as a
     /// tolerance-based diagnostic, but `Ok(true)` from that method does not
@@ -820,8 +926,8 @@ impl<const D: usize> Matrix<D> {
     /// Returns [`LaError::NotPositiveSemidefinite`] if a pivot is negative or a
     /// zero pivot retains a non-zero coupling below it.
     /// Returns [`LaError::Singular`] if a zero pivot has no remaining coupling,
-    /// or if a positive pivot satisfies `d <= tol`, treating PSD degeneracy as
-    /// singular.
+    /// or if a positive pivot satisfies `d <= tol`. Both are numerical
+    /// rejections recorded as [`crate::SingularityReason::Numerical`].
     /// Returns [`LaError::NonFinite`] if factorization computes a non-finite
     /// intermediate.
     /// Returns [`LaError::Asymmetric`] if the input matrix is not symmetric.
@@ -830,29 +936,10 @@ impl<const D: usize> Matrix<D> {
         Ldlt::factor_symmetric(SymmetricMatrix::try_new(self)?, tol)
     }
 
-    /// Return the first non-finite stored cell in row-major order.
-    const fn first_non_finite_cell(rows: &[[f64; D]; D]) -> Option<(usize, usize)> {
-        let mut r = 0;
-        while r < D {
-            let mut c = 0;
-            while c < D {
-                if !rows[r][c].is_finite() {
-                    return Some((r, c));
-                }
-                c += 1;
-            }
-            r += 1;
-        }
-        None
-    }
-
     /// Compute the approximate-symmetry tolerance scale for a finite matrix.
     ///
-    /// This helper protects the public [`is_symmetric`](Self::is_symmetric) and
-    /// [`first_asymmetry`](Self::first_asymmetry) diagnostic contracts: the
-    /// documented norm-first formula is used whenever its intermediate is
-    /// representable, while an overflow-safe termwise fallback reports the
-    /// matrix cell that makes the scaled tolerance non-finite.
+    /// Use the norm-first formula in the ordinary range. Near overflow,
+    /// round each exact scaled sum and retain the first failing cell.
     fn symmetry_epsilon(&self, rel_tol: Tolerance) -> Result<f64, LaError> {
         let rel_tol = rel_tol.get();
 
@@ -863,45 +950,26 @@ impl<const D: usize> Matrix<D> {
         if let Ok(norm) = self.norm_inf() {
             let scale = if norm > 1.0 { norm } else { 1.0 };
             let eps = rel_tol * scale;
-            if eps.is_finite() {
+            if eps < UPPER_BINADE {
                 return Ok(eps);
             }
         }
 
-        // If the unscaled row sum or the final multiplication overflows, apply
-        // the tolerance to each non-negative contribution before summing. A row
-        // can overflow only at magnitudes where multiplication by the smallest
-        // positive tolerance is normal, so this fallback cannot introduce the
-        // gradual-underflow discrepancy avoided by the direct path above.
-        let mut eps = rel_tol;
-
-        for (r, row) in self.rows.iter().enumerate() {
-            let mut row_eps = 0.0;
-            for (c, value) in row.iter().enumerate() {
-                row_eps = rel_tol.mul_add(value.abs(), row_eps);
-                if !row_eps.is_finite() {
-                    cold_path();
-                    return Err(LaError::non_finite_computation_matrix(
-                        ArithmeticOperation::SymmetryCheck,
-                        r,
-                        c,
-                    ));
-                }
-            }
-            if row_eps > eps {
-                eps = row_eps;
-            }
-        }
-
-        Ok(eps)
+        // An overflowing norm may have a finite scaled value. Evaluate each
+        // scaled sum before rounding so a rounded prefix cannot decide range.
+        let scaled = scaled_norm_inf(&self.rows, rel_tol, ArithmeticOperation::SymmetryCheck)?;
+        Ok(rel_tol.max(scaled))
     }
 
     /// Closed-form determinant for dimensions 0–4, bypassing LU factorization.
     ///
-    /// Returns `Ok(Some(det))` for `D` ∈ {0, 1, 2, 3, 4}, `Ok(None)` for D ≥ 5.
-    /// `D = 0` returns `Ok(Some(1.0))` (empty product).
-    /// This is a `const fn` and uses fused multiply-add (`mul_add`)
-    /// for improved accuracy and performance.
+    /// Returns `Ok(Some(det))` for a finite result through D = 4 and
+    /// `Ok(None)` for D ≥ 5. The empty determinant (D = 0) is `1.0`.
+    /// Triangular 3×3 and 4×4 matrices use their diagonal product with
+    /// exact replay near the range limits. Other closed forms use fused
+    /// multiply-add where applicable. Cancellation or underflow can change
+    /// the sign of an uncertified estimate. Use the
+    /// [estimate and bound](Self::det_direct_with_errbound) to test its sign.
     ///
     /// For a determinant that works for any dimension (falling back to LU for D ≥ 5),
     /// use [`det`](Self::det).
@@ -926,14 +994,52 @@ impl<const D: usize> Matrix<D> {
     /// # Errors
     /// Returns [`LaError::NonFinite`] when the closed-form determinant overflows
     /// to NaN or infinity.
-    #[inline]
+    #[expect(
+        clippy::inline_always,
+        reason = "keep the measured 3×3 closed form inlined alongside the triangular range check"
+    )]
+    #[inline(always)]
     pub const fn det_direct(&self) -> Result<Option<f64>, LaError> {
+        if self.use_triangular_product() {
+            return match diagonal_product(&self.rows, false) {
+                Some(det) => Ok(Some(det)),
+                None => Err(LaError::non_finite_computation_scalar(
+                    ArithmeticOperation::Determinant,
+                )),
+            };
+        }
         let Some(det) = self.det_direct_arithmetic::<false>() else {
             cold_path();
             return Ok(None);
         };
 
         Self::computed_scalar_result(ArithmeticOperation::Determinant, det.value)
+    }
+
+    /// For triangular 3×3 and 4×4 matrices, only the diagonal contributes.
+    /// A cofactor could overflow or underflow before the remaining entries
+    /// restore its scale. D ≤ 2 already needs at most one product per term.
+    #[inline]
+    const fn use_triangular_product(&self) -> bool {
+        if D != 3 && D != 4 {
+            return false;
+        }
+        let mut upper = true;
+        let mut lower = true;
+        let mut i = 1;
+        while i < D {
+            let mut j = 0;
+            while j < i {
+                upper &= self.rows[i][j] == 0.0;
+                lower &= self.rows[j][i] == 0.0;
+                if !upper && !lower {
+                    return false;
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        true
     }
 
     /// Evaluate the closed-form determinant while certifying every rounded
@@ -1041,9 +1147,7 @@ impl<const D: usize> Matrix<D> {
     ///
     /// When no intermediate undergoes gradual underflow, the rounding error is
     /// bounded by `ERR_COEFF_4 · p(|A|)`, where `p(|A|)` is the absolute Leibniz
-    /// sum. This helper returns only the determinant; use
-    /// [`Self::det_errbound`] or [`Self::det_direct_with_errbound`] to obtain the
-    /// certified bound.
+    /// sum. Use [`Self::det_direct_with_errbound`] for the matching bound.
     #[expect(
         clippy::inline_always,
         reason = "the D=4 determinant hot path must inline its shared-minor expansion"
@@ -1110,18 +1214,14 @@ impl<const D: usize> Matrix<D> {
         )
     }
 
-    /// Floating-point determinant, using closed-form formulas for D ≤ 4 and
-    /// LU decomposition for D ≥ 5.
+    /// Compute a floating-point determinant using direct formulas or pivoted LU.
     ///
-    /// For D ∈ {1, 2, 3, 4}, this bypasses LU factorization entirely for a significant
-    /// speedup (see [`det_direct`](Self::det_direct)).
+    /// This method calls [`Self::det_direct`] through D = 4 and [`Self::lu`]
+    /// with zero pivot tolerance for D ≥ 5. It provides no certified error bound.
+    /// For a [bounded estimate](Self::det_direct_with_errbound) or a definitive
+    /// sign, see the [adaptive guide](crate::guide::adaptive).
     ///
-    /// Because this method mixes closed-form paths from
-    /// [`det_direct`](Self::det_direct) with an LU fallback, the returned value has
-    /// no certified absolute error bound. Use
-    /// [`det_errbound`](Self::det_errbound) for D ≤ 4 bounds, or the exact
-    /// determinant APIs when exact singularity classification or certified values
-    /// matter. For D ≥ 5, the zero-tolerance LU fallback surfaces
+    /// For D ≥ 5, the zero-tolerance LU fallback returns
     /// [`LaError::Singular`] when elimination cannot produce a non-zero pivot.
     /// Floating-point elimination cannot in general distinguish an exactly
     /// singular matrix from a non-singular matrix whose intermediate pivot
@@ -1139,18 +1239,16 @@ impl<const D: usize> Matrix<D> {
     /// # }
     /// ```
     ///
-    /// The LU fallback accumulates its diagonal product with power-of-two
-    /// scaling, so factor order cannot cause premature overflow or underflow in
-    /// the final product. Elimination intermediates remain subject to binary64
-    /// rounding and range limits.
+    /// Near either range limit, [`Lu::det`] rounds the exact product of its
+    /// stored pivots once. Elimination intermediates and ordinary diagonal
+    /// products remain subject to binary64 rounding.
     ///
     /// # Errors
     /// Returns [`LaError::Singular`] if the D ≥ 5 LU fallback cannot produce a
     /// non-zero pivot, including when a non-zero mathematical intermediate rounds
     /// to zero during elimination. Returns [`LaError::NonFinite`] if a D ≤ 4
     /// closed-form result is non-finite, if the LU fallback computes a
-    /// non-finite factorization cell, or if its final scaled determinant cannot
-    /// be represented as a finite `f64`.
+    /// non-finite factorization cell, or if its final product rounds to infinity.
     #[inline]
     pub fn det(self) -> Result<f64, LaError> {
         if let Some(d) = self.det_direct()? {
@@ -1159,18 +1257,24 @@ impl<const D: usize> Matrix<D> {
         self.lu(Tolerance::ZERO)?.det()
     }
 
-    /// Evaluate `det_direct()` and its absolute error bound together.
+    /// Compute [`Self::det_direct`] and its certified absolute error bound together.
     ///
-    /// Returns `Ok(Some(result))` for D ≤ 4 when the relative-error analysis
-    /// is valid. The result contains the closed-form determinant and a bound
-    /// such that `|result.determinant() - det_exact| ≤
-    /// result.absolute_error_bound()`. Returns `Ok(None)` when gradual
-    /// underflow could invalidate that analysis or for D ≥ 5, where no
-    /// closed-form bound is available.
+    /// For D ≤ 4, `Ok(Some(pair))` gives the estimate and its certified
+    /// absolute error bound in one evaluation. The bound covers the difference
+    /// between the estimate and the exact determinant of the stored entries.
+    /// For D = 0 or 1 the determinant is exact and the bound is zero.
     ///
-    /// This is the preferred API when both values are needed: it evaluates the
-    /// determinant arithmetic tree once, then computes the matching bound for
-    /// the same matrix within that call.
+    /// For D = 2 through 4, the bound uses the absolute Leibniz sum and
+    /// [`ERR_COEFF_2`], [`ERR_COEFF_3`], or [`ERR_COEFF_4`]. For a triangular
+    /// 3×3 or 4×4 matrix the absolute sum reduces to the magnitude of the
+    /// diagonal product. A zero diagonal entry gives an exact zero bound
+    /// in that case. Returns `Ok(None)`
+    /// when gradual underflow could invalidate the analysis or when D ≥ 5.
+    ///
+    /// Use [`DeterminantWithErrorBound::absolute_error_bound`] to extract the
+    /// bound alone. The [sign test](DeterminantWithErrorBound::certified_nonzero_sign)
+    /// can still be inconclusive when the estimate's magnitude is at most the
+    /// bound. See the [adaptive guide](crate::guide::adaptive) for fallback.
     ///
     /// # Examples
     /// ```
@@ -1180,98 +1284,59 @@ impl<const D: usize> Matrix<D> {
     /// let matrix = Matrix::<2>::try_from_rows([[1.0, 2.0], [3.0, 4.0]])?;
     /// let estimate = matrix.det_direct_with_errbound()?;
     /// assert_eq!(estimate.map(|value| value.determinant()), Some(-2.0));
-    /// assert_eq!(
-    ///     estimate.map(|value| (0.0..1.0e-12).contains(&value.absolute_error_bound())),
-    ///     Some(true),
-    /// );
+    /// let bound = estimate.map(DeterminantWithErrorBound::absolute_error_bound);
+    /// assert!(bound.is_some_and(|b| (0.0..1.0e-12).contains(&b)));
     /// # Ok(())
     /// # }
     /// ```
     ///
     /// # Errors
-    /// Returns [`LaError::NonFinite`] when the determinant or bound computation
-    /// overflows to NaN or infinity. Underflow-sensitive finite computations
-    /// return `Ok(None)` because they remain valid inputs for an exact fallback.
+    /// Returns [`LaError::NonFinite`] if the determinant or bound computation
+    /// produces NaN or infinity. If both fail, [`ArithmeticOperation::DeterminantErrorBound`]
+    /// takes precedence over [`ArithmeticOperation::Determinant`]. A non-finite
+    /// determinant remains an error even when underflow prevents certification.
     #[inline]
     pub const fn det_direct_with_errbound(
         &self,
     ) -> Result<Option<DeterminantWithErrorBound>, LaError> {
-        if self.det_bound_inputs_have_wide_exponent_margin() {
-            let Some(det) = self.det_direct_arithmetic::<false>() else {
-                cold_path();
-                return Ok(None);
+        if self.use_triangular_product() {
+            // The absolute permanent is exactly |det|. Both trees reduce
+            // to a single product, so they can share its rounded magnitude.
+            let Some(determinant) = diagonal_product(&self.rows, false) else {
+                return Err(LaError::non_finite_computation_scalar(
+                    ArithmeticOperation::DeterminantErrorBound,
+                ));
             };
-            return self.det_direct_with_errbound_from_arithmetic(det);
+            let mut i = 0;
+            while determinant == 0.0 && i < D {
+                if self.rows[i][i] == 0.0 {
+                    return Ok(Some(DeterminantWithErrorBound {
+                        determinant,
+                        absolute_error_bound: 0.0,
+                    }));
+                }
+                i += 1;
+            }
+            let coefficient = if D == 3 { ERR_COEFF_3 } else { ERR_COEFF_4 };
+            return match Self::certified_error_bound(
+                coefficient,
+                FilterArithmetic::<true> {
+                    value: determinant.abs(),
+                    underflow_safe: determinant.is_normal(),
+                },
+            ) {
+                Ok(Some(absolute_error_bound)) => Ok(Some(DeterminantWithErrorBound {
+                    determinant,
+                    absolute_error_bound,
+                })),
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            };
         }
-
-        let Some(det) = self.det_direct_arithmetic::<true>() else {
-            cold_path();
-            return Ok(None);
-        };
-        self.det_direct_with_errbound_from_arithmetic(det)
-    }
-
-    /// Conservative absolute error bound for `det_direct()`.
-    ///
-    /// Returns `Ok(Some(bound))` such that `|det_direct() - det_exact| ≤ bound`
-    /// when every rounded intermediate used by the closed-form determinant and
-    /// bound is normal (or an exact structural zero). Returns `Ok(None)` when
-    /// gradual underflow could invalidate the relative-error analysis, or for
-    /// D ≥ 5 where no fast bound is available.
-    ///
-    /// For D ≤ 4, the bound is derived from the absolute Leibniz sum using
-    /// Shewchuk-style error analysis (see `REFERENCES.md` \[8\] and the
-    /// per-constant docs on [`ERR_COEFF_2`], [`ERR_COEFF_3`], and
-    /// [`ERR_COEFF_4`]). For D = 0 or 1, returns
-    /// `Some(0.0)` since the determinant computation is exact (no
-    /// arithmetic).
-    ///
-    /// This method does NOT require the `exact` feature — the bounds use
-    /// pure f64 arithmetic and are useful for custom adaptive-precision logic.
-    ///
-    /// # When to use
-    ///
-    /// Use [`det_direct_with_errbound`](Self::det_direct_with_errbound) when the
-    /// determinant and bound are both needed. This accessor is convenient when
-    /// only the bound is needed.
-    ///
-    /// # Examples
-    /// ```
-    /// use la_stack::prelude::*;
-    ///
-    /// # fn main() -> Result<(), LaError> {
-    /// let m = Matrix::<3>::try_from_rows([
-    ///     [1.0, 2.0, 3.0],
-    ///     [4.0, 5.0, 6.0],
-    ///     [7.0, 8.0, 9.0],
-    /// ])?;
-    /// let bound = m.det_errbound()?;
-    /// assert_eq!(bound.map(|value| (0.0..1.0e-12).contains(&value)), Some(true));
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// # Adaptive precision pattern (requires `exact` feature)
-    /// See the [executable adaptive-filtering guide](https://docs.rs/la-stack/latest/la_stack/guide/exact/index.html#adaptive-determinant-filtering)
-    /// for positive, singular, and overflowing filter cases. The guide shows how
-    /// to retain the paired estimate and fall back to `det_sign_exact()` when
-    /// the floating-point bound is unavailable or inconclusive.
-    ///
-    /// # Errors
-    /// Propagates [`LaError::NonFinite`] from
-    /// [`det_direct_with_errbound`](Self::det_direct_with_errbound) when either
-    /// the determinant or bound computation produces NaN or infinity. The error
-    /// retains [`ArithmeticOperation::Determinant`] or
-    /// [`ArithmeticOperation::DeterminantErrorBound`] as its computation origin.
-    /// A non-finite determinant remains an error even if underflow prevents
-    /// computing its bound. Underflow-sensitive finite computations return
-    /// `Ok(None)` because they remain valid inputs for an exact fallback.
-    #[inline]
-    pub const fn det_errbound(&self) -> Result<Option<f64>, LaError> {
-        match self.det_direct_with_errbound() {
-            Ok(Some(result)) => Ok(Some(result.absolute_error_bound)),
-            Ok(None) => Ok(None),
-            Err(error) => Err(error),
+        if self.can_skip_det_underflow_tracking() {
+            self.det_with_bound_arithmetic::<false>()
+        } else {
+            self.det_with_bound_arithmetic::<true>()
         }
     }
 
@@ -1282,7 +1347,7 @@ impl<const D: usize> Matrix<D> {
     /// even after the D=4 tree's products, FMAs, and binary64 rounding steps.
     /// Overflow remains possible and is classified after evaluation. Inputs
     /// below this conservative threshold use per-operation tracking instead.
-    const fn det_bound_inputs_have_wide_exponent_margin(&self) -> bool {
+    const fn can_skip_det_underflow_tracking(&self) -> bool {
         const MIN_MAGNITUDE_BITS: u64 = 1007_u64 << 52; // 2^-16
         const MAGNITUDE_MASK: u64 = !(1_u64 << 63);
 
@@ -1305,22 +1370,16 @@ impl<const D: usize> Matrix<D> {
         true
     }
 
-    /// Classify a completed determinant tree and construct its matching bound.
-    const fn det_direct_with_errbound_from_arithmetic<const TRACK_UNDERFLOW: bool>(
+    /// Evaluate the determinant and its bound with the same underflow policy.
+    const fn det_with_bound_arithmetic<const TRACK_UNDERFLOW: bool>(
         &self,
-        det: FilterArithmetic<TRACK_UNDERFLOW>,
     ) -> Result<Option<DeterminantWithErrorBound>, LaError> {
-        let bound = match self.det_errbound_from_arithmetic(det) {
-            Ok(Some(bound)) => bound,
-            Ok(None) => {
-                if !det.value.is_finite() {
-                    cold_path();
-                    return Err(LaError::non_finite_computation_scalar(
-                        ArithmeticOperation::Determinant,
-                    ));
-                }
-                return Ok(None);
-            }
+        let Some(det) = self.det_direct_arithmetic::<TRACK_UNDERFLOW>() else {
+            cold_path();
+            return Ok(None);
+        };
+        let bound = match self.det_bound_from_arithmetic(det) {
+            Ok(bound) => bound,
             Err(error) => return Err(error),
         };
         if !det.value.is_finite() {
@@ -1329,14 +1388,17 @@ impl<const D: usize> Matrix<D> {
                 ArithmeticOperation::Determinant,
             ));
         }
+        let Some(absolute_error_bound) = bound else {
+            return Ok(None);
+        };
         Ok(Some(DeterminantWithErrorBound {
             determinant: det.value,
-            absolute_error_bound: bound,
+            absolute_error_bound,
         }))
     }
 
     /// Compute a bound after the matching determinant tree has been evaluated.
-    const fn det_errbound_from_arithmetic<const TRACK_UNDERFLOW: bool>(
+    const fn det_bound_from_arithmetic<const TRACK_UNDERFLOW: bool>(
         &self,
         det: FilterArithmetic<TRACK_UNDERFLOW>,
     ) -> Result<Option<f64>, LaError> {
@@ -1598,13 +1660,16 @@ impl<const D: usize> Matrix<D> {
         coefficient: f64,
         permanent: FilterArithmetic<TRACK_UNDERFLOW>,
     ) -> Result<Option<f64>, LaError> {
-        let mut bound = FilterArithmetic::<TRACK_UNDERFLOW>::multiply(coefficient, permanent.value);
-        bound.underflow_safe &= permanent.underflow_safe;
-        if bound.underflow_safe {
-            Self::computed_scalar_result(ArithmeticOperation::DeterminantErrorBound, bound.value)
-        } else {
-            cold_path();
-            Ok(None)
+        let bound = FilterArithmetic::<TRACK_UNDERFLOW>::multiply(coefficient, permanent.value);
+        // Underflow can invalidate a finite certificate. It must not hide
+        // overflow elsewhere in the same absolute sum.
+        match Self::computed_scalar_result(ArithmeticOperation::DeterminantErrorBound, bound.value)
+        {
+            Ok(_) if !permanent.underflow_safe || !bound.underflow_safe => {
+                cold_path();
+                Ok(None)
+            }
+            result => result,
         }
     }
 
@@ -1628,59 +1693,9 @@ impl<const D: usize> Default for Matrix<D> {
     }
 }
 
-#[cfg(all(doc, feature = "exact"))]
-mod det_errbound_doctests {
-    /// ```rust
-    /// use la_stack::prelude::*;
-    ///
-    /// fn adaptive_det_sign<const D: usize>(
-    ///     matrix: &Matrix<D>,
-    /// ) -> DeterminantSign {
-    ///     if let Ok(Some(estimate)) = matrix.det_direct_with_errbound() {
-    ///         if estimate.determinant().abs() > estimate.absolute_error_bound() {
-    ///             return if estimate.determinant() > 0.0 {
-    ///                 DeterminantSign::Positive
-    ///             } else {
-    ///                 DeterminantSign::Negative
-    ///             };
-    ///         }
-    ///     }
-    ///
-    ///     matrix.det_sign_exact()
-    /// }
-    ///
-    /// # fn main() -> Result<(), LaError> {
-    /// let identity = Matrix::<3>::identity();
-    /// assert_eq!(
-    ///     adaptive_det_sign(&identity),
-    ///     DeterminantSign::Positive
-    /// );
-    ///
-    /// let singular = Matrix::<3>::try_from_rows([
-    ///     [1.0, 2.0, 3.0],
-    ///     [4.0, 5.0, 6.0],
-    ///     [7.0, 8.0, 9.0],
-    /// ])?;
-    /// assert_eq!(adaptive_det_sign(&singular), DeterminantSign::Zero);
-    ///
-    /// let big = f64::MAX / 2.0;
-    /// let overflowing = Matrix::<3>::try_from_rows([
-    ///     [0.0, 0.0, 1.0],
-    ///     [big, 0.0, 1.0],
-    ///     [0.0, big, 1.0],
-    /// ])?;
-    /// assert_eq!(
-    ///     adaptive_det_sign(&overflowing),
-    ///     DeterminantSign::Positive
-    /// );
-    /// # Ok(())
-    /// # }
-    /// ```
-    fn adaptive_precision_pattern() {}
-}
-
 #[cfg(test)]
 mod tests {
+    use core::array::from_fn;
     use core::hint::black_box;
 
     use approx::assert_abs_diff_eq;
@@ -1860,15 +1875,7 @@ mod tests {
                     // LU solve on identity returns the RHS.
                     let lu = m.lu(DEFAULT_SINGULAR_TOL).unwrap();
 
-                    let b_arr = {
-                        let mut arr = [0.0f64; $d];
-                        let values = [1.0f64, 2.0, 3.0, 4.0, 5.0];
-                        for (dst, src) in arr.iter_mut().zip(values.iter()) {
-                            *dst = *src;
-                        }
-                        arr
-                    };
-
+                    let b_arr = from_fn(|i| f64::from(u32::try_from(i + 1).unwrap()));
                     let b = Vector::<$d>::new(b_arr);
                     let x = lu.solve(b).unwrap().into_array();
 
@@ -1895,6 +1902,67 @@ mod tests {
                 .unwrap();
 
         assert_eq!(matrix.norm_inf(), Ok(large));
+    }
+
+    #[test]
+    fn matrix_norm_inf_detects_overflow_lost_to_prefix_rounding() {
+        // Neither quarter-ulp changes MAX on its own. Together they
+        // reach the overflow midpoint, which rounds to infinity.
+        let quarter = f64::from_bits((1023 + 969) << 52);
+        let matrix =
+            Matrix::try_from_rows([[0.0; 3], [f64::MAX, -quarter, quarter], [0.0; 3]]).unwrap();
+        assert_eq!(
+            matrix.norm_inf(),
+            Err(LaError::non_finite_computation_matrix(
+                ArithmeticOperation::MatrixInfinityNorm,
+                1,
+                2,
+            ))
+        );
+        assert_eq!(
+            matrix.first_asymmetry(Tolerance::try_new(1.0).unwrap()),
+            Err(LaError::non_finite_computation_matrix(
+                ArithmeticOperation::SymmetryCheck,
+                1,
+                2
+            ))
+        );
+        assert_eq!(
+            matrix.symmetry_epsilon(Tolerance::try_new(0.5).unwrap()),
+            Ok(f64::from_bits(2046_u64 << 52))
+        );
+    }
+
+    #[test]
+    fn matrix_norm_inf_recovers_a_finite_sum_after_premature_overflow() {
+        // The first two terms round up to MAX. Adding half an ulp to that
+        // rounded prefix would overflow, but the exact sum is MAX + 1/4 ulp.
+        let quarter = f64::from_bits((1023 + 969) << 52);
+        let matrix = Matrix::try_from_rows([
+            [f64::MAX.next_down(), 3.0 * quarter, -2.0 * quarter],
+            [0.0; 3],
+            [0.0; 3],
+        ])
+        .unwrap();
+        assert_eq!(matrix.norm_inf(), Ok(f64::MAX));
+        assert_eq!(
+            matrix.symmetry_epsilon(Tolerance::try_new(1.0).unwrap()),
+            Ok(f64::MAX)
+        );
+    }
+
+    #[test]
+    fn matrix_norm_inf_tie_is_broken_by_the_least_subnormal() {
+        let large = f64::from_bits(2046_u64 << 52);
+        let half_ulp = f64::from_bits((1023 + 970) << 52);
+        for (tail, expected) in [(0.0, large), (f64::from_bits(1), large.next_up())] {
+            let mut row = [large, -half_ulp, tail];
+            for _ in 0..3 {
+                let matrix = Matrix::try_from_rows([row, [0.0; 3], [0.0; 3]]).unwrap();
+                assert_eq!(matrix.norm_inf(), Ok(expected));
+                row.rotate_left(1);
+            }
+        }
     }
 
     // === det_direct tests ===
@@ -1942,19 +2010,23 @@ mod tests {
         assert_eq!(paired.determinant().to_bits(), direct.to_bits());
     }
 
-    #[test]
-    fn det_direct_d3_dense_reports_legitimate_overflow() {
+    fn dense_overflow_d3() -> Matrix<3> {
         // The unscaled matrix has determinant 54, so scaling every entry by
         // 1.6e102 gives a determinant of approximately 2.21e308.
         let scale = 1.6e102;
-        let m = black_box(
+        black_box(
             Matrix::<3>::try_from_rows([
                 [4.0 * scale, scale, scale],
                 [scale, 4.0 * scale, scale],
                 [scale, scale, 4.0 * scale],
             ])
             .unwrap(),
-        );
+        )
+    }
+
+    #[test]
+    fn det_direct_d3_dense_reports_legitimate_overflow() {
+        let m = dense_overflow_d3();
         let expected = LaError::non_finite_computation_scalar(ArithmeticOperation::Determinant);
 
         assert_eq!(m.det_direct(), Err(expected));
@@ -1962,22 +2034,11 @@ mod tests {
     }
 
     #[test]
-    fn det_errbound_d3_dense_reports_legitimate_overflow() {
-        // The unscaled matrix has determinant 54, so scaling every entry by
-        // 1.6e102 gives a determinant of approximately 2.21e308.
-        let scale = 1.6e102;
-        let m = black_box(
-            Matrix::<3>::try_from_rows([
-                [4.0 * scale, scale, scale],
-                [scale, 4.0 * scale, scale],
-                [scale, scale, 4.0 * scale],
-            ])
-            .unwrap(),
-        );
+    fn det_direct_with_errbound_d3_dense_reports_legitimate_overflow() {
+        let m = dense_overflow_d3();
         let expected =
             LaError::non_finite_computation_scalar(ArithmeticOperation::DeterminantErrorBound);
 
-        assert_eq!(m.det_errbound(), Err(expected));
         assert_eq!(m.det_direct_with_errbound(), Err(expected));
     }
 
@@ -2021,12 +2082,11 @@ mod tests {
         assert_eq!(paired.determinant().to_bits(), direct.to_bits());
     }
 
-    #[test]
-    fn det_direct_d4_dense_reports_legitimate_overflow() {
+    fn dense_overflow_d4() -> Matrix<4> {
         // The unscaled matrix has determinant 189, so scaling every entry by
         // 3.2e76 gives a determinant of approximately 1.98e308.
         let scale = 3.2e76;
-        let m = black_box(
+        black_box(
             Matrix::<4>::try_from_rows([
                 [4.0 * scale, scale, scale, scale],
                 [scale, 4.0 * scale, scale, scale],
@@ -2034,7 +2094,12 @@ mod tests {
                 [scale, scale, scale, 4.0 * scale],
             ])
             .unwrap(),
-        );
+        )
+    }
+
+    #[test]
+    fn det_direct_d4_dense_reports_legitimate_overflow() {
+        let m = dense_overflow_d4();
         let expected = LaError::non_finite_computation_scalar(ArithmeticOperation::Determinant);
 
         assert_eq!(m.det_direct(), Err(expected));
@@ -2042,23 +2107,11 @@ mod tests {
     }
 
     #[test]
-    fn det_errbound_d4_dense_reports_legitimate_overflow() {
-        // The unscaled matrix has determinant 189, so scaling every entry by
-        // 3.2e76 gives a determinant of approximately 1.98e308.
-        let scale = 3.2e76;
-        let m = black_box(
-            Matrix::<4>::try_from_rows([
-                [4.0 * scale, scale, scale, scale],
-                [scale, 4.0 * scale, scale, scale],
-                [scale, scale, 4.0 * scale, scale],
-                [scale, scale, scale, 4.0 * scale],
-            ])
-            .unwrap(),
-        );
+    fn det_direct_with_errbound_d4_dense_reports_legitimate_overflow() {
+        let m = dense_overflow_d4();
         let expected =
             LaError::non_finite_computation_scalar(ArithmeticOperation::DeterminantErrorBound);
 
-        assert_eq!(m.det_errbound(), Err(expected));
         assert_eq!(m.det_direct_with_errbound(), Err(expected));
     }
 
@@ -2086,17 +2139,6 @@ mod tests {
     #[test]
     fn det_direct_d8_returns_none() {
         assert_eq!(Matrix::<8>::zero().det_direct(), Ok(None));
-    }
-
-    #[test]
-    fn det_direct_rejects_computed_overflow() {
-        let m = Matrix::<2>::try_from_rows([[1e300, 0.0], [0.0, 1e300]]).unwrap();
-        assert_eq!(
-            m.det_direct(),
-            Err(LaError::non_finite_computation_scalar(
-                ArithmeticOperation::Determinant
-            ))
-        );
     }
 
     #[test]
@@ -2301,10 +2343,8 @@ mod tests {
 
     #[test]
     fn det_returns_non_finite_error_for_overflow_with_finite_entries() {
-        // det_direct produces an overflowing f64 (1e300 * 1e300 = ∞) even
-        // though every matrix entry is finite. The entry scan in `det`
-        // falls through and reports a computed determinant overflow rather
-        // than a NaN/∞ input.
+        // Construction accepts every entry. Multiplying the diagonal entries
+        // overflows during determinant evaluation.
         let m = Matrix::<2>::try_from_rows([[1e300, 0.0], [0.0, 1e300]]).unwrap();
         assert_eq!(
             m.det(),
@@ -2346,31 +2386,24 @@ mod tests {
         assert_eq!(DET, Ok(None));
     }
 
-    // === det_errbound tests (no `exact` feature required) ===
+    // === Direct determinant estimates and certified error bounds ===
 
     #[test]
-    fn det_errbound_d0_is_zero() {
-        assert_eq!(Matrix::<0>::zero().det_errbound(), Ok(Some(0.0)));
-    }
-
-    #[test]
-    fn det_errbound_d1_is_zero() {
-        assert_eq!(
-            Matrix::<1>::try_from_rows([[42.0]]).unwrap().det_errbound(),
-            Ok(Some(0.0))
+    fn det_direct_with_errbound_d3_non_identity() {
+        let m = Matrix::<3>::try_from_rows([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 10.0]])
+            .unwrap();
+        let pair = m.det_direct_with_errbound().unwrap().unwrap();
+        assert_abs_diff_eq!(pair.determinant(), -3.0, epsilon = 0.0);
+        // The absolute Leibniz sum is 98 + 2 × 82 + 3 × 67.
+        assert_abs_diff_eq!(
+            pair.absolute_error_bound(),
+            ERR_COEFF_3 * 463.0,
+            epsilon = 0.0
         );
     }
 
     #[test]
-    fn det_errbound_d3_non_identity() {
-        let m = Matrix::<3>::try_from_rows([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 10.0]])
-            .unwrap();
-        let bound = m.det_errbound().unwrap().unwrap();
-        assert!(bound > 0.0);
-    }
-
-    #[test]
-    fn det_errbound_d4_non_identity() {
+    fn det_direct_with_errbound_d4_non_identity() {
         let m = Matrix::<4>::try_from_rows([
             [1.0, 0.0, 0.0, 0.0],
             [0.0, 2.0, 0.0, 0.0],
@@ -2378,57 +2411,50 @@ mod tests {
             [0.0, 0.0, 0.0, 4.0],
         ])
         .unwrap();
-        let bound = m.det_errbound().unwrap().unwrap();
-        assert!(bound > 0.0);
-    }
-
-    #[test]
-    fn det_errbound_matches_documented_coefficient_scale() {
-        let m2 = Matrix::<2>::try_from_rows([[1.0, 2.0], [3.0, 4.0]]).unwrap();
-        let expected_2 = ERR_COEFF_2 * ((1.0_f64 * 4.0).abs() + (2.0_f64 * 3.0).abs());
+        let pair = m.det_direct_with_errbound().unwrap().unwrap();
+        assert_abs_diff_eq!(pair.determinant(), 24.0, epsilon = 0.0);
         assert_abs_diff_eq!(
-            m2.det_errbound().unwrap().unwrap(),
-            expected_2,
-            epsilon = 0.0
-        );
-
-        assert_abs_diff_eq!(
-            Matrix::<3>::identity().det_errbound().unwrap().unwrap(),
-            ERR_COEFF_3,
-            epsilon = 0.0
-        );
-        assert_abs_diff_eq!(
-            Matrix::<4>::identity().det_errbound().unwrap().unwrap(),
-            ERR_COEFF_4,
+            pair.absolute_error_bound(),
+            ERR_COEFF_4 * 24.0,
             epsilon = 0.0
         );
     }
 
     #[test]
-    fn det_errbound_d5_returns_none() {
-        // D=5 has no fast filter
-        assert_eq!(Matrix::<5>::identity().det_errbound(), Ok(None));
-    }
-
-    #[test]
-    fn combined_det_bound_wide_exponent_fast_path_matches_tracked_arithmetic() {
+    fn det_bound_fast_path_matches_underflow_tracking() {
         let threshold = f64::from_bits(1007_u64 << 52); // 2^-16
         let at_threshold = Matrix::<2>::try_from_rows([[threshold, 0.0], [0.0, 2.0]]).unwrap();
-        assert!(at_threshold.det_bound_inputs_have_wide_exponent_margin());
+        assert!(at_threshold.can_skip_det_underflow_tracking());
 
         let tracked = at_threshold
-            .det_direct_with_errbound_from_arithmetic(
-                at_threshold
-                    .det_direct_arithmetic::<true>()
-                    .expect("D=2 has direct arithmetic"),
-            )
-            .unwrap();
-        assert_eq!(at_threshold.det_direct_with_errbound().unwrap(), tracked);
+            .det_with_bound_arithmetic::<true>()
+            .unwrap()
+            .expect("the threshold matrix must have a certified bound");
+        assert_eq!(at_threshold.det_direct_with_errbound(), Ok(Some(tracked)));
 
         let just_below = f64::from_bits(threshold.to_bits() - 1);
         let below_threshold = Matrix::<2>::try_from_rows([[just_below, 0.0], [0.0, 2.0]]).unwrap();
-        assert!(!below_threshold.det_bound_inputs_have_wide_exponent_margin());
-        assert!(!Matrix::<5>::identity().det_bound_inputs_have_wide_exponent_margin());
+        assert!(!below_threshold.can_skip_det_underflow_tracking());
+        assert!(!Matrix::<5>::identity().can_skip_det_underflow_tracking());
+    }
+
+    #[test]
+    fn certified_nonzero_sign_requires_strict_separation() {
+        // Test the comparison itself at both endpoints and their nearest neighbors.
+        for (determinant, expected) in [
+            (1.0_f64.next_up(), Some(DeterminantSign::Positive)),
+            (1.0, None),
+            (1.0_f64.next_down(), None),
+            (-1.0_f64.next_down(), None),
+            (-1.0, None),
+            (-1.0_f64.next_up(), Some(DeterminantSign::Negative)),
+        ] {
+            let estimate = DeterminantWithErrorBound {
+                determinant,
+                absolute_error_bound: 1.0,
+            };
+            assert_eq!(estimate.certified_nonzero_sign(), expected);
+        }
     }
 
     #[test]
@@ -2439,14 +2465,26 @@ mod tests {
             .unwrap();
         assert_abs_diff_eq!(empty.determinant(), 1.0, epsilon = 0.0);
         assert_abs_diff_eq!(empty.absolute_error_bound(), 0.0, epsilon = 0.0);
+        assert_eq!(
+            empty.certified_nonzero_sign(),
+            Some(DeterminantSign::Positive)
+        );
 
-        let scalar = Matrix::<1>::try_from_rows([[-7.0]])
-            .unwrap()
-            .det_direct_with_errbound()
-            .unwrap()
-            .unwrap();
-        assert_abs_diff_eq!(scalar.determinant(), -7.0, epsilon = 0.0);
-        assert_abs_diff_eq!(scalar.absolute_error_bound(), 0.0, epsilon = 0.0);
+        for (value, sign) in [
+            (-7.0, Some(DeterminantSign::Negative)),
+            (42.0, Some(DeterminantSign::Positive)),
+            (0.0, None),
+            (-0.0, None),
+        ] {
+            let scalar = Matrix::try_from_rows([[value]])
+                .unwrap()
+                .det_direct_with_errbound()
+                .unwrap()
+                .unwrap();
+            assert_eq!(scalar.determinant().to_bits(), value.to_bits());
+            assert_abs_diff_eq!(scalar.absolute_error_bound(), 0.0, epsilon = 0.0);
+            assert_eq!(scalar.certified_nonzero_sign(), sign);
+        }
     }
 
     #[test]
@@ -2472,43 +2510,60 @@ mod tests {
     }
 
     #[test]
-    fn det_errbound_rejects_computed_overflow() {
+    fn det_direct_with_errbound_rejects_computed_overflow() {
         let m = Matrix::<2>::try_from_rows([[1e300, 0.0], [0.0, 1e300]]).unwrap();
         assert_eq!(
-            m.det_errbound(),
+            m.det_direct(),
+            Err(LaError::non_finite_computation_scalar(
+                ArithmeticOperation::Determinant
+            ))
+        );
+        assert_eq!(
+            m.det_direct_with_errbound(),
             Err(LaError::non_finite_computation_scalar(
                 ArithmeticOperation::DeterminantErrorBound
             ))
         );
     }
 
-    // === det_errbound const-evaluability tests (D = 2..=5) ===
+    #[test]
+    fn det_direct_with_errbound_reports_bound_overflow_after_cancellation() {
+        // The determinant subtracts equal products. The bound adds their magnitudes.
+        let m = Matrix::<2>::try_from_rows([[f64::MAX; 2], [1.0; 2]]).unwrap();
+        assert_eq!(m.det_direct(), Ok(Some(0.0)));
+        assert_eq!(
+            m.det_direct_with_errbound(),
+            Err(LaError::non_finite_computation_scalar(
+                ArithmeticOperation::DeterminantErrorBound
+            ))
+        );
+    }
 
-    macro_rules! gen_det_errbound_const_eval_tests {
-        ($d:literal) => {
+    macro_rules! gen_det_pair_const_eval_tests {
+        ($d:literal, $coefficient:ident) => {
             paste! {
-                /// `Matrix::<D>::det_errbound()` on the identity must const-evaluate
-                /// to `Ok(Some(bound))` with `bound > 0` for every closed-form dimension
-                /// `D ∈ {2, 3, 4}`.  Each dimension hits a distinct arm of
-                /// `det_errbound` with a dimension-specific permanent computation.
                 #[test]
-                fn [<det_errbound_const_eval_ $d d>]() {
-                    const BOUND: Result<Option<f64>, LaError> = Matrix::<$d>::identity().det_errbound();
-                    assert!(BOUND.unwrap().unwrap() > 0.0);
+                fn [<det_direct_with_errbound_const_eval_ $d d>]() {
+                    const PAIR: Result<Option<DeterminantWithErrorBound>, LaError> =
+                        Matrix::<$d>::identity().det_direct_with_errbound();
+                    let pair = PAIR.unwrap().unwrap();
+                    assert!(pair.absolute_error_bound() > 0.0);
+                    assert_abs_diff_eq!(pair.determinant(), 1.0, epsilon = 0.0);
+                    assert_abs_diff_eq!(pair.absolute_error_bound(), $coefficient, epsilon = 0.0);
                 }
             }
         };
     }
 
-    gen_det_errbound_const_eval_tests!(2);
-    gen_det_errbound_const_eval_tests!(3);
-    gen_det_errbound_const_eval_tests!(4);
+    gen_det_pair_const_eval_tests!(2, ERR_COEFF_2);
+    gen_det_pair_const_eval_tests!(3, ERR_COEFF_3);
+    gen_det_pair_const_eval_tests!(4, ERR_COEFF_4);
 
     #[test]
-    fn det_errbound_const_eval_d5_is_none() {
-        // D ≥ 5 has no fast-filter bound; `det_errbound` returns `Ok(None)`.
-        const BOUND: Result<Option<f64>, LaError> = Matrix::<5>::identity().det_errbound();
-        assert_eq!(BOUND, Ok(None));
+    fn det_direct_with_errbound_const_eval_d5_is_none() {
+        const PAIR: Result<Option<DeterminantWithErrorBound>, LaError> =
+            Matrix::<5>::identity().det_direct_with_errbound();
+        assert_eq!(PAIR, Ok(None));
     }
 
     // === norm_inf const-evaluability tests (D = 2..=5) ===
@@ -2639,7 +2694,7 @@ mod tests {
 
                     assert_eq!(
                         Matrix::<$d>::try_from_rows(rows).and_then(SymmetricMatrix::try_new),
-                        Err(LaError::asymmetric(0, $d - 1, $d, 1.0, -1.0, 0.0))
+                        Err(LaError::asymmetric(0, $d - 1, $d, 1.0, -1.0))
                     );
                 }
             }

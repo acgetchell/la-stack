@@ -14,7 +14,8 @@ use crate::{LaError, Matrix, Vector};
 /// `M ≤ N`, its determinant is the squared volume of the spanned
 /// parallelotope. For edges from one simplex vertex, the simplex volume is
 /// `sqrt(det(G)) / M!`; this also handles facets embedded in higher dimensions.
-/// See `REFERENCES.md` \[16\] for the Gram determinant and volume interpretation.
+/// See the [Gram determinant and volume interpretation](https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#gram-matrices-and-geometric-measures)
+/// \[16\].
 ///
 /// Each upper-triangle dot product is computed once using [`Vector::dot`]'s
 /// left-to-right fused multiply-add reduction and copied to the other triangle,
@@ -23,7 +24,8 @@ use crate::{LaError, Matrix, Vector};
 /// operation proves neither positive definiteness nor affine independence.
 /// [`Matrix::ldlt`] retains its symmetry and positive-definiteness preconditions.
 /// Forming a Gram matrix squares the spectral condition number of an exact input
-/// with full row rank. See the floating-point discussion in `REFERENCES.md` \[9-11\].
+/// with full row rank. See the [rounding analysis](https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#certified-fixed-vector-reductions)
+/// \[9-11\].
 ///
 /// `M` and `N` are independent, with no dimension cap (including dimensions
 /// through 8); storage is `O(M²)` and work is `O(M²(N + 1))`, including output
@@ -54,7 +56,7 @@ use crate::{LaError, Matrix, Vector};
 pub const fn gram_matrix<const M: usize, const N: usize>(
     vectors: &[Vector<N>; M],
 ) -> Result<Matrix<M>, LaError> {
-    let mut rows = [[0.0; M]; M];
+    let mut gram = Matrix::zero();
     let mut i = 0;
     while i < M {
         let mut j = i;
@@ -63,11 +65,17 @@ pub const fn gram_matrix<const M: usize, const N: usize>(
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
-            rows[i][j] = value;
-            rows[j][i] = value;
+            // Store each checked dot product immediately so the matrix needs
+            // no second pass over its entries at the end.
+            if let Err(error) = gram.set(i, j, value) {
+                return Err(error);
+            }
+            if let Err(error) = gram.set(j, i, value) {
+                return Err(error);
+            }
             j += 1;
         }
         i += 1;
     }
-    Matrix::try_from_rows(rows)
+    Ok(gram)
 }

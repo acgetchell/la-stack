@@ -5,27 +5,26 @@
 use std::hint::black_box;
 
 use criterion::Criterion;
+
 use la_stack::Interval;
 
 #[path = "common/bench_utils.rs"]
 mod bench_utils;
-use bench_utils::OrAbort;
-
 #[path = "common/interval_solve.rs"]
 mod interval_solve;
 
+use bench_utils::OrAbort;
+use interval_solve::{CASES, Family, Outcome};
+
 fn solve_benchmarks<const D: usize>(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group(format!("interval_solve_d{D}"));
-    for family in interval_solve::Family::ALL {
-        let inputs: Vec<_> = (0..interval_solve::CASES)
-            .map(|index| interval_solve::input::<D>(family, index))
+    for family in Family::ALL {
+        let inputs: Vec<_> = (0..CASES)
+            .map(|index| interval_solve::validated_input::<D>(family, index))
             .collect();
-        for input in &inputs {
-            interval_solve::validate(input);
-        }
         let successes = inputs
             .iter()
-            .filter(|input| input.expected == interval_solve::Outcome::Enclosed)
+            .filter(|input| input.outcome() == Outcome::Enclosed)
             .count();
         let name = family.name();
         eprintln!(
@@ -35,7 +34,7 @@ fn solve_benchmarks<const D: usize>(criterion: &mut Criterion) {
         group.bench_function(name, |b| {
             b.iter(|| {
                 for input in &inputs {
-                    let _ = black_box(black_box(&input.matrix).solve(black_box(&input.rhs)));
+                    let _ = black_box(black_box(input.matrix()).solve(black_box(input.rhs())));
                 }
             });
         });

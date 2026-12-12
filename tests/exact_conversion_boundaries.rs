@@ -220,18 +220,6 @@ fn d0_exact_strict_and_rounded_outputs_follow_empty_product_conventions() {
     let solution = matrix.solve_exact(rhs).unwrap();
     assert_eq!(solution.try_to_f64().unwrap().as_array().as_slice(), []);
     assert_eq!(solution.to_rounded_f64().unwrap().as_array().as_slice(), []);
-    assert_eq!(
-        matrix.solve_exact_f64(rhs).unwrap().as_array().as_slice(),
-        []
-    );
-    assert_eq!(
-        matrix
-            .solve_exact_rounded_f64(rhs)
-            .unwrap()
-            .as_array()
-            .as_slice(),
-        []
-    );
 }
 
 #[test]
@@ -239,6 +227,11 @@ fn overflow_midpoint_classification_is_symmetric_and_bit_exact() {
     for negative in [false, true] {
         let below = determinant_near_overflow(BELOW_OVERFLOW_MIDPOINT_INCREMENT, negative);
         let exact_below = below.det_exact().unwrap();
+        assert_unrepresentable(
+            &below.det_exact_f64(),
+            None,
+            UnrepresentableReason::RequiresRounding,
+        );
         assert_unrepresentable(
             &exact_below.try_to_f64(),
             None,
@@ -257,6 +250,11 @@ fn overflow_midpoint_classification_is_symmetric_and_bit_exact() {
         let midpoint = determinant_near_overflow(AT_OVERFLOW_MIDPOINT_INCREMENT, negative);
         let exact_midpoint = midpoint.det_exact().unwrap();
         assert_unrepresentable(
+            &midpoint.det_exact_f64(),
+            None,
+            UnrepresentableReason::NotFinite,
+        );
+        assert_unrepresentable(
             &exact_midpoint.try_to_f64(),
             None,
             UnrepresentableReason::NotFinite,
@@ -271,6 +269,34 @@ fn overflow_midpoint_classification_is_symmetric_and_bit_exact() {
             None,
             UnrepresentableReason::NotFinite,
         );
+        let values = [raw_rational(1, 2), exact_midpoint];
+        assert_unrepresentable(
+            &values.try_to_f64(),
+            Some(1),
+            UnrepresentableReason::NotFinite,
+        );
+    }
+}
+
+#[test]
+fn strict_dyadics_distinguish_one_low_bit_at_the_overflow_midpoint() {
+    // Keep a raw common power of two at the tie. On either side, the
+    // deciding bit is more than a thousand places below the binary point.
+    let denominator = BigInt::ONE << 1075_u32;
+    let midpoint = ((BigInt::ONE << 1024_u32) - (BigInt::ONE << 970_u32)) * &denominator;
+    for (delta, reason) in [
+        (-1, UnrepresentableReason::RequiresRounding),
+        (0, UnrepresentableReason::NotFinite),
+        (1, UnrepresentableReason::NotFinite),
+    ] {
+        let numerator = &midpoint + BigInt::from(delta);
+        for signed in [-&numerator, numerator] {
+            let value = BigRational::new_raw(signed, denominator.clone());
+            let raw = [BigRational::ONE, value];
+            assert_unrepresentable(&raw.try_to_f64(), Some(1), reason);
+            let canonical = RationalVector::try_new(raw).unwrap();
+            assert_unrepresentable(&canonical.try_to_f64(), Some(1), reason);
+        }
     }
 }
 
@@ -315,15 +341,24 @@ fn solution_conversion_preserves_first_index_and_negative_underflow_zero() {
     let rounded = exact.to_rounded_f64().unwrap().into_array();
     assert_eq!(rounded[0].to_bits(), POSITIVE_ZERO_BITS);
     assert_eq!(rounded[1].to_bits(), NEGATIVE_ZERO_BITS);
+}
+
+#[test]
+fn rounded_solution_reports_overflow_after_inexact_entry() {
+    // The exact solution is [1/3, 2 * MAX]. Rounding recovers only the first entry.
+    let matrix = diagonal([3.0, 0.5]);
+    let rhs = Vector::try_new([1.0, f64::MAX]).unwrap();
+    let solution = matrix.solve_exact(rhs).unwrap();
 
     assert_unrepresentable(
-        &matrix.solve_exact_f64(rhs),
-        Some(1),
+        &solution.try_to_f64(),
+        Some(0),
         UnrepresentableReason::RequiresRounding,
     );
-    assert_eq!(
-        matrix.solve_exact_rounded_f64(rhs).unwrap().as_array()[1].to_bits(),
-        NEGATIVE_ZERO_BITS
+    assert_unrepresentable(
+        &solution.to_rounded_f64(),
+        Some(1),
+        UnrepresentableReason::NotFinite,
     );
 }
 

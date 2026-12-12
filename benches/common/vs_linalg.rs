@@ -4,12 +4,14 @@
 
 use core::array::from_fn;
 
+use faer::Mat;
 use faer::linalg::solvers::{Ldlt as FaerLdlt, PartialPivLu};
 use faer::perm::PermRef;
 use nalgebra::SMatrix;
 
 use la_stack::{Matrix, Tolerance, Vector};
 
+use crate::baseline_matrix::{make_matrix_rows, vector_entry};
 use crate::bench_utils::OrAbort;
 
 /// Return `det(P)` for faer's permutation representation.
@@ -19,7 +21,7 @@ use crate::bench_utils::OrAbort;
 /// dimensions use an allocation-free bit mask; larger permutations use an
 /// allocation-free inversion count so the function remains total.
 #[must_use]
-pub fn faer_perm_sign(p: PermRef<'_, usize>) -> f64 {
+pub(crate) fn faer_perm_sign(p: PermRef<'_, usize>) -> f64 {
     let (forward, _inverse) = p.arrays();
     let is_odd = if forward.len() <= u128::BITS as usize {
         permutation_is_odd_by_cycles(forward)
@@ -70,14 +72,14 @@ fn permutation_is_odd_by_inversions(forward: &[usize]) -> bool {
 /// The private sign field is derived from the borrowed factorization, so callers
 /// cannot accidentally combine one LU decomposition with another permutation.
 #[must_use]
-pub struct PreparedFaerLuDet<'a> {
+pub(crate) struct PreparedFaerLuDet<'a> {
     lu: &'a PartialPivLu<f64>,
     permutation_sign: f64,
 }
 
 impl<'a> PreparedFaerLuDet<'a> {
     /// Prepare repeated determinant queries for one borrowed LU factorization.
-    pub fn new(lu: &'a PartialPivLu<f64>) -> Self {
+    pub(crate) fn new(lu: &'a PartialPivLu<f64>) -> Self {
         Self {
             lu,
             permutation_sign: faer_perm_sign(lu.P()),
@@ -86,7 +88,7 @@ impl<'a> PreparedFaerLuDet<'a> {
 
     /// Compute the determinant from the prepared factorization.
     #[must_use]
-    pub fn det(&self) -> f64 {
+    pub(crate) fn det(&self) -> f64 {
         // For PA = LU with unit-lower L, det(A) = det(P) * det(U).
         let u = self.lu.U();
         let mut det = 1.0;
@@ -99,7 +101,7 @@ impl<'a> PreparedFaerLuDet<'a> {
 
 /// Compute a determinant from a faer LDLT factorization.
 #[must_use]
-pub fn faer_det_from_ldlt(ldlt: &FaerLdlt<f64>) -> f64 {
+pub(crate) fn faer_det_from_ldlt(ldlt: &FaerLdlt<f64>) -> f64 {
     let d = ldlt.D().column_vector();
     let mut det = 1.0;
     for i in 0..d.nrows() {
@@ -108,42 +110,10 @@ pub fn faer_det_from_ldlt(ldlt: &FaerLdlt<f64>) -> f64 {
     det
 }
 
-/// Return a deterministic, strictly diagonally-dominant benchmark matrix entry.
-#[inline]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "benchmark dimensions and indices are small enough to be represented exactly as f64"
-)]
-#[must_use]
-pub fn matrix_entry<const D: usize>(r: usize, c: usize) -> f64 {
-    if r == c {
-        // Strict diagonal dominance for stability.
-        (r as f64).mul_add(1.0e-3, (D as f64) + 1.0)
-    } else {
-        // Small, varying off-diagonals.
-        0.1 / ((r + c + 1) as f64)
-    }
-}
-
-/// Build the shared matrix rows used by all crates for a dimension.
-#[inline]
-#[must_use]
-pub fn make_matrix_rows<const D: usize>() -> [[f64; D]; D] {
-    let mut rows = [[0.0; D]; D];
-
-    for (r, row) in rows.iter_mut().enumerate() {
-        for (c, entry) in row.iter_mut().enumerate() {
-            *entry = matrix_entry::<D>(r, c);
-        }
-    }
-
-    rows
-}
-
 /// Build a well-conditioned matrix whose first LU column requires a row swap.
 #[inline]
 #[must_use]
-pub fn make_pivoting_matrix_rows<const D: usize>() -> [[f64; D]; D] {
+pub(crate) fn make_pivoting_matrix_rows<const D: usize>() -> [[f64; D]; D] {
     let mut rows = make_matrix_rows();
     if D > 1 {
         rows.swap(0, 1);
@@ -153,7 +123,7 @@ pub fn make_pivoting_matrix_rows<const D: usize>() -> [[f64; D]; D] {
 
 /// Diagnostic solve families, separate from the headline comparison matrix.
 #[derive(Clone, Copy, Debug)]
-pub enum LuSolveScenario {
+pub(crate) enum LuSolveScenario {
     /// Rotate the well-conditioned rows, requiring repeated LU row swaps.
     Pivoting,
     /// Dense SPD matrix J + 2^-16 I, with condition number 1 + D * 2^16.
@@ -163,7 +133,7 @@ pub enum LuSolveScenario {
 impl LuSolveScenario {
     /// Stable diagnostic group label.
     #[must_use]
-    pub const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Pivoting => "pivoting",
             Self::DenseIllConditioned => "dense_ill_conditioned",
@@ -173,7 +143,7 @@ impl LuSolveScenario {
 
 /// A diagnostic system checked against a known solution and a scaled residual.
 #[must_use]
-pub struct ValidatedLuSolveInput<const D: usize> {
+pub(crate) struct ValidatedLuSolveInput<const D: usize> {
     matrix: Matrix<D>,
     rhs: Vector<D>,
     expected: [f64; D],
@@ -182,12 +152,12 @@ pub struct ValidatedLuSolveInput<const D: usize> {
 impl<const D: usize> ValidatedLuSolveInput<D> {
     /// Borrow the finite matrix.
     #[must_use]
-    pub const fn matrix(&self) -> &Matrix<D> {
+    pub(crate) const fn matrix(&self) -> &Matrix<D> {
         &self.matrix
     }
 
     /// Return the finite right-hand side.
-    pub const fn rhs(&self) -> Vector<D> {
+    pub(crate) const fn rhs(&self) -> Vector<D> {
         self.rhs
     }
 
@@ -196,7 +166,7 @@ impl<const D: usize> ValidatedLuSolveInput<D> {
     /// # Panics
     /// Panics if a non-finite value, excessive forward error, or excessive
     /// scaled residual is observed.
-    pub fn validate_solution(&self, solution: &[f64; D]) {
+    pub(crate) fn validate_solution(&self, solution: &[f64; D]) {
         let mut residual = 0.0_f64;
         let mut matrix_norm = 0.0_f64;
         let mut solution_norm = 0.0_f64;
@@ -225,7 +195,7 @@ impl<const D: usize> ValidatedLuSolveInput<D> {
 ///
 /// # Panics
 /// Panics for dimensions outside the diagnostic domain or a failed oracle check.
-pub fn validated_lu_solve_input<const D: usize>(
+pub(crate) fn validated_lu_solve_input<const D: usize>(
     scenario: LuSolveScenario,
 ) -> ValidatedLuSolveInput<D> {
     assert!((2..=64).contains(&D));
@@ -268,7 +238,7 @@ pub fn validated_lu_solve_input<const D: usize>(
 /// entry underflows to zero and destroys positive-definiteness.
 #[inline]
 #[must_use]
-pub fn make_ill_conditioned_matrix_rows() -> [[f64; 8]; 8] {
+pub(crate) fn make_ill_conditioned_matrix_rows() -> [[f64; 8]; 8] {
     let mut rows = [[0.0; 8]; 8];
     let mut diagonal = 1.0;
     for (index, row) in rows.iter_mut().enumerate() {
@@ -282,7 +252,7 @@ pub fn make_ill_conditioned_matrix_rows() -> [[f64; 8]; 8] {
 /// but whose balanced exact product is one when `D` is a multiple of four.
 #[inline]
 #[must_use]
-pub fn make_balanced_dynamic_range_rows<const D: usize>() -> [[f64; D]; D] {
+pub(crate) fn make_balanced_dynamic_range_rows<const D: usize>() -> [[f64; D]; D] {
     const TWO_NEG_800: f64 = f64::from_bits(223_u64 << 52);
     const TWO_POS_800: f64 = f64::from_bits(1823_u64 << 52);
 
@@ -297,34 +267,10 @@ pub fn make_balanced_dynamic_range_rows<const D: usize>() -> [[f64; D]; D] {
     rows
 }
 
-/// Return a deterministic benchmark vector entry.
-#[inline]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "benchmark vector indices are small enough to be represented exactly as f64"
-)]
-#[must_use]
-pub fn vector_entry(i: usize, offset: f64) -> f64 {
-    (i as f64) + 1.0 + offset
-}
-
-/// Build the shared vector input used by all crates for a dimension.
-#[inline]
-#[must_use]
-pub fn make_vector_array<const D: usize>(offset: f64) -> [f64; D] {
-    let mut data = [0.0; D];
-
-    for (i, entry) in data.iter_mut().enumerate() {
-        *entry = vector_entry(i, offset);
-    }
-
-    data
-}
-
 /// Build a norm input whose non-zero magnitudes decrease after the first entry.
 #[inline]
 #[must_use]
-pub fn make_norm_descending_array<const D: usize>() -> [f64; D] {
+pub(crate) fn make_norm_descending_array<const D: usize>() -> [f64; D] {
     from_fn(|index| {
         let magnitude = vector_entry(D - index - 1, 0.0);
         if index % 2 == 0 {
@@ -338,14 +284,14 @@ pub fn make_norm_descending_array<const D: usize>() -> [f64; D] {
 /// Build a norm input whose entries repeatedly have the same non-zero magnitude.
 #[inline]
 #[must_use]
-pub fn make_norm_repeated_scale_array<const D: usize>() -> [f64; D] {
+pub(crate) fn make_norm_repeated_scale_array<const D: usize>() -> [f64; D] {
     from_fn(|index| if index % 2 == 0 { 3.0 } else { -3.0 })
 }
 
 /// Build a norm input with one non-zero entry and otherwise skipped zeros.
 #[inline]
 #[must_use]
-pub fn make_norm_sparse_array<const D: usize>() -> [f64; D] {
+pub(crate) fn make_norm_sparse_array<const D: usize>() -> [f64; D] {
     let mut data = [0.0; D];
     if D > 0 {
         data[D / 2] = -3.0;
@@ -356,7 +302,7 @@ pub fn make_norm_sparse_array<const D: usize>() -> [f64; D] {
 /// Build a finite norm input spanning normal, subnormal, and zero magnitudes.
 #[inline]
 #[must_use]
-pub fn make_norm_wide_dynamic_range_array<const D: usize>() -> [f64; D] {
+pub(crate) fn make_norm_wide_dynamic_range_array<const D: usize>() -> [f64; D] {
     const VALUES: [f64; 8] = [
         1.0e200,
         -1.0e-200,
@@ -374,7 +320,7 @@ pub fn make_norm_wide_dynamic_range_array<const D: usize>() -> [f64; D] {
 /// Build the named Euclidean-norm scenario corpus in stable benchmark order.
 #[inline]
 #[must_use]
-pub fn norm_scenarios<const D: usize>() -> [(&'static str, [f64; D]); 4] {
+pub(crate) fn norm_scenarios<const D: usize>() -> [(&'static str, [f64; D]); 4] {
     [
         ("descending", make_norm_descending_array()),
         ("repeated_scale", make_norm_repeated_scale_array()),
@@ -389,7 +335,7 @@ pub fn norm_scenarios<const D: usize>() -> [(&'static str, [f64; D]); 4] {
 /// focused `norm2` benchmarks.
 #[inline]
 #[must_use]
-pub fn iterative_hypot<const D: usize>(values: &[f64; D]) -> f64 {
+pub(crate) fn iterative_hypot<const D: usize>(values: &[f64; D]) -> f64 {
     values.iter().fold(0.0, |norm, &value| norm.hypot(value))
 }
 
@@ -399,7 +345,7 @@ pub fn iterative_hypot<const D: usize>(values: &[f64; D]) -> f64 {
 /// maximum magnitude and a second pass for the scaled sum of squares.
 #[inline]
 #[must_use]
-pub fn delaunay_scaled_norm<const D: usize>(values: &[f64; D]) -> f64 {
+pub(crate) fn delaunay_scaled_norm<const D: usize>(values: &[f64; D]) -> f64 {
     match D {
         0 => 0.0,
         1 => values[0].abs(),
@@ -426,17 +372,47 @@ pub fn delaunay_scaled_norm<const D: usize>(values: &[f64; D]) -> f64 {
     }
 }
 
-/// Compute nalgebra's matrix infinity norm using la-stack's row-sum convention.
+/// Compute the matrix infinity norm using nalgebra's fixed-size storage.
+/// The shared row-sum kernel provides no absolute error bound.
 #[inline]
 #[must_use]
-pub fn nalgebra_inf_norm<const D: usize>(m: &SMatrix<f64, D, D>) -> f64 {
-    // Infinity norm = max absolute row sum.
+pub(crate) fn nalgebra_inf_norm<const D: usize>(m: &SMatrix<f64, D, D>) -> f64 {
+    max_absolute_row_sum::<D>(|r, c| m[(r, c)])
+}
+
+/// A faer matrix whose dimensions are checked once before timing the norm.
+#[must_use]
+pub(crate) struct FaerNormInput<const D: usize>(Mat<f64>);
+
+impl<const D: usize> FaerNormInput<D> {
+    /// Prepare a matrix for the fixed-size row-sum kernel.
+    ///
+    /// # Panics
+    /// Panics if the matrix is not D×D.
+    pub(crate) fn new(matrix: Mat<f64>) -> Self {
+        assert_eq!(matrix.shape(), (D, D), "unexpected faer norm input shape");
+        Self(matrix)
+    }
+
+    /// Compute the maximum absolute row sum using faer's storage.
+    /// The shared row-sum kernel provides no absolute error bound.
+    #[inline]
+    #[must_use]
+    pub(crate) fn norm_inf(&self) -> f64 {
+        max_absolute_row_sum::<D>(|r, c| self.0[(r, c)])
+    }
+}
+
+/// Sum absolute entries left to right in `f64` and return the largest row sum.
+/// Neither benchmark adapter provides an absolute bound on accumulation error.
+#[inline]
+fn max_absolute_row_sum<const D: usize>(entry: impl Fn(usize, usize) -> f64) -> f64 {
     let mut max_row_sum = 0.0;
 
     for r in 0..D {
         let mut row_sum = 0.0;
         for c in 0..D {
-            row_sum += m[(r, c)].abs();
+            row_sum += entry(r, c).abs();
         }
         if row_sum > max_row_sum {
             max_row_sum = row_sum;

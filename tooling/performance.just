@@ -1,5 +1,5 @@
 # Captured native commands run in the measured checkout with its phase environment.
-# Pass "list" to discover Criterion IDs without collecting samples.
+# Pass "list" to discover Criterion IDs or "test" to exercise cases without timing.
 
 # Cargo runs benches from each package root, including benches/comparison.
 # Resolve the shared output tree before those working directories change.
@@ -34,8 +34,7 @@ _readme-input-check:
     if profiles != {"debug", "release"}:
         raise SystemExit("missing benchmark-discovery or correctness-gate compiler dependencies")
 
-baseline-vs_linalg mode="measure":
-    cargo bench --locked --target {{ host_target }} -p la-stack-comparison --features bench --bench vs_linalg -- --noplot {{ if mode == "list" { "--list" } else { "" } }}
+baseline-vs_linalg mode="measure": (native "vs_linalg" "" "bench" mode)
 
 column-basis mode="measure": (native "column_basis" "" "bench" mode)
 
@@ -46,8 +45,7 @@ common-public-exact mode="measure" sample="": (native "exact" '^(canonical_conve
 # LU factor-and-solve and its peers have their own paired acquisition unit.
 core-default mode="measure": (native "vs_linalg" '^d[0-9]+/la_stack_(det.*|dot|inf_norm.*|ldlt.*|lu|lu_pivoting|lu_ill_conditioned|norm2.*|solve.*)$' "bench" mode) (default-operations mode)
 
-current-vs_linalg mode="measure":
-    cargo bench --locked --target {{ host_target }} -p la-stack-comparison --features bench --bench vs_linalg -- la_stack --noplot {{ if mode == "list" { "--list" } else { "" } }}
+current-vs_linalg mode="measure": (native "vs_linalg" "la_stack" "bench" mode)
 
 default-operations mode="measure" sample="": (native "angle" '/(prepared_vector|borrowed_slice|construct_then_angle)$' "bench" mode sample) (native "gram" '/la_stack$' "bench" mode sample) (native "interval" "" "bench" mode sample) (native "linear_form" "" "bench" mode sample) (native "public_api" "" "bench" mode sample)
 
@@ -71,12 +69,11 @@ gate-polynomial:
 
 gate-polynomial-current: gate-polynomial _readme-input-check
 
-gate-public: gate gate-column-basis gate-interval-solve gate-polynomial gate-rational-dot
-
 gate-rational-dot:
     cargo test --locked --target {{ host_target }} --features bench,exact --test rational_dot
 
 gate-rational-dot-current: gate-rational-dot _readme-input-check
+
 interval-solve mode="measure": (native "interval_solve" "" "bench" mode)
 
 la-stack mode="measure" sample="": (public-default mode sample) (public-exact mode sample)
@@ -98,8 +95,6 @@ native suite filter features mode="measure" sample="":
     package=la-stack
     if [[ {{ quote(suite) }} == vs_linalg ]]; then package=la-stack-comparison; fi
     cargo bench --locked --target {{ host_target }} -p "$package" --features {{ quote(features) }} --bench {{ quote(suite) }} -- {{ quote(filter) }} "${args[@]}"
-
-peers mode="measure" sample="": (native "vs_linalg" '^d(2|3|4|5|8|16|32|64)/(nalgebra|faer)_lu_solve$' "bench" mode sample)
 
 polynomial mode="measure": (native "polynomial" "" "bench,exact" mode)
 
