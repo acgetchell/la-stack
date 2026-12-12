@@ -382,10 +382,10 @@ pub(crate) fn validated_baseline<const D: usize>() -> ValidatedExactInput<D> {
         assert_eq!(pair.determinant().to_bits(), direct.to_bits());
         assert_approximate_determinant(direct, &exact, "direct f64 determinant");
         let observed_error = (rational_from_f64(direct) - &exact).abs();
-        let certified_bound = rational_from_f64(pair.absolute_error_bound());
+        let roundoff_bound = rational_from_f64(pair.absolute_error_bound());
         assert!(
-            observed_error <= certified_bound,
-            "direct determinant error {observed_error} exceeds certified bound {certified_bound}",
+            observed_error <= roundoff_bound,
+            "direct determinant error {observed_error} exceeds roundoff bound {roundoff_bound}",
         );
         assert!(
             direct.abs() > pair.absolute_error_bound(),

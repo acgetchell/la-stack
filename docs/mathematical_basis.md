@@ -784,12 +784,12 @@ overflow, far more than the accumulated relative error for an addressable
 square matrix. Subnormal sums of nonnegative binary64 inputs are exact
 multiples of `2^-1074`.
 
-The approximate symmetry threshold uses `tol × max(1, norm_inf)`. When the
-norm overflows or the scaled threshold reaches the uppermost binade, the
-fallback instead sums `tol × |aᵢⱼ|` exactly for each row before rounding and
-taking the maximum with `tol`. This can recover a finite tolerance even
-when the unscaled norm overflows. Neither operation supplies a certified
-absolute error bound in the ordinary range.
+The approximate symmetry threshold uses `tol × max(1, norm_inf)`. If a row
+sum or the scaled threshold reaches `2^1023` or overflows, the fallback
+sums `tol × |aᵢⱼ|` exactly for each row before rounding and taking the
+maximum with `tol`. This avoids rounding a large finite norm twice and
+can recover a finite tolerance even when the unscaled norm overflows.
+Neither operation supplies a certified absolute error bound in the ordinary range.
 
 Both fallbacks use the same fixed-size accumulator as the
 [Euclidean norm](#scaled-euclidean-vector-norm). Products are integer

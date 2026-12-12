@@ -1357,7 +1357,7 @@ mod tests {
     }
 
     #[test]
-    fn unrepresentable_display_propagates_writer_failure() {
+    fn exact_error_displays_propagate_writer_failure() {
         struct LimitedWrites {
             remaining: usize,
         }
@@ -1371,6 +1371,15 @@ mod tests {
                 Ok(())
             }
         }
+
+        let overflow = LaError::determinant_scale_overflow(3, -1074);
+        assert_eq!(
+            fmt::write(
+                &mut LimitedWrites { remaining: 0 },
+                format_args!("{overflow}")
+            ),
+            Err(fmt::Error)
+        );
 
         for reason in [
             UnrepresentableReason::RequiresRounding,

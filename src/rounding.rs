@@ -274,8 +274,20 @@ pub(crate) const fn compare_quotient_with_rounded(
 mod tests {
     use super::{
         Ordering, compare_binary_magnitudes, compare_product_with_rounded,
-        compare_quotient_with_rounded, residual_ordering,
+        compare_quotient_with_rounded, residual_ordering, round_binary_magnitude,
     };
+
+    #[test]
+    fn high_zero_padding_preserves_zero_and_the_smallest_subnormal() {
+        for (words, bits) in [([0, 0, 0], 0), ([1, 0, 0], 1)] {
+            for len in 1..=words.len() {
+                assert_eq!(
+                    round_binary_magnitude(&words[..len], -1074).map(f64::to_bits),
+                    Some(bits)
+                );
+            }
+        }
+    }
 
     #[test]
     fn product_comparison_preserves_tiny_residuals_and_const_evaluation() {

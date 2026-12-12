@@ -667,6 +667,16 @@ impl<const D: usize> Matrix<D> {
     /// absolute row prefix rounds to infinity.
     #[inline]
     pub const fn norm_inf(&self) -> Result<f64, LaError> {
+        match self.ordinary_norm_inf() {
+            Some(norm) => Ok(norm),
+            None => scaled_norm_inf(&self.rows, 1.0, ArithmeticOperation::MatrixInfinityNorm),
+        }
+    }
+
+    /// Return the ordinary row maximum only when exact summation is unnecessary.
+    /// Callers that need a scale can then apply it before the single rounding.
+    #[inline]
+    const fn ordinary_norm_inf(&self) -> Option<f64> {
         let mut max_row_sum: f64 = 0.0;
 
         let mut r = 0;
@@ -688,9 +698,9 @@ impl<const D: usize> Matrix<D> {
         // overflowing prefix remains +∞ through the final maximum.
         if max_row_sum >= UPPER_BINADE {
             cold_path();
-            return scaled_norm_inf(&self.rows, 1.0, ArithmeticOperation::MatrixInfinityNorm);
+            return None;
         }
-        Ok(max_row_sum)
+        Some(max_row_sum)
     }
 
     /// Returns `true` if the matrix is approximately symmetric within a relative tolerance.
@@ -713,6 +723,8 @@ impl<const D: usize> Matrix<D> {
     /// [`LaError::InvalidTolerance`].
     ///
     /// # Overflow handling
+    /// If a row sum or the scaled tolerance reaches `2^1023`, the check
+    /// scales and sums the absolute entries exactly before rounding once.
     /// A finite matrix can return [`LaError::NonFinite`] with matrix coordinates
     /// if computing the scaled symmetry tolerance overflows to NaN or infinity.
     /// If both stored entries are finite but their difference overflows to ±∞,
@@ -947,7 +959,7 @@ impl<const D: usize> Matrix<D> {
             return Ok(rel_tol);
         }
 
-        if let Ok(norm) = self.norm_inf() {
+        if let Some(norm) = self.ordinary_norm_inf() {
             let scale = if norm > 1.0 { norm } else { 1.0 };
             let eps = rel_tol * scale;
             if eps < UPPER_BINADE {
@@ -955,8 +967,8 @@ impl<const D: usize> Matrix<D> {
             }
         }
 
-        // An overflowing norm may have a finite scaled value. Evaluate each
-        // scaled sum before rounding so a rounded prefix cannot decide range.
+        // Rounding a large norm before scaling can shift the threshold by
+        // one ulp or overflow even when the scaled sum is finite.
         let scaled = scaled_norm_inf(&self.rows, rel_tol, ArithmeticOperation::SymmetryCheck)?;
         Ok(rel_tol.max(scaled))
     }
@@ -1318,7 +1330,7 @@ impl<const D: usize> Matrix<D> {
                 i += 1;
             }
             let coefficient = if D == 3 { ERR_COEFF_3 } else { ERR_COEFF_4 };
-            return match Self::certified_error_bound(
+            return match Self::roundoff_bound(
                 coefficient,
                 FilterArithmetic::<true> {
                     value: determinant.abs(),
@@ -1414,7 +1426,7 @@ impl<const D: usize> Matrix<D> {
                     product_1.value.abs(),
                 );
                 permanent.underflow_safe &= product_0.underflow_safe && product_1.underflow_safe;
-                Self::certified_error_bound(ERR_COEFF_2, permanent)
+                Self::roundoff_bound(ERR_COEFF_2, permanent)
             }
             3 => {
                 let r = &self.rows;
@@ -1423,7 +1435,7 @@ impl<const D: usize> Matrix<D> {
                     [r[1][0], r[1][1], r[1][2]],
                     [r[2][0], r[2][1], r[2][2]],
                 );
-                Self::certified_error_bound(ERR_COEFF_3, permanent)
+                Self::roundoff_bound(ERR_COEFF_3, permanent)
             }
             4 => self.det4_errbound::<TRACK_UNDERFLOW>(),
             _ => {
@@ -1436,7 +1448,7 @@ impl<const D: usize> Matrix<D> {
     /// Compute the D=4 determinant error bound after the dimension dispatch.
     const fn det4_errbound<const TRACK_UNDERFLOW: bool>(&self) -> Result<Option<f64>, LaError> {
         if !TRACK_UNDERFLOW && let Some(input) = Det4SharedMinorInput::try_new(self) {
-            return Self::certified_error_bound(
+            return Self::roundoff_bound(
                 ERR_COEFF_4,
                 FilterArithmetic::<TRACK_UNDERFLOW> {
                     value: Self::det4_dense_abs_permanent_elements(input),
@@ -1503,7 +1515,7 @@ impl<const D: usize> Matrix<D> {
             );
             permanent.underflow_safe &= prior_safe;
         }
-        Self::certified_error_bound(ERR_COEFF_4, permanent)
+        Self::roundoff_bound(ERR_COEFF_4, permanent)
     }
 
     /// Evaluate a 3×3 determinant expansion with a guarded sparse fallback.
@@ -1652,7 +1664,7 @@ impl<const D: usize> Matrix<D> {
 
     /// Finish a determinant error bound only when its full arithmetic tree is
     /// outside the gradual-underflow regime.
-    const fn certified_error_bound<const TRACK_UNDERFLOW: bool>(
+    const fn roundoff_bound<const TRACK_UNDERFLOW: bool>(
         coefficient: f64,
         permanent: FilterArithmetic<TRACK_UNDERFLOW>,
     ) -> Result<Option<f64>, LaError> {
@@ -2748,6 +2760,28 @@ mod tests {
         assert_eq!(expected_epsilon.to_bits(), 2);
         assert_eq!(matrix.first_asymmetry(tolerance), Ok(None));
         assert_eq!(matrix.is_symmetric(tolerance), Ok(true));
+    }
+
+    #[test]
+    fn symmetry_epsilon_scales_before_rounding_a_finite_upper_binade_sum() {
+        let high = f64::from_bits(2046_u64 << 52); // 2^1023
+        let unit = f64::from_bits(1993_u64 << 52); // 2^970
+        let tolerance = Tolerance::try_new(0.75).unwrap();
+        // The exact norm high + 3 units rounds to high + 4 units. Scaling the
+        // exact sum first leaves 2.25 units above 0.75 * high, rounding to 2.
+        let threshold = 2.0_f64.mul_add(unit, 0.75 * high);
+        for (difference, expected) in [(threshold, None), (threshold.next_up(), Some((1, 2)))] {
+            let matrix = Matrix::try_from_rows([
+                [high, unit, 2.0 * unit],
+                [unit, 0.0, difference],
+                [2.0 * unit, 0.0, 0.0],
+            ])
+            .unwrap();
+            assert_eq!(matrix.norm_inf(), Ok(4.0_f64.mul_add(unit, high)));
+            assert_eq!(matrix.symmetry_epsilon(tolerance), Ok(threshold));
+            assert_eq!(matrix.first_asymmetry(tolerance), Ok(expected));
+            assert_eq!(matrix.is_symmetric(tolerance), Ok(expected.is_none()));
+        }
     }
 
     #[test]

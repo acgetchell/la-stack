@@ -223,6 +223,21 @@ fn d0_exact_strict_and_rounded_outputs_follow_empty_product_conventions() {
 }
 
 #[test]
+fn exact_cancellation_of_overflowing_products_rounds_to_positive_zero() {
+    // Equal rows cancel exactly, although neither MAX² product fits in f64.
+    let matrix = Matrix::try_from_rows([[f64::MAX, -f64::MAX]; 2]).unwrap();
+    assert_eq!(matrix.det_sign_exact(), DeterminantSign::Zero);
+    assert_eq!(
+        matrix.det_exact_f64().map(f64::to_bits),
+        Ok(POSITIVE_ZERO_BITS)
+    );
+    assert_eq!(
+        matrix.det_exact_rounded_f64().map(f64::to_bits),
+        Ok(POSITIVE_ZERO_BITS)
+    );
+}
+
+#[test]
 fn overflow_midpoint_classification_is_symmetric_and_bit_exact() {
     for negative in [false, true] {
         let below = determinant_near_overflow(BELOW_OVERFLOW_MIDPOINT_INCREMENT, negative);
