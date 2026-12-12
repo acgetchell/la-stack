@@ -16,21 +16,43 @@
 //! explains how these identities apply to canonical rational inputs.
 
 use std::array::from_fn;
+use std::mem::take;
 
 use num_bigint::{BigInt, Sign};
+use num_integer::Integer;
 use num_rational::BigRational;
-use num_traits::{One, Zero};
+use num_traits::{One, ToPrimitive, Zero};
 
 use crate::exact::{det_big_int, solve_big_int};
-use crate::{DeterminantSign, LaError, NonFiniteLocation, NonFiniteOrigin, VectorOperand};
+use crate::{DeterminantSign, LaError, NonFiniteLocation, NonFiniteOrigin, Operand};
 
 /// Exact rational square matrix with compile-time dimension `D`.
+///
+/// Requires the `exact` Cargo feature.
 ///
 /// Construction validates that every denominator is non-zero and canonicalizes
 /// every entry to lowest terms with a positive denominator. The private storage
 /// then carries those invariants, so determinant and solve methods do not repeat
-/// input validation. Unlike [`crate::Matrix`], entries are already exact rational
-/// values rather than finite binary64 values interpreted exactly.
+/// input validation. Use this type when converting to [`crate::Matrix`] would
+/// lose information before solving the system.
+///
+/// # Examples
+/// Use [`Self::solve`] with an exact coefficient of one third.
+///
+/// ```
+/// use la_stack::prelude::*;
+///
+/// # fn main() -> Result<(), LaError> {
+/// let third = BigRational::new(1.into(), 3.into());
+/// let a = RationalMatrix::try_from_rows([[third]])?;
+/// let b = RationalVector::try_new([BigRational::from_integer(1.into())])?;
+/// let x = a.solve(&b)?;
+/// assert_eq!(x.get(0), Some(&BigRational::from_integer(3.into())));
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Construction
 ///
 /// Direct field construction is intentionally unavailable:
 ///
@@ -49,6 +71,8 @@ pub struct RationalMatrix<const D: usize> {
 
 /// Exact rational vector with compile-time dimension `D`.
 ///
+/// Requires the `exact` Cargo feature.
+///
 /// Construction validates that every denominator is non-zero and canonicalizes
 /// every entry to lowest terms with a positive denominator. Solutions returned
 /// by [`RationalMatrix::solve`] and [`crate::Matrix::solve_exact`] also use this
@@ -58,10 +82,38 @@ pub struct RationalMatrix<const D: usize> {
 /// must remain exact, or [`to_rounded_f64`](crate::ExactF64Conversion::to_rounded_f64)
 /// to opt into round-to-nearest, ties-to-even. Both conversions reject results
 /// that cannot be rounded to finite binary64 values.
+///
+/// # Examples
+/// ```
+/// use la_stack::prelude::*;
+///
+/// # fn main() -> Result<(), LaError> {
+/// let x = RationalVector::try_new([BigRational::new(1.into(), 3.into())])?;
+/// assert!(x.try_to_f64().is_err_and(|err| err.requires_rounding()));
+/// assert_eq!(x.to_rounded_f64()?.into_array(), [1.0 / 3.0]);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Raw entries must pass through [`Self::try_new`] or [`Self::try_from_fn`].
+///
+/// ```compile_fail,E0451
+/// use la_stack::{BigRational, RationalVector};
+///
+/// let invalid = BigRational::new_raw(1.into(), 0.into());
+/// let _ = RationalVector::<1> { data: [invalid] };
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[must_use]
 pub struct RationalVector<const D: usize> {
     data: [BigRational; D],
+}
+
+/// Source row for each nonzero pivot, paired with the substitution direction
+/// established by the first (upper) or last (lower) nonzero in every row.
+enum TriangularOrder<const D: usize> {
+    Upper([usize; D]),
+    Lower([usize; D]),
 }
 
 impl<const D: usize> RationalMatrix<D> {
@@ -98,17 +150,16 @@ impl<const D: usize> RationalMatrix<D> {
     /// # Errors
     /// Returns [`LaError::NonFinite`] at the first matrix cell whose raw
     /// rational denominator is zero.
-    pub fn try_from_rows(rows: [[BigRational; D]; D]) -> Result<Self, LaError> {
-        for (row_index, row) in rows.iter().enumerate() {
-            for (col_index, value) in row.iter().enumerate() {
-                if value.denom().sign() == Sign::NoSign {
-                    return Err(LaError::non_finite_input_matrix(row_index, col_index));
-                }
+    pub fn try_from_rows(mut rows: [[BigRational; D]; D]) -> Result<Self, LaError> {
+        for (row, entries) in rows.iter_mut().enumerate() {
+            for (col, value) in entries.iter_mut().enumerate() {
+                *value = try_canonicalize_rational(
+                    take(value),
+                    NonFiniteLocation::MatrixCell { row, col },
+                )?;
             }
         }
-        Ok(Self {
-            rows: rows.map(|row| row.map(canonicalize_rational)),
-        })
+        Ok(Self { rows })
     }
 
     /// Try to create an exact matrix by evaluating a function at every cell.
@@ -141,9 +192,10 @@ impl<const D: usize> RationalMatrix<D> {
     }
 
     /// Return the all-zero exact matrix.
-    pub fn zero() -> Self {
+    #[inline]
+    pub const fn zero() -> Self {
         Self {
-            rows: from_fn(|_| from_fn(|_| BigRational::from_integer(BigInt::from(0)))),
+            rows: const { [RationalVector::<D>::ZERO_ENTRIES; D] },
         }
     }
 
@@ -160,13 +212,25 @@ impl<const D: usize> RationalMatrix<D> {
     }
 
     /// Borrow one entry, returning `None` for an out-of-bounds index.
+    ///
+    /// A live entry prevents mutation through [`Self::set`]. Use
+    /// `matrix.get(row, col).cloned()` to keep an independent copy of one entry.
+    ///
+    /// # Examples
+    /// ```compile_fail,E0502
+    /// use la_stack::{BigRational, RationalMatrix};
+    ///
+    /// let mut matrix = RationalMatrix::<1>::zero();
+    /// let entry = matrix.get(0, 0);
+    /// assert!(matrix.set(0, 0, BigRational::ONE).is_ok());
+    /// assert_eq!(entry, Some(&BigRational::ZERO));
+    /// ```
     #[must_use]
     pub fn get(&self, row: usize, col: usize) -> Option<&BigRational> {
         self.rows.get(row)?.get(col)
     }
 
-    /// Replace one exact entry while preserving the canonical non-zero-
-    /// denominator invariant.
+    /// Replace one entry and reduce it to lowest terms with a positive denominator.
     ///
     /// As with [`try_from_rows`](Self::try_from_rows), non-reduced values and
     /// negative denominators are accepted and canonicalized. Rejected indices
@@ -201,23 +265,22 @@ impl<const D: usize> RationalMatrix<D> {
     /// Returns [`LaError::IndexOutOfBounds`] when `(row, col)` lies outside the
     /// matrix, or [`LaError::NonFinite`] when `value` has a raw zero
     /// denominator.
+    #[inline]
     pub fn set(&mut self, row: usize, col: usize, value: BigRational) -> Result<(), LaError> {
         if row >= D || col >= D {
             return Err(LaError::index_out_of_bounds(row, col, D));
         }
-        if value.denom().sign() == Sign::NoSign {
-            return Err(LaError::non_finite_input_matrix(row, col));
-        }
-        self.rows[row][col] = canonicalize_rational(value);
+        self.rows[row][col] =
+            try_canonicalize_rational(value, NonFiniteLocation::MatrixCell { row, col })?;
         Ok(())
     }
 
-    /// Return the provably exact determinant sign.
+    /// Return the exact [`DeterminantSign`] of the rational matrix.
     ///
-    /// This path clears denominators and reads the sign of the resulting
-    /// integer determinant. It does not construct a rational determinant.
-    /// For D=0, the empty-product determinant has positive sign.
-    /// Use [`det`](Self::det) when the determinant value is also needed.
+    /// Multiplying each row by a positive common denominator preserves the
+    /// sign, so the integer determinant suffices. For D = 0, the empty product
+    /// is one and the sign is [`DeterminantSign::Positive`].
+    /// Use [`Self::det`] when you also need the rational value.
     ///
     /// # Examples
     /// ```
@@ -235,11 +298,7 @@ impl<const D: usize> RationalMatrix<D> {
     /// ```
     pub fn det_sign(&self) -> DeterminantSign {
         let (integer_rows, _) = self.integer_rows();
-        match det_big_int(integer_rows).sign() {
-            Sign::Minus => DeterminantSign::Negative,
-            Sign::NoSign => DeterminantSign::Zero,
-            Sign::Plus => DeterminantSign::Positive,
-        }
+        DeterminantSign::from_integer_sign(det_big_int(integer_rows).sign())
     }
 
     /// Return the exact determinant.
@@ -304,8 +363,8 @@ impl<const D: usize> RationalMatrix<D> {
     /// ```
     ///
     /// # Errors
-    /// Returns [`LaError::Singular`] with exact-singularity metadata when a
-    /// pivot column contains no non-zero entry.
+    /// Returns [`LaError::Singular`] with [`crate::SingularityReason::Exact`]
+    /// when no nonzero pivot remains in a column during exact elimination.
     pub fn solve(&self, rhs: &RationalVector<D>) -> Result<RationalVector<D>, LaError> {
         if let Some(solution) = self.solve_triangular(rhs) {
             return Ok(solution);
@@ -328,15 +387,23 @@ impl<const D: usize> RationalMatrix<D> {
     ///
     /// D distinct indices in 0..D cover every column; no matrix copy is needed.
     /// Dense inputs reject at the second repeated edge column.
-    fn triangular_row_order(&self, upper: bool) -> Option<[usize; D]> {
+    fn triangular_order(&self) -> Option<TriangularOrder<D>> {
+        self.order_by_pivot(|row| row.iter().position(|entry| !entry.is_zero()))
+            .map(TriangularOrder::Upper)
+            .or_else(|| {
+                self.order_by_pivot(|row| row.iter().rposition(|entry| !entry.is_zero()))
+                    .map(TriangularOrder::Lower)
+            })
+    }
+
+    fn order_by_pivot(
+        &self,
+        pivot: impl Fn(&[BigRational; D]) -> Option<usize>,
+    ) -> Option<[usize; D]> {
         let mut order = [0; D];
         let mut occupied = [false; D];
         for (row, entries) in self.rows.iter().enumerate() {
-            let column = if upper {
-                entries.iter().position(|entry| !entry.is_zero())
-            } else {
-                entries.iter().rposition(|entry| !entry.is_zero())
-            }?;
+            let column = pivot(entries)?;
             if occupied[column] {
                 return None;
             }
@@ -354,17 +421,18 @@ impl<const D: usize> RationalMatrix<D> {
     /// components are always canonical. Failed recognition returns to Bareiss,
     /// preserving its singular pivot metadata.
     fn solve_triangular(&self, rhs: &RationalVector<D>) -> Option<RationalVector<D>> {
-        let (order, upper) = self
-            .triangular_row_order(true)
-            .map(|order| (order, true))
-            .or_else(|| self.triangular_row_order(false).map(|order| (order, false)))?;
-        let mut solution: [BigRational; D] = from_fn(|_| BigRational::zero());
+        let order = self.triangular_order()?;
+        let mut solution = RationalVector::<D>::ZERO_ENTRIES;
         for step in 0..D {
-            let column = if upper { D - 1 - step } else { step };
-            let row = order[column];
+            let (row, column, known) = match &order {
+                TriangularOrder::Upper(rows) => {
+                    let column = D - 1 - step;
+                    (rows[column], column, column + 1..D)
+                }
+                TriangularOrder::Lower(rows) => (rows[step], step, 0..step),
+            };
             let mut numerator = rhs.data[row].numer().clone();
             let mut denominator = rhs.data[row].denom().clone();
-            let known = if upper { column + 1..D } else { 0..column };
             for (coefficient, component) in
                 self.rows[row][known.clone()].iter().zip(&solution[known])
             {
@@ -397,6 +465,9 @@ impl<const D: usize> RationalMatrix<D> {
 }
 
 impl<const D: usize> RationalVector<D> {
+    /// Precompute the full array for vectors, matrix rows and triangular solves.
+    const ZERO_ENTRIES: [BigRational; D] = [BigRational::ZERO; D];
+
     /// Wrap values produced by `BigRational` arithmetic, which preserves the
     /// canonical representation established at public input boundaries.
     pub(crate) const fn from_canonical_array(data: [BigRational; D]) -> Self {
@@ -425,15 +496,12 @@ impl<const D: usize> RationalVector<D> {
     /// # Errors
     /// Returns [`LaError::NonFinite`] at the first vector entry whose raw
     /// rational denominator is zero.
-    pub fn try_new(data: [BigRational; D]) -> Result<Self, LaError> {
-        for (index, value) in data.iter().enumerate() {
-            if value.denom().sign() == Sign::NoSign {
-                return Err(LaError::non_finite_input_vector(index));
-            }
+    pub fn try_new(mut data: [BigRational; D]) -> Result<Self, LaError> {
+        for (index, value) in data.iter_mut().enumerate() {
+            *value =
+                try_canonicalize_rational(take(value), NonFiniteLocation::VectorEntry { index })?;
         }
-        Ok(Self {
-            data: data.map(canonicalize_rational),
-        })
+        Ok(Self { data })
     }
 
     /// Try to create an exact vector by evaluating a function at every index.
@@ -464,9 +532,10 @@ impl<const D: usize> RationalVector<D> {
     }
 
     /// Return the all-zero exact vector.
-    pub fn zero() -> Self {
+    #[inline]
+    pub const fn zero() -> Self {
         Self {
-            data: from_fn(|_| BigRational::from_integer(BigInt::from(0))),
+            data: Self::ZERO_ENTRIES,
         }
     }
 
@@ -503,11 +572,7 @@ impl<const D: usize> RationalVector<D> {
     /// ```
     #[must_use]
     pub fn dot(&self, rhs: &Self) -> BigRational {
-        self.data
-            .iter()
-            .zip(&rhs.data)
-            .map(|(left, right)| left * right)
-            .sum()
+        dot_products(self.data.iter().zip(&rhs.data))
     }
 
     /// Consume the vector and return its exact backing array.
@@ -560,7 +625,7 @@ pub fn rational_dot(left: &[BigRational], right: &[BigRational]) -> Result<BigRa
             right: right.len(),
         });
     }
-    for (values, operand) in [(left, VectorOperand::Left), (right, VectorOperand::Right)] {
+    for (values, operand) in [(left, Operand::Left), (right, Operand::Right)] {
         for (index, value) in values.iter().enumerate() {
             if value.denom().is_zero() {
                 return Err(LaError::NonFinite {
@@ -570,25 +635,61 @@ pub fn rational_dot(left: &[BigRational], right: &[BigRational]) -> Result<BigRa
             }
         }
     }
-    Ok(left
-        .iter()
-        .zip(right)
-        .map(|(left, right)| {
-            BigRational::new(left.numer() * right.numer(), left.denom() * right.denom())
-        })
-        .sum())
+    Ok(dot_products(left.iter().zip(right)))
 }
 
-/// Reduce one validated rational and make its denominator positive before
-/// publishing it through the exact-input storage types.
-pub(crate) fn canonicalize_rational(value: BigRational) -> BigRational {
+/// Both callers establish equal lengths and nonzero denominators before
+/// pairing the operands. Reduce the borrowed integer products once, even
+/// for raw quotients with negative denominators.
+fn dot_products<'a>(
+    pairs: impl Iterator<Item = (&'a BigRational, &'a BigRational)>,
+) -> BigRational {
+    let mut sum = BigRational::ZERO;
+    for (left, right) in pairs {
+        if left.is_zero() || right.is_zero() {
+            continue;
+        }
+        let product = BigRational::new(left.numer() * right.numer(), left.denom() * right.denom());
+        sum = if sum.is_zero() {
+            product
+        } else if sum.is_integer() && product.is_integer() {
+            BigRational::from_integer(sum.into_raw().0 + product.into_raw().0)
+        } else {
+            // Consuming addition reuses the owned numerator and denominator
+            // when the two denominators differ.
+            sum + product
+        };
+    }
+    sum
+}
+
+/// Parse a possibly raw quotient into a reduced value with positive denominator.
+/// Reject a zero denominator before calling `BigRational::new`, which would panic.
+#[inline]
+pub(crate) fn try_canonicalize_rational(
+    value: BigRational,
+    location: NonFiniteLocation,
+) -> Result<BigRational, LaError> {
+    if value.denom().is_zero() {
+        return Err(LaError::NonFinite {
+            location,
+            origin: NonFiniteOrigin::Input,
+        });
+    }
+    // A unit numerator or denominator proves coprimality. A negative
+    // denominator still needs sign normalization, including for ±1/n.
+    if value.denom().is_one()
+        || (value.denom().sign() == Sign::Plus && value.numer().magnitude().is_one())
+    {
+        return Ok(value);
+    }
     let (numerator, denominator) = value.into_raw();
-    BigRational::new(numerator, denominator)
+    Ok(BigRational::new(numerator, denominator))
 }
 
 /// Return the least common multiple of canonical positive denominators.
 fn common_denominator<'a>(values: impl Iterator<Item = &'a BigRational>) -> BigInt {
-    values.fold(BigInt::from(1), |scale, value| {
+    values.fold(BigInt::ONE, |scale, value| {
         least_common_multiple(scale, value.denom())
     })
 }
@@ -597,14 +698,19 @@ fn common_denominator<'a>(values: impl Iterator<Item = &'a BigRational>) -> BigI
 ///
 /// Matrix and vector construction already prove that the denominator is positive.
 fn integer_at_scale(value: &BigRational, scale: &BigInt) -> BigInt {
-    value.numer() * (scale / value.denom())
+    // Canonical integers, including zero, have denominator one.
+    if value.is_integer() {
+        value.numer() * scale
+    } else {
+        value.numer() * (scale / value.denom())
+    }
 }
 
 /// Return the positive least common multiple of two positive integers.
 ///
-/// `lcm(a, b) = (a / gcd(a, b)) × b`; dividing before multiplying avoids
-/// forming the larger intermediate `a × b`. The resulting positive scale
-/// clears both denominators without changing determinant sign.
+/// The positive scale clears both denominators without changing the sign
+/// of the determinant. Both paths use [`Integer::lcm`] to divide out the
+/// common factor before multiplying.
 fn least_common_multiple(lhs: BigInt, rhs: &BigInt) -> BigInt {
     // Integer entries and repeated denominators leave the current scale unchanged.
     if rhs.is_one() || lhs == *rhs {
@@ -614,19 +720,12 @@ fn least_common_multiple(lhs: BigInt, rhs: &BigInt) -> BigInt {
     if lhs.is_one() {
         return rhs.clone();
     }
-    let gcd = greatest_common_divisor(lhs.clone(), rhs.clone());
-    (lhs / gcd) * rhs
-}
-
-/// Euclidean greatest common divisor for positive integers.
-fn greatest_common_divisor(mut lhs: BigInt, mut rhs: BigInt) -> BigInt {
-    let zero = BigInt::from(0);
-    while rhs != zero {
-        let remainder = &lhs % &rhs;
-        lhs = rhs;
-        rhs = remainder;
+    // The LCM of two u64 values fits in u128 even when they are coprime.
+    // Use the primitive implementation to avoid allocating BigInt workspace.
+    match (lhs.to_u64(), rhs.to_u64()) {
+        (Some(a), Some(b)) => BigInt::from(u128::from(a).lcm(&u128::from(b))),
+        _ => lhs.lcm(rhs),
     }
-    lhs
 }
 
 #[cfg(test)]
@@ -634,13 +733,34 @@ mod tests {
     use pastey::paste;
 
     use super::*;
-    use crate::{
-        ExactF64Conversion, NonFiniteLocation, NonFiniteOrigin, SingularityReason,
-        UnrepresentableReason,
-    };
+    use crate::{ExactF64Conversion, SingularityReason, UnrepresentableReason};
 
     fn ratio(numerator: i64, denominator: i64) -> BigRational {
         BigRational::new(BigInt::from(numerator), BigInt::from(denominator))
+    }
+
+    #[test]
+    fn const_zero_constructors_store_canonical_entries() {
+        const MATRIX: RationalMatrix<2> = RationalMatrix::zero();
+        const VECTOR: RationalVector<2> = RationalVector::zero();
+        for entry in MATRIX.as_rows().iter().flatten().chain(VECTOR.as_array()) {
+            assert_eq!(entry.numer(), &BigInt::ZERO);
+            assert_eq!(entry.denom(), &BigInt::ONE);
+        }
+    }
+
+    #[test]
+    fn row_scale_crosses_primitive_widths_without_truncation() {
+        // These three consecutive integers are pairwise coprime because
+        // the outer two are odd. The first LCM needs 128 bits, the next 192.
+        let a = BigInt::from(u64::MAX);
+        let b = &a - 1_u8;
+        let c = &a - 2_u8;
+        let ab = least_common_multiple(a.clone(), &b);
+        assert_eq!(ab, a * b);
+        let abc = least_common_multiple(ab.clone(), &c);
+        assert_eq!(abc, &ab * &c);
+        assert_eq!(least_common_multiple(c, &ab), abc);
     }
 
     #[test]
@@ -697,6 +817,22 @@ mod tests {
         assert_eq!(matrix.as_rows()[0][0], ratio(-3, 4));
         assert_eq!(matrix.as_rows()[1][0], ratio(1, 2));
         assert_eq!(matrix.as_rows()[1][1], ratio(2, 3));
+    }
+
+    #[test]
+    fn unit_factors_still_require_a_positive_denominator() {
+        for (n, d, expected) in [
+            (1, 3, ratio(1, 3)),
+            (-1, 3, ratio(-1, 3)),
+            (1, -3, ratio(-1, 3)),
+            (-1, -3, ratio(1, 3)),
+            (3, -1, ratio(-3, 1)),
+            (3, 1, ratio(3, 1)),
+        ] {
+            let raw = BigRational::new_raw(n.into(), d.into());
+            let [value] = RationalVector::try_new([raw]).unwrap().into_array();
+            assert_eq!(value.into_raw(), expected.into_raw());
+        }
     }
 
     #[test]
@@ -804,6 +940,52 @@ mod tests {
     }
 
     #[test]
+    fn triangular_order_uses_the_matching_edge_and_rejects_repeated_pivots() {
+        let matrix = |rows: [[i64; 3]; 3]| {
+            RationalMatrix::try_from_rows(rows.map(|row| row.map(|v| ratio(v, 1)))).unwrap()
+        };
+        let upper = matrix([[0, 0, 2], [1, 3, 0], [0, 4, 5]]);
+        let lower = matrix([[1, 3, 0], [0, 4, 5], [2, 0, 0]]);
+        let dense = matrix([[1, 1, 1], [1, 2, 1], [1, 1, 2]]);
+        assert!(matches!(
+            upper.triangular_order(),
+            Some(TriangularOrder::Upper([1, 2, 0]))
+        ));
+        assert!(matches!(
+            lower.triangular_order(),
+            Some(TriangularOrder::Lower([2, 0, 1]))
+        ));
+        assert!(dense.triangular_order().is_none());
+    }
+
+    #[test]
+    fn generated_quotients_reject_the_first_invalid_location_after_generation() {
+        let mut visited = Vec::new();
+        let matrix = RationalMatrix::<2>::try_from_fn(|row, col| {
+            visited.push((row, col));
+            if row == 0 && col == 0 {
+                BigRational::new_raw(2.into(), (-4).into())
+            } else {
+                BigRational::new_raw(0.into(), 0.into())
+            }
+        });
+        assert_eq!(visited, [(0, 0), (0, 1), (1, 0), (1, 1)]);
+        assert_eq!(matrix, Err(LaError::non_finite_input_matrix(0, 1)));
+
+        let mut indices = Vec::new();
+        let vector = RationalVector::<3>::try_from_fn(|index| {
+            indices.push(index);
+            if index == 0 {
+                BigRational::ONE
+            } else {
+                BigRational::new_raw(0.into(), 0.into())
+            }
+        });
+        assert_eq!(indices, [0, 1, 2]);
+        assert_eq!(vector, Err(LaError::non_finite_input_vector(1)));
+    }
+
+    #[test]
     fn constructors_reject_raw_zero_denominators_with_locations() {
         let matrix_error = RationalMatrix::<1>::try_from_rows([[BigRational::new_raw(
             BigInt::from(1),
@@ -843,16 +1025,18 @@ mod tests {
                     .unwrap();
                     let original = matrix.clone();
 
-                    assert!(matches!(
-                        matrix.set($d, 0, ratio(1, 2)),
-                        Err(LaError::IndexOutOfBounds {
-                            row: $d,
-                            col: 0,
-                            dim: $d,
-                            ..
-                        })
-                    ));
-                    assert_eq!(matrix, original);
+                    let vector = RationalVector::try_new(matrix.as_rows()[0].clone()).unwrap();
+                    assert_eq!(vector.get(1), Some(&ratio(2, 1)));
+                    assert_eq!(vector.get($d), None);
+                    assert_eq!(matrix.get(0, 1), vector.get(1));
+                    for (row, col) in [($d, 0), (0, $d)] {
+                        assert_eq!(matrix.get(row, col), None);
+                        assert_eq!(
+                            matrix.set(row, col, ratio(1, 2)),
+                            Err(LaError::IndexOutOfBounds { row, col, dim: $d }),
+                        );
+                        assert_eq!(matrix, original);
+                    }
 
                     let zero_denominator =
                         BigRational::new_raw(BigInt::from(1), BigInt::from(0));

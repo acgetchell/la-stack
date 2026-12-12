@@ -3,25 +3,70 @@
 #![cfg(all(feature = "bench", feature = "exact"))]
 #![forbid(unsafe_code)]
 
+use core::array::from_fn;
+use std::error::Error;
+
+use pastey::paste;
+
+use la_stack::{ArithmeticOperation, BigRational, DeterminantSign, LaError, Matrix, Vector};
+
 #[path = "../benches/common/bench_utils.rs"]
 mod bench_utils;
+#[path = "../benches/common/canonical_conversion.rs"]
+mod canonical_conversion;
 #[path = "../benches/common/exact.rs"]
-pub mod exact_bench;
-
+mod exact_bench;
 #[path = "../benches/common/exact_diagnostics.rs"]
-pub mod exact_diagnostics;
+mod exact_diagnostics;
 #[path = "../benches/common/rational.rs"]
-pub mod rational_bench;
+mod rational_bench;
+#[path = "../benches/common/rational_oracle.rs"]
+mod rational_oracle;
+#[path = "../benches/common/structured_solve.rs"]
+mod structured_solve;
 
-#[path = "../benches/common/rational_solve.rs"]
-pub mod rational_solve;
+use canonical_conversion::{ConversionKind, canonical_conversion_input};
+use exact_bench::{
+    ExactBenchConfigError, ExactInput, I16Range, SplitMix64, ValidatedExactInput, baseline_input,
+    hilbert_input, large_entries_3x3_input, make_random_input_corpus, near_singular_3x3_input,
+    validate_exact_fixture, validated_baseline,
+};
+use exact_diagnostics::{
+    Det4Kind, EXPONENT_SPREADS, ExponentAxis, exact_det4_input, exponent_spread_input,
+};
+use rational_bench::{RationalInputKind, rational_input};
+
+#[test]
+fn rational_families_preserve_the_solution_across_component_widths() {
+    let solution = [
+        BigRational::new(1.into(), 2.into()),
+        BigRational::new(2.into(), 3.into()),
+    ];
+    for kind in RationalInputKind::ALL {
+        let input = rational_input::<2>(kind);
+        let rows = input.matrix().as_rows();
+        assert_eq!(
+            &rational_oracle::rational_matvec(rows, &solution),
+            input.rhs().as_array(),
+            "rational input family {}",
+            kind.name()
+        );
+        // The first diagonal entry is 5 times the first row's scale factor.
+        let scale = &rows[0][0] / BigRational::from_integer(5.into());
+        match kind {
+            RationalInputKind::Small => assert_eq!(scale, BigRational::ONE),
+            RationalInputKind::Wide256 => assert_eq!(scale.denom().bits(), 257),
+            RationalInputKind::Wide1024 => assert_eq!(scale.denom().bits(), 1025),
+        }
+    }
+}
 
 #[test]
 fn structured_rational_solve_fixtures_are_correct() {
     fn check<const D: usize>() {
-        for structure in rational_solve::Structure::ALL {
+        for structure in structured_solve::Structure::ALL {
             for dyadic in [false, true] {
-                let _ = rational_solve::solve_input::<D>(structure, dyadic);
+                let _ = structured_solve::solve_input::<D>(structure, dyadic);
             }
         }
     }
@@ -36,35 +81,11 @@ fn structured_rational_solve_fixtures_are_correct() {
     check::<8>();
 }
 
-use core::array::from_fn;
-use std::error::Error;
-
-use la_stack::{Matrix, Vector};
-use pastey::paste;
-
-use exact_bench::{
-    ExactBenchConfigError, ExactInput, I16Range, SplitMix64, ValidatedExactInput, hilbert_input,
-    large_entries_3x3_input, make_matrix_rows, make_random_input_corpus, make_vector_array,
-    near_singular_3x3_input, validate_exact_fixture, validate_f64_determinant_benchmarks,
-};
-use exact_diagnostics::{ConversionKind, Det4Kind, canonical_conversion_input, exact_det4_input};
-
-fn baseline_input<const D: usize>() -> ExactInput<D> {
-    let Ok(matrix) = Matrix::<D>::try_from_rows(make_matrix_rows::<D>()) else {
-        panic!("baseline benchmark matrix should be finite");
-    };
-    let Ok(rhs) = Vector::<D>::try_new(make_vector_array::<D>()) else {
-        panic!("baseline benchmark RHS should be finite");
-    };
-    ExactInput { matrix, rhs }
-}
-
 fn validate_baseline_and_random_corpus<const D: usize>() {
     for kind in ConversionKind::ALL {
         let _ = canonical_conversion_input::<D>(kind);
     }
-    let baseline = validate_exact_fixture(baseline_input::<D>());
-    validate_f64_determinant_benchmarks(&baseline);
+    let _ = validated_baseline::<D>();
     for input in make_random_input_corpus::<D>() {
         let _ = validate_exact_fixture(input);
     }
@@ -79,8 +100,6 @@ fn determinant_diagnostic_fixtures_are_correct() {
 
 #[test]
 fn determinant_exponent_spreads_preserve_exact_values() {
-    use exact_diagnostics::{EXPONENT_SPREADS, ExponentAxis, exponent_spread_input};
-
     fn check<const D: usize>() {
         for spread in EXPONENT_SPREADS {
             for axis in [ExponentAxis::Row, ExponentAxis::Column] {
@@ -97,11 +116,8 @@ fn determinant_exponent_spreads_preserve_exact_values() {
 /// Keep the filter-resolved control and typed non-finite fallback distinct.
 #[test]
 fn determinant_extreme_diagnostic_filter_paths_are_stable() {
-    use la_stack::{ArithmeticOperation, LaError};
-
     let mixed = exact_det4_input(Det4Kind::MixedExponents);
-    let estimate = mixed.det_direct_with_errbound().unwrap().unwrap();
-    assert!(estimate.determinant().abs() > estimate.absolute_error_bound());
+    assert_filter_sign(&mixed, Some(DeterminantSign::Positive));
 
     let large = exact_det4_input(Det4Kind::LargeEntries);
     assert_eq!(
@@ -112,14 +128,17 @@ fn determinant_extreme_diagnostic_filter_paths_are_stable() {
     );
 }
 
-/// Report whether `det_sign_exact` can certify this fixture through its direct filter.
-///
-/// Both a missing bound and a direct-path error select the exact fallback.
-fn fast_filter_is_conclusive<const D: usize>(input: ExactInput<D>) -> bool {
-    match input.matrix.det_direct_with_errbound() {
-        Ok(Some(estimate)) => estimate.determinant().abs() > estimate.absolute_error_bound(),
-        Ok(None) | Err(_) => false,
-    }
+/// These fixtures must publish a finite bound even when it cannot certify a sign.
+fn assert_filter_sign<const D: usize>(matrix: &Matrix<D>, expected: Option<DeterminantSign>) {
+    let estimate = matrix
+        .det_direct_with_errbound()
+        .unwrap()
+        .expect("missing fixture bound");
+    assert_eq!(
+        estimate.determinant().abs() > estimate.absolute_error_bound(),
+        expected.is_some()
+    );
+    assert_eq!(estimate.certified_nonzero_sign(), expected);
 }
 
 #[test]
@@ -215,20 +234,27 @@ gen_exact_benchmark_fixture_tests!(4);
 gen_exact_benchmark_fixture_tests!(5);
 
 macro_rules! gen_det_sign_exact_baseline_filter_path_tests {
-    ($d:literal, $expected:literal) => {
+    ($d:literal) => {
         paste! {
             #[test]
             fn [<det_sign_exact_baseline_filter_path_is_stable_ $d d>]() {
-                assert_eq!(fast_filter_is_conclusive(baseline_input::<$d>()), $expected);
+                assert_filter_sign(&baseline_input::<$d>().matrix, Some(DeterminantSign::Positive));
             }
         }
     };
 }
 
-gen_det_sign_exact_baseline_filter_path_tests!(2, true);
-gen_det_sign_exact_baseline_filter_path_tests!(3, true);
-gen_det_sign_exact_baseline_filter_path_tests!(4, true);
-gen_det_sign_exact_baseline_filter_path_tests!(5, false);
+gen_det_sign_exact_baseline_filter_path_tests!(2);
+gen_det_sign_exact_baseline_filter_path_tests!(3);
+gen_det_sign_exact_baseline_filter_path_tests!(4);
+
+#[test]
+fn det_sign_exact_baseline_filter_path_is_stable_5d() {
+    assert_eq!(
+        baseline_input::<5>().matrix.det_direct_with_errbound(),
+        Ok(None)
+    );
+}
 
 #[test]
 fn exact_adversarial_benchmark_fixtures_are_correct() {
@@ -241,10 +267,21 @@ fn exact_adversarial_benchmark_fixtures_are_correct() {
 
 #[test]
 fn det_sign_exact_adversarial_benchmark_filter_paths_are_stable() {
-    assert!(!fast_filter_is_conclusive(near_singular_3x3_input()));
-    assert!(!fast_filter_is_conclusive(large_entries_3x3_input()));
-    assert!(fast_filter_is_conclusive(hilbert_input::<4>()));
-    assert!(!fast_filter_is_conclusive(hilbert_input::<5>()));
+    assert_filter_sign(&near_singular_3x3_input().matrix, None);
+    assert_eq!(
+        large_entries_3x3_input().matrix.det_direct_with_errbound(),
+        Err(LaError::non_finite_computation_scalar(
+            ArithmeticOperation::DeterminantErrorBound,
+        )),
+    );
+    assert_filter_sign(
+        &hilbert_input::<4>().matrix,
+        Some(DeterminantSign::Positive),
+    );
+    assert_eq!(
+        hilbert_input::<5>().matrix.det_direct_with_errbound(),
+        Ok(None)
+    );
 }
 
 #[test]

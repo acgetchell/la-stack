@@ -111,12 +111,8 @@ fn common_prelude_supports_downstream_composition() -> Result<(), LaError> {
     };
     assert_abs_diff_eq!(estimate.determinant(), 1.0, epsilon = 0.0);
     assert!(estimate.absolute_error_bound() >= 0.0);
-    let dot_estimate: ScalarWithErrorBound = vector
-        .dot_with_errbound(&vector)?
-        .expect("ordinary vector inputs must have a certified dot bound");
-    assert_abs_diff_eq!(dot_estimate.estimate(), 5.0, epsilon = 0.0);
-    assert!(dot_estimate.lower_bound() <= 5.0);
-    assert!(dot_estimate.upper_bound() >= 5.0);
+    let sign: Option<la_stack::DeterminantSign> = estimate.certified_nonzero_sign();
+    assert_eq!(sign, Some(DeterminantSign::Positive));
 
     let lu: Lu<2> = matrix.lu(tolerance)?;
     let ldlt: Ldlt<2> = matrix.ldlt(tolerance)?;
@@ -132,13 +128,19 @@ fn common_prelude_supports_downstream_composition() -> Result<(), LaError> {
     assert_abs_diff_eq!(DEFAULT_SINGULAR_TOL.get(), 1e-12, epsilon = 0.0);
     assert_eq!(ArithmeticOperation::LuSolve.to_string(), "LU solve");
     assert_eq!(FactorizationKind::Lu.to_string(), "LU");
+    // Error categories stay available even when the producing API is gated.
+    assert_eq!(
+        PolynomialWork::TermProducts.to_string(),
+        "coefficient-pair products"
+    );
 
     assert_matches!(
-        LaError::invalid_tolerance(-1.0),
-        LaError::InvalidTolerance {
+        Tolerance::try_new(-1.0),
+        Err(LaError::InvalidTolerance {
+            value: -1.0,
             reason: InvalidToleranceReason::Negative,
             ..
-        }
+        })
     );
     assert_matches!(
         LaError::non_finite_input_vector(1),
@@ -200,6 +202,54 @@ fn common_prelude_supports_downstream_composition() -> Result<(), LaError> {
 }
 
 #[test]
+fn prelude_supports_certified_threshold_comparisons() -> Result<(), LaError> {
+    let vector = Vector::try_new([1.0, 2.0])?;
+    let dot: ScalarWithErrorBound = vector
+        .dot_with_errbound(&vector)?
+        .expect("ordinary vector inputs must have a certified dot bound");
+    assert_abs_diff_eq!(dot.estimate(), 5.0, epsilon = 0.0);
+    assert!(dot.lower_bound() <= 5.0);
+    assert!(dot.upper_bound() >= 5.0);
+    assert_eq!(dot.certified_greater_than(Interval::ONE), Some(true));
+    assert_eq!(dot.certified_greater_than(Interval::point(5.0)?), None);
+
+    let tiny = Vector::try_new([f64::MIN_POSITIVE])?;
+    let positive = tiny
+        .dot_with_errbound(&tiny)?
+        .and_then(|value| value.certified_greater_than(Interval::ZERO));
+    assert_eq!(positive, None);
+    Ok(())
+}
+
+#[test]
+fn determinant_sign_has_a_feature_independent_integer_encoding() {
+    assert_eq!(DeterminantSign::Negative.as_i8(), -1);
+    assert_eq!(DeterminantSign::Zero.as_i8(), 0);
+    assert_eq!(DeterminantSign::Positive.as_i8(), 1);
+}
+
+#[test]
+fn determinant_filter_is_const_and_feature_independent() {
+    const SIGN: Result<Option<DeterminantSign>, LaError> =
+        match Matrix::<4>::identity().det_direct_with_errbound() {
+            Ok(Some(estimate)) => Ok(estimate.certified_nonzero_sign()),
+            Ok(None) => Ok(None),
+            Err(error) => Err(error),
+        };
+    assert_eq!(SIGN, Ok(Some(DeterminantSign::Positive)));
+
+    // Equal rows can produce a *nonzero* rounded estimate. Its sign is unusable.
+    let e = 2.0_f64.powi(-27);
+    let row = [1.0 + e, 1.0 - e, 1.0];
+    let matrix = Matrix::try_from_rows([[1.0; 3], row, row]).unwrap();
+    let pair = matrix.det_direct_with_errbound().unwrap().unwrap();
+    assert_eq!(pair.determinant().to_bits(), (-2.0_f64.powi(-54)).to_bits());
+    assert_eq!(pair.certified_nonzero_sign(), None);
+    #[cfg(feature = "exact")]
+    assert_eq!(matrix.det_sign_exact(), DeterminantSign::Zero);
+}
+
+#[test]
 fn interval_error_categories_are_available_from_the_prelude() {
     assert_matches!(
         LaError::non_finite_input_interval_bound(IntervalBound::Lower),
@@ -212,10 +262,10 @@ fn interval_error_categories_are_available_from_the_prelude() {
         }
     );
     assert_matches!(
-        LaError::non_finite_input_interval_operand(IntervalOperand::Right),
+        LaError::non_finite_input_interval_operand(Operand::Right),
         LaError::NonFinite {
             location: NonFiniteLocation::IntervalOperand {
-                operand: IntervalOperand::Right,
+                operand: Operand::Right,
                 ..
             },
             ..
@@ -232,7 +282,51 @@ fn interval_error_categories_are_available_from_the_prelude() {
 
 #[cfg(feature = "exact")]
 #[test]
-fn exact_prelude_supports_downstream_composition() {
+fn rational_constructors_accept_mutably_borrowed_state() -> Result<(), LaError> {
+    let integer = |n: usize| BigRational::from_integer(n.into());
+    let mut cells = Vec::new();
+    let matrix = RationalMatrix::<2>::try_from_fn(|row, col| {
+        cells.push((row, col));
+        integer(cells.len())
+    })?;
+    assert_eq!(cells, [(0, 0), (0, 1), (1, 0), (1, 1)]);
+    assert_eq!(
+        matrix.as_rows(),
+        &[[integer(1), integer(2)], [integer(3), integer(4)]]
+    );
+
+    let mut indices = Vec::new();
+    let vector = RationalVector::<3>::try_from_fn(|index| {
+        indices.push(index);
+        integer(indices.len())
+    })?;
+    assert_eq!(indices, [0, 1, 2]);
+    assert_eq!(vector.as_array(), &[integer(1), integer(2), integer(3)]);
+    Ok(())
+}
+
+#[cfg(feature = "exact")]
+#[test]
+fn polynomial_accepts_a_single_pass_iterator() -> Result<(), LaError> {
+    let mut terms = vec![
+        (4, BigRational::from_integer(1.into())),
+        (4, BigRational::from_integer(2.into())),
+    ];
+    // The mutable borrow prevents cloning or restarting this iterator.
+    let input = core::iter::from_fn(|| terms.pop());
+    let polynomial = SparsePolynomial::try_from_terms(input)?;
+    assert_eq!(terms, []);
+    assert_eq!(polynomial.terms().len(), 1);
+    assert_eq!(
+        polynomial.leading_term(),
+        Some((4, &BigRational::from_integer(3.into())))
+    );
+    Ok(())
+}
+
+#[cfg(feature = "exact")]
+#[test]
+fn exact_prelude_supports_downstream_composition() -> Result<(), LaError> {
     let half = BigRational::new(BigInt::from(1), BigInt::from(2));
     let two = BigRational::from_integer(BigInt::from(2));
 
@@ -240,12 +334,19 @@ fn exact_prelude_supports_downstream_composition() {
     assert!(half.is_positive());
     assert_eq!(half.to_f64(), Some(0.5));
     assert_eq!(two.to_i64(), Some(2));
-    assert_eq!(DeterminantSign::Positive.as_i8(), 1);
-
-    let rational_matrix = RationalMatrix::<1>::try_from_rows([[half]]).unwrap();
-    let rational_rhs = RationalVector::<1>::try_new([two]).unwrap();
+    let third = BigRational::new(1.into(), 3.into());
     assert_eq!(
-        rational_matrix.solve(&rational_rhs).unwrap().into_array(),
+        third.try_to_f64(),
+        Err(LaError::unrepresentable(
+            None,
+            UnrepresentableReason::RequiresRounding
+        ))
+    );
+    assert_eq!(third.to_rounded_f64(), Ok(1.0 / 3.0));
+    let rational_matrix = RationalMatrix::<1>::try_from_rows([[half]])?;
+    let rational_rhs = RationalVector::<1>::try_new([two])?;
+    assert_eq!(
+        rational_matrix.solve(&rational_rhs)?.into_array(),
         [BigRational::from_integer(BigInt::from(4))]
     );
     let dispatched =
@@ -254,7 +355,7 @@ fn exact_prelude_supports_downstream_composition() {
             LaError,
         > {
             Ok(matrix.det_sign())
-        },)
-        .unwrap();
+        },)?;
     assert_eq!(dispatched, DeterminantSign::Zero);
+    Ok(())
 }

@@ -1,12 +1,11 @@
 #![forbid(unsafe_code)]
 
-//! Exact determinant sign for a near-singular 3×3 matrix.
+//! Determine the sign of a nearly singular 3×3 determinant.
 //!
-//! This example demonstrates `det_sign_exact()`, which uses adaptive-precision
-//! arithmetic to return the determinant sign exact for the stored binary64
-//! entries, even when f64 evaluation could give the wrong answer.
+//! [`Matrix::det_sign_exact`] resolves the sign for the stored binary64
+//! entries even when floating-point evaluation loses the sign.
 //!
-//! Run with: `cargo run --features exact --example exact_sign_3x3`
+//! Run `cargo run --locked --features exact --example exact_sign_3x3`.
 
 use la_stack::prelude::*;
 

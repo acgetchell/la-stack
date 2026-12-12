@@ -5,17 +5,15 @@
 
 use std::array::from_fn;
 
-use la_stack::{BigInt, BigRational, LaError, RationalMatrix, RationalVector};
-use num_traits::Zero;
 use pastey::paste;
-use proptest::{collection, prelude::*};
+use proptest::{array, prelude::*};
 
-#[path = "../benches/common/bench_utils.rs"]
-mod bench_utils;
+use la_stack::{BigInt, BigRational, LaError, RationalMatrix, RationalVector};
+
 #[path = "common/proptest_config.rs"]
 mod proptest_config;
 #[path = "../benches/common/rational_solve.rs"]
-pub mod rational_solve;
+mod rational_solve;
 
 use proptest_config::with_default_cases;
 use rational_solve::legacy_solve;
@@ -26,13 +24,10 @@ fn matvec<const D: usize>(rows: &[[BigRational; D]; D], x: &[BigRational; D]) ->
 
 fn check_solution<const D: usize>(rows: &[[BigRational; D]; D], expected: &[BigRational; D]) {
     let matrix = RationalMatrix::try_from_rows(rows.clone()).unwrap();
-    for x in [expected, &from_fn(|_| BigRational::zero())] {
+    for x in [expected, &from_fn(|_| BigRational::ZERO)] {
         let b = matvec(rows, x);
-        let reference = legacy_solve(
-            rows.clone().into_iter().map(Vec::from).collect(),
-            b.to_vec(),
-        )
-        .unwrap();
+        let reference =
+            legacy_solve(rows.iter().map(|row| row.to_vec()).collect(), b.to_vec()).unwrap();
         assert_eq!(reference, x);
         let rhs = RationalVector::try_new(b.clone()).unwrap();
         let solution = matrix.solve(&rhs).unwrap();
@@ -52,7 +47,7 @@ fn check_wide_and_fallback<const D: usize>() {
         let mut rows = from_fn(|row| {
             from_fn(|col| {
                 if (lower && col > row) || (!lower && col < row) {
-                    return BigRational::zero();
+                    return BigRational::ZERO;
                 }
                 let sign = if (row + col).is_multiple_of(2) { 1 } else { -1 };
                 BigRational::new(
@@ -92,18 +87,41 @@ fn check_singular<const D: usize>() {
         let mut rows: [[BigRational; D]; D] = from_fn(|row| {
             from_fn(|col| {
                 if row == col && row != pivot {
-                    BigRational::from_integer(1.into())
+                    BigRational::ONE
                 } else {
-                    BigRational::zero()
+                    BigRational::ZERO
                 }
             })
         });
-        for _ in 0..D {
-            let matrix = RationalMatrix::try_from_rows(rows.clone()).unwrap();
+        for rotation in 0..D {
+            let mut matrix = RationalMatrix::try_from_rows(rows.clone()).unwrap();
             assert_eq!(
                 matrix.solve(&RationalVector::zero()),
                 Err(LaError::singular_exact(pivot))
             );
+            assert_eq!(matrix.as_rows(), &rows);
+
+            // Repair the rotated zero row, then reject a replacement at
+            // the same cell. Check the stored fraction as well as the solve.
+            let row = (pivot + D - rotation) % D;
+            matrix
+                .set(row, pivot, BigRational::new_raw((-2).into(), (-4).into()))
+                .unwrap();
+            assert_eq!(
+                matrix.set(row, pivot, BigRational::new_raw(1.into(), 0.into())),
+                Err(LaError::non_finite_input_matrix(row, pivot))
+            );
+            assert_eq!(
+                matrix.as_rows()[row][pivot].clone().into_raw(),
+                (1.into(), 2.into())
+            );
+            let rhs = RationalVector::try_from_fn(|_| BigRational::ONE).unwrap();
+            let mut expected = from_fn(|_| BigRational::ONE);
+            expected[pivot] = BigRational::from_integer(2.into());
+            assert_eq!(matrix.solve(&rhs).unwrap().as_array(), &expected);
+
+            matrix.set(row, pivot, BigRational::ZERO).unwrap();
+            assert_eq!(matrix.as_rows(), &rows);
             rows.rotate_left(1);
         }
     }
@@ -125,26 +143,21 @@ fn check_singular<const D: usize>() {
 }
 
 fn check_random_triangular<const D: usize>(
-    entries: &[(i16, u8)],
-    components: &[(i16, u8)],
-    permutation_keys: &[u64],
+    entries: &[[(i16, u8); D]; D],
+    components: &[(i16, u8); D],
+    permutation_keys: &[u64; D],
     lower: bool,
 ) {
-    let expected = from_fn(|col| {
-        BigRational::new(
-            BigInt::from(components[col].0),
-            BigInt::from(components[col].1),
-        )
-    });
+    let expected = components.map(|(n, d)| BigRational::new(BigInt::from(n), BigInt::from(d)));
     let mut order: [usize; D] = from_fn(|row| row);
     order.sort_by_key(|&row| permutation_keys[row]);
     let rows = from_fn(|index| {
         let row = order[index];
         from_fn(|col| {
             if (lower && col > row) || (!lower && col < row) {
-                return BigRational::zero();
+                return BigRational::ZERO;
             }
-            let (mut numerator, denominator) = entries[row * D + col];
+            let (mut numerator, denominator) = entries[row][col];
             if row == col && numerator == 0 {
                 numerator = 1;
             }
@@ -167,9 +180,9 @@ macro_rules! dimension_tests {
                 #![proptest_config(with_default_cases(24))]
                 #[test]
                 fn [<permuted_triangular_ $d d>](
-                    entries in collection::vec((-9_i16..=9, 1_u8..=17), $d * $d),
-                    components in collection::vec((-9_i16..=9, 1_u8..=17), $d),
-                    permutation_keys in collection::vec(any::<u64>(), $d),
+                    entries in array::uniform(array::uniform((-9_i16..=9, 1_u8..=17))),
+                    components in array::uniform((-9_i16..=9, 1_u8..=17)),
+                    permutation_keys in any::<[u64; $d]>(),
                     lower in any::<bool>(),
                 ) {
                     check_random_triangular::<$d>(&entries, &components, &permutation_keys, lower);
@@ -188,6 +201,27 @@ dimension_tests!(5);
 dimension_tests!(6);
 dimension_tests!(7);
 dimension_tests!(8);
+
+#[test]
+fn bareiss_preserves_wide_pivots_across_consecutive_swaps() {
+    // The first row moves down one position at every pivot. Repeated
+    // leftmost and rightmost nonzeros rule out both triangular shortcuts.
+    let integer = |value: i32| BigRational::from_integer(value.into());
+    let mut rows = [
+        [0, 0, 0, 0, 11],
+        [1, 0, 0, 0, 1],
+        [2, -3, 0, 0, 0],
+        [0, 2, 5, 0, 0],
+        [0, 0, 3, 7, 0],
+    ]
+    .map(|row| row.map(integer));
+    rows[1][0] = BigRational::from_integer((BigInt::ONE << 256) + 1);
+    check_solution(&rows, &[1, -2, 3, -4, 5].map(integer));
+
+    // Expanding along the first row leaves a lower triangular minor.
+    let expected = &rows[1][0] * integer(11 * -3 * 5 * 7);
+    assert_eq!(RationalMatrix::try_from_rows(rows).unwrap().det(), expected);
+}
 
 #[test]
 fn rank_deficiency_with_nonzero_rows_preserves_pivot_metadata() {

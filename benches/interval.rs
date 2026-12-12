@@ -203,6 +203,7 @@ fn conclusive_lifted_7x7() -> Result<IntervalMatrix<7>, LaError> {
 }
 
 fn main() {
+    let mut criterion = Criterion::default().configure_from_args();
     let conclusive_4 =
         conclusive_lifted_4x4().or_abort("conclusive D=4 interval fixture construction");
     let inconclusive_4 =
@@ -229,7 +230,6 @@ fn main() {
         IntervalDeterminantSign::Negative,
     );
 
-    let mut criterion = Criterion::default().configure_from_args();
     scalar_benchmarks(&mut criterion);
     dimension_benchmarks::<3>(&mut criterion);
     dimension_benchmarks::<4>(&mut criterion);

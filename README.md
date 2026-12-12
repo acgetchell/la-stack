@@ -58,6 +58,8 @@ values and sparse polynomials use heap allocation.
 - `column_basis(&[[f64; C]; R], tolerance)` for rectangular column selection
   with explicit absolute tolerance and a provisional numerical rank;
   exact certification of the selected basis remains the caller's responsibility
+- `DeterminantWithErrorBound` for a closed-form estimate, its certified
+  absolute error bound, and a nonzero sign test through D=4
 - `gram_matrix(&[Vector<N>; M])` for allocation-free `Matrix<M>` construction
   from pairwise vector inner products, with bit-for-bit symmetry. Gram matrices
   encode lengths and angles and support simplex/facet volume calculations; see
@@ -136,8 +138,7 @@ fn main() -> Result<(), LaError> {
         [-1.0, 2.0, 0.0, 1.0, 6.0],
     ])?;
     let b = Vector::try_new([20.0, 13.0, 14.0, 20.0, 37.0])?;
-    let lu = a.lu(DEFAULT_SINGULAR_TOL)?;
-    let x = lu.solve(b)?;
+    let x = a.lu(DEFAULT_SINGULAR_TOL)?.solve(b)?;
 
     for (&actual, expected) in x.as_array().iter().zip([1.0, 2.0, 3.0, 4.0, 5.0]) {
         assert!((actual - expected).abs() <= 1e-12);
@@ -153,10 +154,12 @@ provide a certified solution error bound.
 
 - `bench`: repository-development gate used only by benchmark targets and
   benchmark-input tests; application crates should not enable it
-- `default`: no runtime dependencies; includes outward-rounded `Interval` and
-  `IntervalMatrix` APIs
-- `exact`: exact determinant signs, determinant values, and solves over stored
-  `f64` values or caller-supplied `BigRational` inputs
+- `default`: no runtime dependencies. Includes `DeterminantSign`, certified
+  nonzero determinant signs through D=4, vector error bounds, and
+  outward-rounded `Interval` and `IntervalMatrix` arithmetic
+- `exact`: automatic fallback for determinant signs, exact determinants and
+  solves over stored `f64` or caller-supplied `BigRational` inputs, rational
+  dot products, and bounded sparse polynomial determinants
 
 ### Run the repository examples
 
@@ -207,15 +210,16 @@ cases better served by broader linear-algebra libraries.
 
 ## 🧩 API at a glance
 
-Start with the capability you need; the [API reference][api-reference] lists
-the complete public surface, and the [worked examples][api-guide] show how
-to combine operations.
+Import [`la_stack::prelude::*`][api-prelude] for common types, functions, and
+traits. The [API reference][api-reference] lists the complete public surface,
+and the [worked examples][api-guide] show how to combine operations.
 
 | Capability | Main entry points |
 |---|---|
-| Certified dot, affine-difference, and determinant estimates | [`ScalarWithErrorBound`][api-scalar-bound], [`DeterminantWithErrorBound`][api-det-bound] |
+| Certified determinant bounds and nonzero signs through D=4 | [`Matrix::det_direct_with_errbound`][api-det-pair], [`DeterminantWithErrorBound`][api-det-bound] |
+| Certified dot and affine-difference estimates | [`ScalarWithErrorBound`][api-scalar-bound] |
 | Exact rational dot products for fixed vectors or runtime-length slices¹ | [`RationalVector::dot`][api-rational-dot], [`rational_dot`][api-rational-dot-slice] |
-| Exact signs, determinants, solves, and output conversion¹ | [Exact arithmetic examples][api-exact] |
+| Exact determinant signs and values, solves, and output conversion¹ | [`Matrix::det_sign_exact`][api-det-exact-sign], [exact arithmetic examples][api-exact] |
 | Exact sparse polynomial determinants through order eight¹ | [`polynomial_determinant`][api-polynomial], [`SparsePolynomial`][api-sparse-polynomial], [`PolynomialDeterminantBudget`][api-polynomial-budget] |
 | Floating-point determinants and solves | [`Matrix<D>`][api-matrix], [`Lu<D>`][api-lu], [`Ldlt<D>`][api-ldlt] |
 | Gram matrix construction | [`gram_matrix`][api-gram] |
@@ -242,6 +246,7 @@ and [interval division and solution enclosures][guide-intervals]. Runnable workf
 [polynomial determinants][example-polynomial].
 
 [api-reference]: https://docs.rs/la-stack/latest/la_stack/
+[api-prelude]: https://docs.rs/la-stack/latest/la_stack/prelude/index.html
 [api-guide]: https://docs.rs/la-stack/latest/la_stack/guide/index.html
 [api-vector]: https://docs.rs/la-stack/latest/la_stack/struct.Vector.html
 [api-angle]: https://docs.rs/la-stack/latest/la_stack/trait.VectorAngle.html#tymethod.angle
@@ -252,6 +257,8 @@ and [interval division and solution enclosures][guide-intervals]. Runnable workf
 [api-gram]: https://docs.rs/la-stack/latest/la_stack/fn.gram_matrix.html
 [api-scalar-bound]: https://docs.rs/la-stack/latest/la_stack/struct.ScalarWithErrorBound.html
 [api-det-bound]: https://docs.rs/la-stack/latest/la_stack/struct.DeterminantWithErrorBound.html
+[api-det-pair]: https://docs.rs/la-stack/latest/la_stack/struct.Matrix.html#method.det_direct_with_errbound
+[api-det-exact-sign]: https://docs.rs/la-stack/latest/la_stack/struct.Matrix.html#method.det_sign_exact
 [api-interval]: https://docs.rs/la-stack/latest/la_stack/struct.Interval.html
 [api-interval-division]: https://docs.rs/la-stack/latest/la_stack/struct.Interval.html#method.try_div
 [api-interval-reciprocal]: https://docs.rs/la-stack/latest/la_stack/struct.Interval.html#method.try_recip
@@ -268,40 +275,54 @@ and [interval division and solution enclosures][guide-intervals]. Runnable workf
 
 ### Adaptive determinant filtering (D ≤ 4)
 
-`det_direct_with_errbound()` pairs a determinant with its certified absolute
-bound, without optional dependencies. Resolve the sign when `|det| > bound`;
-otherwise an exact fallback is needed. With `exact`, `det_sign_exact()` handles
-filtering and fallback automatically.
+With default features, [`Matrix::det_direct_with_errbound`][api-det-pair]
+computes the estimate and its absolute error bound together. When a pair
+is available, use `absolute_error_bound()` to read the bound or
+`certified_nonzero_sign()` to test the sign. The sign test returns a
+positive or negative `DeterminantSign` when `|estimate| > bound`. Otherwise
+it returns `None`, even for some nonsingular matrices.
+
+For a definitive sign, including exact zero, enable `exact` and call
+[`Matrix::det_sign_exact`][api-det-exact-sign] directly. It applies the
+filter where available and handles exact fallback.
 [Worked examples: the floating-point filter and exact fallback][guide-adaptive].
 
 ### Certified dot products and affine differences
 
 `dot_with_errbound()` and `dot_difference_with_errbound()` return certified
 bounds for dot products and `axis · (left - right)` over the original stored
-coordinates. Their endpoints support sign and threshold proofs; a bound that
-straddles the threshold or an unavailable certificate is inconclusive.
-[Worked examples: dot-product signs and affine threshold tests][guide-certified].
+coordinates. On the certificate, `certified_greater_than(Interval::ZERO)`
+tests strict positivity. Pass `Interval::point(t)?` for another threshold
+or an interval enclosing a computed threshold. An undecided comparison
+returns `None` and needs a fallback.
+[Worked examples for positivity and affine thresholds][guide-certified].
 
 ### Compile-time determinants (D ≤ 4)
 
-`det_direct()` evaluates closed-form determinants in `const` contexts through
-D=4. `det()` selects those formulas automatically and uses zero-tolerance LU
-for larger dimensions; a failed numerical pivot remains `LaError::Singular`.
+Through D=4, `det_direct()`, `det_direct_with_errbound()`, and
+`certified_nonzero_sign()` can all run in `const` contexts. At runtime,
+`det()` selects the closed forms automatically and uses zero-tolerance LU
+for larger dimensions. A failed numerical pivot returns `LaError::Singular`.
 [Compile-time example and dimension contracts][guide-compile-time].
 
 ### Exact arithmetic (`"exact"` feature)
 
-Enable exact determinant signs, determinant values, and solves:
+Enable `exact` for automatic sign fallback, exact determinant values, and solves.
 
 ```toml
 [dependencies]
 la-stack = { version = "0.5.4", features = ["exact"] }
 ```
 
-`Matrix` / `Vector` exact methods preserve stored `f64` values;
-`RationalMatrix` / `RationalVector` also preserve rational expressions before
-any `f64` rounding. Keep exact results or explicitly choose strict versus
-rounded conversion with `ExactF64Conversion`.
+The exact methods on [`Matrix`][api-matrix] treat each stored `f64` as an
+exact rational, including the [`Vector`][api-vector] passed to `solve_exact`.
+Use `RationalMatrix` and `RationalVector` to preserve rational expressions
+before any `f64` rounding.
+
+Solve a linear system once with `let solution = a.solve_exact(b)?;`.
+With `ExactF64Conversion` from the prelude, use `solution.try_to_f64()` for
+strict conversion or `solution.to_rounded_f64()` to allow rounding. Both
+borrow the same `RationalVector`.
 [Worked examples: rational inputs, exact solves, and output conversion][api-exact].
 
 ### LDLT determinant
@@ -314,9 +335,10 @@ exact positive-definiteness certificate.
 
 ### LU solve
 
-`Matrix::lu()` uses partial pivoting for general square systems. Reuse one
-`Lu` factorization for multiple right-hand sides or a determinant; pivot
-tolerances control rejection, not solution accuracy.
+`Matrix::lu()` uses partial pivoting for general square systems. Save the
+result of `a.lu(DEFAULT_SINGULAR_TOL)?` to reuse the factors for multiple
+right-hand sides or a determinant. Pivot tolerances control rejection.
+They provide no accuracy guarantee for the solution.
 [Worked example: solving and reusing factors][guide-lu].
 
 ### Outward-rounded interval determinants
@@ -402,9 +424,8 @@ for the algorithms, validity boundaries, and supporting references.
   non-finite classification, exact fallbacks, and reproducibility contract;
   deliberate `f64::mul_add` remains allowed for its defined single-rounding
   semantics
-- ✅ Error-bounded f64 dot, affine-difference, and determinant filtering plus
-  optional exact signs (`dot_with_errbound`, `dot_difference_with_errbound`,
-  `det_errbound`, `det_sign_exact`)
+- ✅ Error-bounded `f64` dot products, affine differences, and determinant
+  sign tests (`certified_nonzero_sign`) with optional exact fallback (`det_sign_exact`)
 - ✅ Exact determinant values and linear solves via optional arbitrary-precision
   arithmetic (`det_exact`, `solve_exact`, strict/rounded f64 conversions)
 - ✅ Explicit algorithms (LU, solve, determinant)

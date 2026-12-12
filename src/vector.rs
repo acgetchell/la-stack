@@ -6,7 +6,7 @@ use core::hint::cold_path;
 
 use crate::norm::norm_near_overflow;
 use crate::rounding::{compare_product_with_rounded, two_sum_error};
-use crate::{ArithmeticOperation, LaError};
+use crate::{ArithmeticOperation, Interval, LaError};
 
 /// A scalar estimate paired with a certified absolute error bound.
 ///
@@ -15,7 +15,9 @@ use crate::{ArithmeticOperation, LaError};
 /// corresponding expression over the stored binary64 inputs lies between
 /// [`lower_bound`](Self::lower_bound) and [`upper_bound`](Self::upper_bound),
 /// and differs from [`estimate`](Self::estimate) by at most
-/// [`absolute_error_bound`](Self::absolute_error_bound).
+/// [`absolute_error_bound`](Self::absolute_error_bound). Use
+/// [`certified_greater_than`](Self::certified_greater_than) to compare the
+/// exact-real value with a point or an interval.
 ///
 /// The bound certifies floating-point roundoff in one specified arithmetic
 /// tree. It is not a caller-selected numerical tolerance and does not classify
@@ -63,6 +65,43 @@ impl ScalarWithErrorBound {
     #[must_use]
     pub const fn absolute_error_bound(self) -> f64 {
         self.absolute_error_bound
+    }
+
+    /// Decide whether the exact-real value is strictly greater than a threshold.
+    ///
+    /// Use [`Interval::point`] for a single finite threshold. For a threshold
+    /// known only within an interval, the answer must hold for every value in it.
+    ///
+    /// - `Some(true)` when the lower bound exceeds the threshold's upper endpoint.
+    /// - `Some(false)` when the upper bound is at most the threshold's lower endpoint.
+    /// - `None` when the bounds cannot decide the comparison.
+    ///
+    /// # Examples
+    /// ```
+    /// use la_stack::prelude::*;
+    ///
+    /// # fn main() -> Result<(), LaError> {
+    /// let axis = Vector::try_new([1.0, 0.0])?;
+    /// let point = Vector::try_new([2.0, 3.0])?;
+    /// let dot = axis.dot_with_errbound(&point)?;
+    /// let threshold = Interval::point(2.0)?;
+    /// // The unit projection is exact. Equality rules out strict inequality.
+    /// assert_eq!(dot.and_then(|v| v.certified_greater_than(threshold)), Some(false));
+    /// let uncertain = Interval::try_new(1.0, 2.0)?;
+    /// assert_eq!(dot.and_then(|v| v.certified_greater_than(uncertain)), None);
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[inline]
+    #[must_use]
+    pub const fn certified_greater_than(self, threshold: Interval) -> Option<bool> {
+        if self.lower_bound() > threshold.upper() {
+            Some(true)
+        } else if self.upper_bound() <= threshold.lower() {
+            Some(false)
+        } else {
+            None
+        }
     }
 
     /// Return a finite outward-rounded lower bound on the exact-real value.
@@ -139,36 +178,37 @@ impl ScalarWithErrorBound {
     }
 }
 
-/// State for one certified left-to-right FMA reduction.
-///
-/// The rounded estimate continues accumulating after `proof_available` becomes
-/// false. This lets the public methods distinguish a non-finite estimate
-/// (`Err`) from a finite estimate whose proof arithmetic is unavailable
-/// (`Ok(None)`). `magnitude_upper` encloses the sum of exact product
-/// magnitudes while that proof remains available.
-/// While proof is available, `estimate` is normal or positive zero.
-/// `single_exact_product` records one nonzero product with a unit multiplier;
-/// adding zero products preserves that fact and the exact estimate.
+/// Evidence retained by a left-to-right FMA reduction. Zero products leave
+/// the evidence unchanged. Once lost, a proof cannot be restored.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ReductionProof {
+    /// Only zero products so far.
+    Empty,
+    /// Magnitude of a single exact product with a unit multiplier.
+    Exact(f64),
+    /// Upper bound on the sum of exact product magnitudes, including cancellation.
+    Bounded(f64),
+    Unavailable,
+}
+
+/// Keep accumulating the rounded estimate even after losing the proof so
+/// subsequent non-finite arithmetic still produces a typed error.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CertifiedReduction {
     estimate: f64,
-    magnitude_upper: f64,
-    proof_available: bool,
-    single_exact_product: bool,
+    proof: ReductionProof,
 }
 
 impl CertifiedReduction {
     const ZERO: Self = Self {
         estimate: 0.0,
-        magnitude_upper: 0.0,
-        proof_available: true,
-        single_exact_product: false,
+        proof: ReductionProof::Empty,
     };
 
     /// Add one exact-real product through one rounded FMA.
     ///
     /// A non-finite estimate becomes a typed public error. Underflow or range
-    /// loss confined to proof construction instead clears `proof_available`,
+    /// loss confined to proof construction makes the proof unavailable,
     /// preserving the finite estimate for the eventual `Ok(None)` result.
     // Keep the reduction state in caller registers instead of returning a
     // Result-sized state aggregate across a call for every coordinate.
@@ -190,32 +230,24 @@ impl CertifiedReduction {
             // Adding either signed zero therefore leaves every bit unchanged.
             // After proof loss an underflow may have produced -0, so retain
             // the FMA there to preserve the specified signed-zero result.
-            if !self.proof_available {
+            if matches!(self.proof, ReductionProof::Unavailable) {
                 self.estimate = left.mul_add(right, self.estimate);
             }
             return Ok(self);
         }
-        let prior = self.estimate;
-        let estimate = left.mul_add(right, prior);
+        let estimate = left.mul_add(right, self.estimate);
         if !estimate.is_normal() {
             if !estimate.is_finite() {
                 cold_path();
                 return Err(LaError::non_finite_computation_step(operation, index));
             }
-            if self.proof_available {
-                self.proof_available =
-                    estimate == 0.0 && Self::fma_result_is_exact_zero(left, right, prior);
+            if !matches!(self.proof, ReductionProof::Unavailable)
+                && (estimate != 0.0 || !Self::fma_result_is_exact_zero(left, right, self.estimate))
+            {
+                self.proof = ReductionProof::Unavailable;
             }
         }
-        if self.proof_available {
-            match Self::add_product_magnitude_upper(self.magnitude_upper, left, right) {
-                Some((magnitude_upper, single_exact_product)) => {
-                    self.magnitude_upper = magnitude_upper;
-                    self.single_exact_product = single_exact_product;
-                }
-                None => self.proof_available = false,
-            }
-        }
+        self.proof = self.updated_proof(left, right);
         self.estimate = estimate;
         Ok(self)
     }
@@ -235,59 +267,40 @@ impl CertifiedReduction {
             || (rounded_bits << 1 == 0 && negated_addend_bits << 1 == 0);
         rounded_product.is_finite()
             && same_rounded_value
-            && compare_product_with_rounded(left, right, rounded_product) == 0
+            && compare_product_with_rounded(left, right, rounded_product).is_eq()
     }
 
     /// Add an upward-rounded bound on `|left × right|` to the magnitude sum.
     ///
     /// The caller supplies nonzero finite operands.
-    /// The returned flag identifies a first unit product; later products clear it.
-    ///
-    /// `None` means a nonzero product was not normal or the product/sum could
-    /// not be enclosed by a finite binary64 value, so the public result must be
-    /// proof-unavailable.
     #[inline]
-    const fn add_product_magnitude_upper(
-        magnitude_upper: f64,
-        left: f64,
-        right: f64,
-    ) -> Option<(f64, bool)> {
+    const fn updated_proof(self, left: f64, right: f64) -> ReductionProof {
         let left_magnitude = left.abs();
         let right_magnitude = right.abs();
         let rounded_product = left_magnitude * right_magnitude;
         if !rounded_product.is_normal() {
-            return None;
+            return ReductionProof::Unavailable;
         }
 
-        if magnitude_upper == 0.0 {
-            let exact = left_magnitude.to_bits() == 1.0_f64.to_bits()
-                || right_magnitude.to_bits() == 1.0_f64.to_bits();
-            // Multiplication by ±1 is exact. Otherwise an unconditional upward
-            // step bounds the product without computing its rounding residual.
-            let product_upper = if exact {
+        let rounded_sum = match self.proof {
+            ReductionProof::Empty => {
+                if left_magnitude.to_bits() == 1.0_f64.to_bits()
+                    || right_magnitude.to_bits() == 1.0_f64.to_bits()
+                {
+                    return ReductionProof::Exact(rounded_product);
+                }
                 rounded_product
-            } else {
-                rounded_product.next_up()
-            };
-            return if product_upper.is_finite() {
-                Some((product_upper, exact))
-            } else {
-                None
-            };
-        }
-        // One upward-widened FMA encloses magnitude_upper + |left * right|.
-        // It is no wider than first rounding the product upward, adding, and
-        // widening that sum: round-to-nearest is monotone. Keep the separate
-        // product-normality check above for the relative-error proof contract.
-        let rounded_sum = left_magnitude.mul_add(right_magnitude, magnitude_upper);
-        if !rounded_sum.is_finite() {
-            return None;
-        }
-        let sum_upper = rounded_sum.next_up();
-        if sum_upper.is_finite() {
-            Some((sum_upper, false))
+            }
+            ReductionProof::Exact(magnitude) | ReductionProof::Bounded(magnitude) => {
+                left_magnitude.mul_add(right_magnitude, magnitude)
+            }
+            ReductionProof::Unavailable => return ReductionProof::Unavailable,
+        };
+        // The positive product or fused sum needs a finite successor.
+        if rounded_sum < f64::MAX {
+            ReductionProof::Bounded(rounded_sum.next_up())
         } else {
-            None
+            ReductionProof::Unavailable
         }
     }
 
@@ -303,12 +316,13 @@ impl CertifiedReduction {
     )]
     #[inline]
     const fn finish(self, term_count: Option<usize>) -> Option<ScalarWithErrorBound> {
-        if !self.proof_available {
-            return None;
-        }
-        if self.magnitude_upper == 0.0 || self.single_exact_product {
-            return ScalarWithErrorBound::try_new(self.estimate, 0.0);
-        }
+        let magnitude_upper = match self.proof {
+            ReductionProof::Empty | ReductionProof::Exact(_) => {
+                return ScalarWithErrorBound::try_new(self.estimate, 0.0);
+            }
+            ReductionProof::Bounded(magnitude_upper) => magnitude_upper,
+            ReductionProof::Unavailable => return None,
+        };
 
         let Some(term_count) = term_count else {
             return None;
@@ -326,7 +340,7 @@ impl CertifiedReduction {
         if !gamma_upper.is_finite() {
             return None;
         }
-        let rounded_bound = gamma_upper * self.magnitude_upper;
+        let rounded_bound = gamma_upper * magnitude_upper;
         if !rounded_bound.is_finite() {
             return None;
         }
@@ -347,6 +361,23 @@ impl CertifiedReduction {
 /// entries at every use; user-visible non-finite errors come from construction
 /// boundaries or from values computed during arithmetic, such as overflowed
 /// accumulators.
+///
+/// # Examples
+/// Check orthogonality and length with [`Self::dot`] and [`Self::norm`].
+///
+/// ```
+/// use la_stack::prelude::*;
+///
+/// # fn main() -> Result<(), LaError> {
+/// let a = Vector::try_new([3.0, 4.0])?;
+/// let b = Vector::try_new([-4.0, 3.0])?;
+/// assert_eq!(a.dot(&b)?, 0.0);
+/// assert_eq!(a.norm()?, 5.0);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Construction
 ///
 /// Direct field construction is intentionally unavailable to downstream callers:
 ///
@@ -551,7 +582,9 @@ impl<const D: usize> Vector<D> {
     ///
     /// The general bound is `gamma_D × Σᵢ |self[i] × other[i]|`, where
     /// `gamma_D = D u / (1 - D u)` and `u = 2^-53`. The magnitude sum and the
-    /// published bound are rounded upward. See `REFERENCES.md` \[9-11\].
+    /// published bound are rounded upward. See the
+    /// [rounding analysis](https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#certified-fixed-vector-reductions)
+    /// \[9-11\].
     /// A single nonzero normal product with a unit (±1) multiplier receives a zero
     /// bound: every other FMA adds exact zero and preserves that product.
     ///
@@ -569,15 +602,8 @@ impl<const D: usize> Vector<D> {
     /// # fn main() -> Result<(), LaError> {
     /// let left = Vector::<3>::try_new([1.0, 2.0, 3.0])?;
     /// let right = Vector::<3>::try_new([4.0, 5.0, 6.0])?;
-    /// let positive = left.dot_with_errbound(&right)?.and_then(|bounded| {
-    ///     if bounded.lower_bound() > 0.0 {
-    ///         Some(true)
-    ///     } else if bounded.upper_bound() <= 0.0 {
-    ///         Some(false)
-    ///     } else {
-    ///         None // The enclosure cannot establish whether the result is positive.
-    ///     }
-    /// });
+    /// let positive = left.dot_with_errbound(&right)?
+    ///     .and_then(|value| value.certified_greater_than(Interval::ZERO));
     /// assert_eq!(positive, Some(true));
     ///
     /// // Finite inputs can also lack a certificate; use an exact fallback
@@ -638,10 +664,9 @@ impl<const D: usize> Vector<D> {
     /// `gamma_2D × Σᵢ (|self[i] × left[i]| + |self[i] × right[i]|)`, where
     /// `gamma_2D = 2D u / (1 - 2D u)` and `u = 2^-53`; every magnitude and the
     /// final bound are rounded upward. Its
-    /// [`lower_bound`](ScalarWithErrorBound::lower_bound) and
-    /// [`upper_bound`](ScalarWithErrorBound::upper_bound) can certify a sign or
-    /// separation from a caller's threshold. An overlapping endpoint range
-    /// remains inconclusive and should trigger the caller's exact fallback.
+    /// [`certified_greater_than`](ScalarWithErrorBound::certified_greater_than)
+    /// method compares the exact expression with a threshold. An inconclusive
+    /// result should trigger the caller's exact fallback.
     /// As with [`dot_with_errbound`](Self::dot_with_errbound), a single nonzero
     /// normal product with a unit (±1) multiplier receives a zero bound.
     ///
@@ -657,15 +682,8 @@ impl<const D: usize> Vector<D> {
     /// let axis = Vector::<2>::try_new([2.0, -1.0])?;
     /// let left = Vector::<2>::try_new([4.0, 1.0])?;
     /// let right = Vector::<2>::try_new([1.0, 3.0])?;
-    /// let separated = axis.dot_difference_with_errbound(&left, &right)?.and_then(|bounded| {
-    ///     if bounded.lower_bound() > 1.0 {
-    ///         Some(true)
-    ///     } else if bounded.upper_bound() <= 1.0 {
-    ///         Some(false)
-    ///     } else {
-    ///         None // An exact fallback is needed to decide this threshold test.
-    ///     }
-    /// });
+    /// let separated = axis.dot_difference_with_errbound(&left, &right)?
+    ///     .and_then(|value| value.certified_greater_than(Interval::ONE));
     /// // An unavailable certificate also remains None through and_then.
     /// assert_eq!(separated, Some(true));
     /// # Ok(())
@@ -676,7 +694,11 @@ impl<const D: usize> Vector<D> {
     /// Returns [`LaError::NonFinite`] with the first failing coordinate index
     /// and [`ArithmeticOperation::VectorDotDifference`] when either FMA for
     /// that coordinate produces a non-finite estimate.
-    #[inline]
+    #[expect(
+        clippy::inline_always,
+        reason = "eliminate measured Result-return overhead in repeated differences"
+    )]
+    #[inline(always)]
     pub const fn dot_difference_with_errbound(
         &self,
         left: &Self,
@@ -964,19 +986,18 @@ mod tests {
     gen_certified_reduction_sequence_tests!(4);
     gen_certified_reduction_sequence_tests!(5);
 
+    // Keep the original five-coordinate cases, including their trailing zeros
+    // for D=6..8. The single-product tests exercise each axis separately.
+    fn padded_coordinates<const D: usize>(values: [f64; 5]) -> [f64; D] {
+        from_fn(|i| values.get(i).copied().unwrap_or(0.0))
+    }
+
     macro_rules! gen_vector_tests {
         ($d:literal) => {
             paste! {
                 #[test]
                 fn [<vector_new_as_array_into_array_ $d d>]() {
-                    let arr = {
-                        let mut arr = [0.0f64; $d];
-                        let values = [1.0f64, 2.0, 3.0, 4.0, 5.0];
-                        for (dst, src) in arr.iter_mut().zip(values.iter()) {
-                            *dst = *src;
-                        }
-                        arr
-                    };
+                    let arr = padded_coordinates([1.0, 2.0, 3.0, 4.0, 5.0]);
 
                     let v = Vector::<$d>::new(arr);
 
@@ -1011,41 +1032,12 @@ mod tests {
                     // Use black_box to avoid constant-folding/inlining eliminating the actual dot loop,
                     // which can make coverage tools report the mul_add line as uncovered.
 
-                    let a_arr = {
-                        let mut arr = [0.0f64; $d];
-                        let values = [1.0f64, 2.0, 3.0, 4.0, 5.0];
-                        for (dst, src) in arr.iter_mut().zip(values.iter()) {
-                            *dst = black_box(*src);
-                        }
-                        arr
-                    };
-                    let b_arr = {
-                        let mut arr = [0.0f64; $d];
-                        let values = [-2.0f64, 0.5, 4.0, -1.0, 2.0];
-                        for (dst, src) in arr.iter_mut().zip(values.iter()) {
-                            *dst = black_box(*src);
-                        }
-                        arr
-                    };
-
-                    let expected_dot = {
-                        let mut acc = 0.0;
-                        let mut i = 0;
-                        while i < $d {
-                            acc = a_arr[i].mul_add(b_arr[i], acc);
-                            i += 1;
-                        }
-                        acc
-                    };
-                    let expected_norm_squared = {
-                        let mut acc = 0.0;
-                        let mut i = 0;
-                        while i < $d {
-                            acc = a_arr[i].mul_add(a_arr[i], acc);
-                            i += 1;
-                        }
-                        acc
-                    };
+                    let a_arr = padded_coordinates::<$d>([1.0, 2.0, 3.0, 4.0, 5.0]).map(black_box);
+                    let b_arr = padded_coordinates::<$d>([-2.0, 0.5, 4.0, -1.0, 2.0]).map(black_box);
+                    let expected_dot = a_arr.into_iter().zip(b_arr)
+                        .fold(0.0, |sum, (a, b)| a.mul_add(b, sum));
+                    let expected_norm_squared = a_arr.into_iter()
+                        .fold(0.0, |sum, a| a.mul_add(a, sum));
 
                     let a = Vector::<$d>::new(black_box(a_arr));
                     let b = Vector::<$d>::new(black_box(b_arr));
@@ -1071,16 +1063,8 @@ mod tests {
 
                 #[test]
                 fn [<vector_certified_dot_and_difference_ $d d>]() {
-                    let mut left_data = [0.0; $d];
-                    let mut right_data = [0.0; $d];
-                    let left_values = [1.0, 2.0, 3.0, 4.0, 5.0];
-                    let right_values = [2.0, 3.0, 4.0, 5.0, 6.0];
-                    for (destination, source) in left_data.iter_mut().zip(left_values) {
-                        *destination = source;
-                    }
-                    for (destination, source) in right_data.iter_mut().zip(right_values) {
-                        *destination = source;
-                    }
+                    let left_data = padded_coordinates([1.0, 2.0, 3.0, 4.0, 5.0]);
+                    let right_data = padded_coordinates([2.0, 3.0, 4.0, 5.0, 6.0]);
                     let left = Vector::<$d>::new(left_data);
                     let right = Vector::<$d>::new(right_data);
                     let zero = Vector::<$d>::zero();
@@ -1374,7 +1358,7 @@ mod tests {
     }
 
     #[test]
-    fn certified_dot_preserves_fma_estimate_and_withholds_range_exhausted_bound() {
+    fn finite_fma_dot_survives_product_overflow() {
         let left = Vector::<2>::new([f64::MAX, f64::MAX]);
         let right = Vector::<2>::new([-1.0, 2.0]);
 
@@ -1383,7 +1367,7 @@ mod tests {
     }
 
     #[test]
-    fn certified_dot_withholds_bound_when_finite_endpoints_cannot_be_published() {
+    fn certified_dot_rejects_overflowing_endpoints() {
         // The magnitude bound reaches MAX but stays finite, so rejection must
         // come from publishing the estimate plus its positive error bound.
         let maximum = Vector::<2>::new([f64::MAX.next_down(), 1.0]);
@@ -1393,11 +1377,12 @@ mod tests {
         assert_eq!(maximum.dot_with_errbound(&one), Ok(None));
     }
 
-    fn assert_one_exact_normal_product<const D: usize>() {
+    fn assert_one_exact_normal_product<const D: usize>(axis: usize) {
         let zero = Vector::<D>::new([0.0; D]);
         for value in [f64::MIN_POSITIVE, -2.0, f64::MAX] {
-            let left = Vector::<D>::new(from_fn(|i| if i == 1 { value } else { -0.0 }));
+            let left = Vector::<D>::new(from_fn(|i| if i == axis { value } else { -0.0 }));
             let right = Vector::<D>::new([1.0; D]);
+            assert_eq!(left.dot(&right).unwrap().to_bits(), value.to_bits());
             for (result, expected) in [
                 (left.dot_with_errbound(&right), value),
                 (left.dot_difference_with_errbound(&right, &zero), value),
@@ -1410,13 +1395,13 @@ mod tests {
                 assert_eq!(certificate.upper_bound().to_bits(), expected.to_bits());
             }
         }
-        let inexact = Vector::<D>::new(from_fn(|i| if i == 1 { 0.1 } else { 0.0 }))
+        let inexact = Vector::<D>::new(from_fn(|i| if i == axis { 0.1 } else { 0.0 }))
             .dot_with_errbound(&Vector::new([0.3; D]))
             .unwrap()
             .unwrap();
         assert!(inexact.absolute_error_bound() > 0.0);
         assert_eq!(
-            Vector::<D>::new(from_fn(|i| if i == 1 { f64::MIN_POSITIVE } else { 0.0 }))
+            Vector::<D>::new(from_fn(|i| if i == axis { f64::MIN_POSITIVE } else { 0.0 }))
                 .dot_with_errbound(&Vector::new([0.5; D])),
             Ok(None),
         );
@@ -1427,17 +1412,22 @@ mod tests {
             paste! {
                 #[test]
                 fn [<single_exact_product_has_zero_error_ $d d>]() {
-                    assert_one_exact_normal_product::<$d>();
+                    for axis in 0..$d {
+                        assert_one_exact_normal_product::<$d>(axis);
+                    }
                 }
             }
         };
     }
 
+    gen_single_exact_product_tests!(1);
     gen_single_exact_product_tests!(2);
     gen_single_exact_product_tests!(3);
     gen_single_exact_product_tests!(4);
     gen_single_exact_product_tests!(5);
     gen_single_exact_product_tests!(6);
+    gen_single_exact_product_tests!(7);
+    gen_single_exact_product_tests!(8);
 
     #[test]
     fn scalar_certificate_checks_both_endpoint_ranges_before_construction() {
@@ -1513,7 +1503,53 @@ mod tests {
     }
 
     #[test]
-    fn certified_dot_withholds_bound_when_finite_magnitude_sum_cannot_be_widened() {
+    fn certified_greater_than_distinguishes_touching_endpoints() {
+        // The certificate encloses [1, 3]. Equality at its lower end leaves
+        // strict positivity relative to 1 undecided. At its upper end, x > 3
+        // is impossible.
+        let value = ScalarWithErrorBound::try_new(2.0, 1.0).unwrap();
+        for (lower, upper, expected) in [
+            (-2.0, 1.0_f64.next_down(), Some(true)),
+            (-2.0, 1.0, None),
+            (1.0, 1.0, None),
+            (2.0, 2.0, None),
+            (3.0_f64.next_down(), 4.0, None),
+            (3.0, 3.0, Some(false)),
+            (3.0, 4.0, Some(false)),
+            (-f64::MAX, f64::MAX, None),
+        ] {
+            let threshold = Interval::try_new(lower, upper).unwrap();
+            assert_eq!(
+                value.certified_greater_than(threshold),
+                expected,
+                "{threshold:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn certified_greater_than_handles_exact_values_at_the_range_limits() {
+        const POSITIVE: Option<bool> = match ScalarWithErrorBound::try_new(-0.0, 0.0) {
+            Some(value) => value.certified_greater_than(Interval::ZERO),
+            None => None,
+        };
+        assert_eq!(POSITIVE, Some(false));
+        for x in [
+            -f64::MAX,
+            -f64::from_bits(1),
+            0.0,
+            f64::from_bits(1),
+            f64::MAX,
+        ] {
+            let exact = ScalarWithErrorBound::try_new(x, 0.0).unwrap();
+            assert_eq!(exact.certified_greater_than(Interval::ZERO), Some(x > 0.0));
+            let same = Interval::point(x).unwrap();
+            assert_eq!(exact.certified_greater_than(same), Some(false));
+        }
+    }
+
+    #[test]
+    fn certified_dot_rejects_overflow_when_widening_the_sum() {
         let large = Vector::<2>::new([f64::MAX / 2.0, f64::MAX / 2.0]);
         let cancelling = Vector::<2>::new([1.0, -1.0]);
 
@@ -1524,7 +1560,7 @@ mod tests {
     }
 
     #[test]
-    fn certified_proof_loss_survives_repeated_underflow_and_a_normal_final_estimate() {
+    fn normal_final_sum_cannot_restore_a_bound_after_underflow() {
         let axis = Vector::<3>::new([f64::from_bits(1), f64::from_bits(1), 1.0]);
         let values = Vector::<3>::new([0.5, 0.5, 2.0]);
         let zero = Vector::<3>::zero();
@@ -1537,6 +1573,22 @@ mod tests {
     }
 
     #[test]
+    fn negative_unit_product_transitions_to_a_bound_or_loses_its_proof() {
+        let operation = ArithmeticOperation::VectorDotProduct;
+        let first = CertifiedReduction::ZERO
+            .add_product(-1.0, 2.0, operation, 0)
+            .unwrap();
+        assert_eq!(first.proof, ReductionProof::Exact(2.0));
+        let cancelled = first.add_product(2.0, 1.0, operation, 1).unwrap();
+        assert_eq!(cancelled.proof, ReductionProof::Bounded(4.0_f64.next_up()));
+        let lost = first
+            .add_product(f64::MIN_POSITIVE, 0.5, operation, 1)
+            .unwrap();
+        assert_eq!(lost.proof, ReductionProof::Unavailable);
+        assert_eq!(lost.finish(Some(2)), None);
+    }
+
+    #[test]
     fn zero_products_preserve_proof_loss_and_signed_zero_estimates() {
         let operation = ArithmeticOperation::VectorDotProduct;
         let underflow = CertifiedReduction::ZERO
@@ -1545,7 +1597,7 @@ mod tests {
         assert_eq!(underflow.estimate.to_bits(), (-0.0_f64).to_bits());
         let after_zero = underflow.add_product(0.0, 1.0, operation, 1).unwrap();
         assert_eq!(after_zero.estimate.to_bits(), 0.0_f64.to_bits());
-        assert!(!after_zero.proof_available);
+        assert_eq!(after_zero.proof, ReductionProof::Unavailable);
         assert_eq!(after_zero.finish(Some(2)), None);
 
         let normal = CertifiedReduction::ZERO

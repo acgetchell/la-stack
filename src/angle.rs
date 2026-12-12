@@ -3,9 +3,7 @@
 //! Scale-safe unsigned angles from compensated exterior products and dot products.
 
 use crate::rounding::two_sum_error;
-use crate::{
-    ArithmeticOperation, LaError, NonFiniteLocation, NonFiniteOrigin, Vector, VectorOperand,
-};
+use crate::{ArithmeticOperation, LaError, NonFiniteLocation, NonFiniteOrigin, Operand, Vector};
 
 /// Unsigned angles for borrowed vector coordinates.
 ///
@@ -13,6 +11,19 @@ use crate::{
 /// [`crate::prelude`] to call `left.angle(right)` on coordinate slices.
 /// For finite fixed-size storage, use [`crate::Vector::angle`], which shares the
 /// numerical implementation without repeating coordinate validation.
+///
+/// # Examples
+/// ```
+/// use la_stack::prelude::*;
+///
+/// # fn main() -> Result<(), LaError> {
+/// let x: &[f64] = &[1.0, 0.0];
+/// let y: &[f64] = &[0.0, 2.0];
+/// assert!((x.angle(y)? - core::f64::consts::FRAC_PI_2).abs() < 1e-14);
+/// core::assert_matches!(x.angle(&y[..1]), Err(LaError::DimensionMismatch { .. }));
+/// # Ok(())
+/// # }
+/// ```
 pub trait VectorAngle {
     /// Unsigned angle to another finite, nonzero vector, in radians in `[0, π]`.
     ///
@@ -31,7 +42,7 @@ pub trait VectorAngle {
     /// performance scope is small dimensions. An angle below the binary64 output
     /// range can round to zero. See the
     /// [derivation and limitations](https://github.com/acgetchell/la-stack/blob/main/docs/mathematical_basis.md#unsigned-vector-angles)
-    /// and `REFERENCES.md` \[18–19\].
+    /// and [angle references](https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#unsigned-vector-angles) \[18–19\].
     ///
     /// # Errors
     /// Validation proceeds in this order:
@@ -68,30 +79,42 @@ impl VectorAngle for [f64] {
                 right: other.len(),
             });
         }
-        let left_scale = input_scale(self, VectorOperand::Left)?;
-        let right_scale = input_scale(other, VectorOperand::Right)?;
-        angle_with_scales(self, other, left_scale, right_scale)
+        let left = FiniteOperand::try_from_slice(self, Operand::Left)?;
+        let right = FiniteOperand::try_from_slice(other, Operand::Right)?;
+        angle_between(left, right)
     }
 }
 
-/// Validate one borrowed operand and return its maximum absolute coordinate.
-///
-/// Reject the first non-finite coordinate in index order, preserving its operand
-/// and index in the input error. Empty and all-zero operands return zero here;
-/// [`angle_with_scales`] rejects them after both operands have been scanned so
-/// [`VectorAngle::angle`] reports non-finite inputs before zero-vector errors.
-fn input_scale(values: &[f64], operand: VectorOperand) -> Result<f64, LaError> {
-    let mut scale = 0.0_f64;
-    for (index, &value) in values.iter().enumerate() {
-        if !value.is_finite() {
-            return Err(LaError::NonFinite {
-                location: NonFiniteLocation::VectorOperandEntry { operand, index },
-                origin: NonFiniteOrigin::Input,
-            });
+/// Keep a finite operand and its maximum together. Check both operands for
+/// non-finite coordinates before deciding whether either has zero length.
+#[derive(Clone, Copy)]
+struct FiniteOperand<'a> {
+    values: &'a [f64],
+    maximum: f64,
+}
+
+impl<'a> FiniteOperand<'a> {
+    #[inline]
+    fn try_from_slice(values: &'a [f64], operand: Operand) -> Result<Self, LaError> {
+        let mut maximum = 0.0_f64;
+        for (index, &value) in values.iter().enumerate() {
+            if !value.is_finite() {
+                return Err(LaError::NonFinite {
+                    location: NonFiniteLocation::VectorOperandEntry { operand, index },
+                    origin: NonFiniteOrigin::Input,
+                });
+            }
+            maximum = maximum.max(value.abs());
         }
-        scale = scale.max(value.abs());
+        Ok(Self { values, maximum })
     }
-    Ok(scale)
+
+    #[inline]
+    fn from_vector<const D: usize>(vector: &'a Vector<D>) -> Self {
+        let values = vector.as_array();
+        let maximum = values.iter().fold(0.0_f64, |s, x| s.max(x.abs()));
+        Self { values, maximum }
+    }
 }
 
 /// Finite vectors carry coordinate and equal-length proofs across this boundary.
@@ -100,10 +123,10 @@ pub(crate) fn angle_finite<const D: usize>(
     left: &Vector<D>,
     right: &Vector<D>,
 ) -> Result<f64, LaError> {
-    let left = left.as_array();
-    let right = right.as_array();
-    let maximum = |values: &[f64; D]| values.iter().fold(0.0_f64, |s, x| s.max(x.abs()));
-    angle_with_scales(left, right, maximum(left), maximum(right))
+    angle_between(
+        FiniteOperand::from_vector(left),
+        FiniteOperand::from_vector(right),
+    )
 }
 
 /// Scale a direction so its largest magnitude is in `[2^500, 2^501)`.
@@ -114,14 +137,25 @@ pub(crate) fn angle_finite<const D: usize>(
 /// significands unless a component far below the angular output range underflows.
 /// Underflow here affects only components below roughly `2^-1574` relative to
 /// the maximum, far below the output range even after a slice-length reduction.
-struct DirectionScale {
+struct Direction<'a> {
+    values: &'a [f64],
     first: f64,
     second: f64,
 }
 
-impl DirectionScale {
-    /// The caller has proved `maximum` finite and strictly positive.
-    fn new(mut maximum: f64) -> Self {
+impl<'a> Direction<'a> {
+    #[inline]
+    fn try_new(input: FiniteOperand<'a>, operand: Operand) -> Result<Self, LaError> {
+        let FiniteOperand {
+            values,
+            mut maximum,
+        } = input;
+        if values.is_empty() {
+            return Err(LaError::EmptyVector);
+        }
+        if maximum == 0.0 {
+            return Err(LaError::ZeroVector { operand });
+        }
         let adjustment = if maximum < f64::MIN_POSITIVE {
             maximum *= f64::from_bits((1023 + 52) << 52);
             52
@@ -133,10 +167,11 @@ impl DirectionScale {
         let shift = 500 - exponent;
         let first_shift = shift.min(1023);
         // first_shift is in [-523, 1023]; the remaining shift is in [0, 551].
-        Self {
+        Ok(Self {
+            values,
             first: f64::from_bits((first_shift + 1023).cast_unsigned() << 52),
             second: f64::from_bits((shift - first_shift + 1023).cast_unsigned() << 52),
-        }
+        })
     }
 
     #[inline]
@@ -163,34 +198,22 @@ fn difference_of_products(a: f64, b: f64, c: f64, d: f64) -> f64 {
 }
 
 /// Finite equal-length inputs and their maximum magnitudes share one kernel.
-fn angle_with_scales(
-    left: &[f64],
-    right: &[f64],
-    left_scale: f64,
-    right_scale: f64,
-) -> Result<f64, LaError> {
+#[inline]
+fn angle_between(left: FiniteOperand<'_>, right: FiniteOperand<'_>) -> Result<f64, LaError> {
     const SMALL_RATIO: f64 = f64::from_bits((1023 - 27) << 52);
 
-    if left.is_empty() {
-        return Err(LaError::EmptyVector);
-    }
-    for (scale, operand) in [
-        (left_scale, VectorOperand::Left),
-        (right_scale, VectorOperand::Right),
-    ] {
-        if scale == 0.0 {
-            return Err(LaError::ZeroVector { operand });
-        }
-    }
-
-    let left_scale = DirectionScale::new(left_scale);
-    let right_scale = DirectionScale::new(right_scale);
+    let left = Direction::try_new(left, Operand::Left)?;
+    let right = Direction::try_new(right, Operand::Right)?;
     // Select once, after validation, to keep the dense inner loop branch-free.
-    let shared_zeros = left.iter().zip(right).any(|(&x, &y)| x == 0.0 && y == 0.0);
+    let shared_zeros = left
+        .values
+        .iter()
+        .zip(right.values)
+        .any(|(&x, &y)| x == 0.0 && y == 0.0);
     let (dot, exterior_norm) = if shared_zeros {
-        angle_reductions::<true>(left, right, &left_scale, &right_scale)
+        dot_and_exterior_norm::<true>(&left, &right)
     } else {
-        angle_reductions::<false>(left, right, &left_scale, &right_scale)
+        dot_and_exterior_norm::<false>(&left, &right)
     };
 
     // Lagrange's identity: ||left ∧ right|| = ||left|| ||right|| sin(θ).
@@ -215,38 +238,36 @@ fn angle_with_scales(
 
 /// Preserve one arithmetic implementation while specializing shared-zero checks.
 #[inline]
-fn angle_reductions<const SKIP_SHARED_ZEROS: bool>(
-    left: &[f64],
-    right: &[f64],
-    left_scale: &DirectionScale,
-    right_scale: &DirectionScale,
+fn dot_and_exterior_norm<const SKIP_SHARED_ZEROS: bool>(
+    left: &Direction<'_>,
+    right: &Direction<'_>,
 ) -> (f64, f64) {
     const REDUCE: f64 = f64::from_bits((1023 - 500) << 52);
 
     let mut dot = 0.0_f64;
     let mut dot_error = 0.0_f64;
     let mut exterior_norm = 0.0_f64;
-    for (i, (&left_i, &right_i)) in left.iter().zip(right).enumerate() {
+    for (i, (&left_i, &right_i)) in left.values.iter().zip(right.values).enumerate() {
         // Validation is complete. A shared-zero axis contributes neither a dot
         // term nor any minor; skip it without reordering the remaining terms.
         // Compare raw coordinates so scaling underflow cannot erase an axis.
         if SKIP_SHARED_ZEROS && left_i == 0.0 && right_i == 0.0 {
             continue;
         }
-        let left_i = left_scale.apply(left_i);
-        let right_i = right_scale.apply(right_i);
+        let left_i = left.apply(left_i);
+        let right_i = right.apply(right_i);
         // Reduce products before accumulating: even a usize-sized sum and
         // exterior norm retain ample overflow headroom on 64-bit targets.
         let product = (left_i * right_i) * REDUCE;
         let next_dot = dot + product;
         dot_error += two_sum_error(dot, product, next_dot);
         dot = next_dot;
-        for (&left_j, &right_j) in left[i + 1..].iter().zip(&right[i + 1..]) {
+        for (&left_j, &right_j) in left.values[i + 1..].iter().zip(&right.values[i + 1..]) {
             if SKIP_SHARED_ZEROS && left_j == 0.0 && right_j == 0.0 {
                 continue;
             }
-            let left_j = left_scale.apply(left_j);
-            let right_j = right_scale.apply(right_j);
+            let left_j = left.apply(left_j);
+            let right_j = right.apply(right_j);
             let minor = difference_of_products(left_i, right_j, left_j, right_i);
             exterior_norm = exterior_norm.hypot(minor * REDUCE);
         }

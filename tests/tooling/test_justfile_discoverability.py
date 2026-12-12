@@ -91,6 +91,16 @@ def test_saved_release_baseline_selects_only_public_workloads() -> None:
     assert "(nalgebra|faer)_lu_solve$" not in native
 
 
+def test_isolated_tools_use_the_project_python_version() -> None:
+    """The release bootstrap and citation validator run outside the locked project."""
+    version = (REPO_ROOT / ".python-version").read_text(encoding="utf-8").strip()
+    attributes = inspect_justfile(REPO_ROOT).recipes["release-run"]["attributes"]
+    assert {"env": ["UV_PYTHON", ["variable", "_python"]]} in attributes
+    assert run_just("--evaluate", "_python").stdout.strip() == version
+    citation = shlex.split(dry_run(REPO_ROOT, "citation-check").stderr)
+    assert citation[citation.index("--python") + 1] == version
+
+
 def test_ci_enforces_full_python_fixture_lint_policy() -> None:
     """Canonical CI should lint fixtures without narrowing the Ruff configuration."""
     recipes = inspect_justfile(REPO_ROOT).recipes
@@ -217,9 +227,12 @@ def test_semgrep_sarif_upload_honors_only_in_source_suppressions() -> None:
     workflow = read_workflow(REPO_ROOT / ".github/workflows/semgrep-sarif.yml")
     steps = workflow["jobs"]["semgrep-sarif"]["steps"]
     scan = next(step for step in steps if step.get("id") == "semgrep")
-    assert "uv run --locked --group dev semgrep" in scan["run"]
-    assert scan["run"].index("ulimit -s 1048576") < scan["run"].index("set +e")
-    command = next(line.strip() for line in scan["run"].splitlines() if line.strip().startswith("jq "))
+    assert scan["run"] == "just semgrep"
+    assert "continue-on-error" not in scan
+    prepare = next(step for step in steps if step.get("id") == "report")
+    assert "steps.semgrep.outcome == 'failure'" in prepare["if"]
+    assert prepare["run"].splitlines()[0] == "uv run --locked --group dev research-repo-tools semgrep check-reports"
+    command = next(line.strip() for line in prepare["run"].splitlines() if line.strip().startswith("jq "))
     arguments = shlex.split(command)
     actionable = {"ruleId": "actionable", "partialFingerprints": {"primaryLocationLineHash": "original"}}
     reviewed = {"ruleId": "reviewed", "suppressions": [{"kind": "inSource"}]}
@@ -238,7 +251,7 @@ def test_semgrep_sarif_upload_honors_only_in_source_suppressions() -> None:
     assert filtered["runs"][1]["results"] == [other_run]
     assert filtered["runs"][0]["tool"] == report["runs"][0]["tool"]
     upload = next(step for step in steps if step.get("uses", "").startswith("github/codeql-action/upload-sarif@"))
-    assert arguments[2:] == ["semgrep-raw.sarif", ">", upload["with"]["sarif_file"]]
-    gate = next(step for step in steps if step["name"] == "Fail on repository rule findings")
-    assert gate["if"] == "steps.semgrep.outputs.exit_code != '0'"
-    assert gate["run"] == "exit 1"
+    assert arguments[2:] == ["target/security/semgrep/semgrep.sarif", ">", upload["with"]["sarif_file"]]
+    assert "!cancelled()" in upload["if"]
+    assert "steps.report.outcome == 'success'" in upload["if"]
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in upload["if"]

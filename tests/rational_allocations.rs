@@ -1,4 +1,4 @@
-//! Allocation evidence for canonical rational row clearing (issue #233).
+//! Allocation evidence for rational row clearing and dot products.
 //!
 //! The counting allocator is linked only into this test executable; Criterion
 //! timing executables retain their normal allocator. All fixture construction,
@@ -7,16 +7,19 @@
 #![cfg(all(feature = "bench", feature = "exact"))]
 #![forbid(unsafe_code)]
 
-#[path = "../benches/common/bench_utils.rs"]
-mod bench_utils;
-#[path = "../benches/common/rational.rs"]
-pub mod rational_bench;
-
 use std::{array::from_fn, hint::black_box};
 
 use allocation_counter::{AllocationInfo, measure};
-use la_stack::{BigInt, BigRational};
 use pastey::paste;
+
+use la_stack::{BigInt, BigRational, RationalVector, rational_dot};
+
+#[path = "../benches/common/bench_utils.rs"]
+mod bench_utils;
+#[path = "../benches/common/rational.rs"]
+mod rational_bench;
+#[path = "../benches/common/rational_oracle.rs"]
+mod rational_oracle;
 
 use rational_bench::{RationalInputKind, rational_input};
 
@@ -28,12 +31,12 @@ fn scaled_cloned(value: &BigRational, scale: &BigInt) -> BigInt {
     numerator * multiplier
 }
 
-/// Model the expression used by the private production `integer_at_scale`.
+/// Keep the general borrowed expression as a control for row scaling.
 fn scaled_borrowed(value: &BigRational, scale: &BigInt) -> BigInt {
     value.numer() * (scale / value.denom())
 }
 
-/// Compute LCM via rational reduction, independently of production's GCD loop.
+/// Compute the row scale via rational reduction for the allocation controls.
 fn row_scale<'a>(values: impl Iterator<Item = &'a BigRational>) -> BigInt {
     values.fold(BigInt::from(1), |scale, value| {
         let reduced = BigRational::new(scale, value.denom().clone());
@@ -65,6 +68,25 @@ fn rational_allocation_evidence<const D: usize>() {
         let input = rational_input::<D>(kind);
         let matrix = input.matrix();
         let rhs = input.rhs();
+        // Complement Criterion's reciprocal pairs with unrelated fractions.
+        let row = RationalVector::try_new(matrix.as_rows()[0].clone()).unwrap();
+        let expected: BigRational = row
+            .as_array()
+            .iter()
+            .zip(rhs.as_array())
+            .map(|(a, b)| a * b)
+            .sum();
+        assert_eq!(row.dot(rhs), expected);
+        assert_eq!(
+            rational_dot(row.as_array(), rhs.as_array()).unwrap(),
+            expected
+        );
+        record::<D>(kind, "dot", || {
+            black_box(black_box(&row).dot(black_box(rhs)));
+        });
+        record::<D>(kind, "slice_dot", || {
+            black_box(rational_dot(black_box(row.as_array()), black_box(rhs.as_array())).unwrap());
+        });
         record::<D>(kind, "det", || {
             black_box(black_box(matrix).det());
         });

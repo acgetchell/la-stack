@@ -4,8 +4,10 @@
 # Usage: just <command> or just --list
 
 # Use bash with strict error handling for all recipes
+set lazy
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+_python := trim(read(justfile_directory() / ".python-version"))
 _run := "uv run --locked --no-sync --no-python-downloads research-repo-tools toolchain run --"
 _release_cargo := "uv run --locked --no-sync research-repo-tools toolchain run --tool cargo --"
 release_environment := absolute_path("../release-handoffs/.controllers/" + sha256(justfile_directory()))
@@ -14,10 +16,6 @@ _pytest_parallel := "-n " + quote(env("LA_STACK_TEST_WORKERS", "4")) + " --dist 
 
 # Check and update every workflow and composite through the same explicit scope.
 _actions_inputs := quote(".github/workflows") + " " + quote(".github/actions")
-
-# Semgrep misreads Python 3.15's positive RLIM_INFINITY on Linux.
-# Keep its inherited stack finite until semgrep/semgrep#11979 is fixed.
-semgrep_stack_limit := if os() == "linux" { 'if [[ "$(ulimit -Hs)" == unlimited ]]; then ulimit -s 1048576; fi;' } else { "" }
 
 # One active-document selection for formatting and checks; retain measured history.
 _markdown_inputs := "--include '*.md' --exclude CHANGELOG.md --exclude 'docs/archive/**' --exclude 'docs/archives/changelog/**' --exclude docs/performance.md --exclude 'docs/performance-runs/**'"
@@ -36,7 +34,7 @@ _ci-execution: _ci-rust test-python
 
 # Cheap policy failures stop before either execution lane starts.
 [private]
-_ci-policy: action-lint actions-check workflow-allowlist-check zizmor markdown-check spell-check _version-check changelog-check toml-parse-check toml-fmt-check toml-lint yaml-fmt-check yaml-lint citation-check validate-json justfile-fmt-check python-check cargo-lock-check fmt-check semgrep semgrep-test unused-deps shell-check
+_ci-policy: action-lint actions-check workflow-allowlist-check zizmor markdown-check spell-check _version-check changelog-check toml-parse-check toml-fmt-check toml-lint yaml-fmt-check yaml-lint citation-check validate-json justfile-fmt-check python-check cargo-lock-check fmt-check semgrep-validate semgrep semgrep-test unused-deps shell-check
 
 # Keep root Cargo outputs and compilation reuse in one sequential lane.
 [private]
@@ -60,8 +58,8 @@ _ensure-jq:
 
 # Check the release bootstrap before Just starts its isolated Python script.
 _ensure-release-uv:
-    @uv run --no-config --no-project --isolated --python ">=3.11,<4" --help >/dev/null 2>&1 && \
-        uv tool run --no-config --isolated --from uv --help >/dev/null 2>&1 || \
+    @uv run --no-config --no-project --isolated --python {{ quote(_python) }} --help >/dev/null 2>&1 && \
+        uv tool run --no-config --isolated --python {{ quote(_python) }} --from uv --help >/dev/null 2>&1 || \
         { echo "release-run requires uv with isolated run and tool run support. Put the uv pinned in pyproject.toml on PATH." >&2; exit 1; }
 
 _ensure-shellcheck: _ensure-uv
@@ -77,29 +75,6 @@ _ensure-uv:
 
 _ensure-yamllint: _ensure-uv
     uv run --locked yamllint --version >/dev/null
-
-# Print RRT's acquisition directory for diagnostics and retained-scratch recovery.
-[private]
-[script("uv", "run", "--locked", "--group", "tooling", "python", "-I")]
-_performance-owner:
-    from pathlib import Path
-    from research_repo_tools.performance_release import load_performance_release
-    from research_repo_tools.release_backup import acquisition_directory
-    from research_repo_tools.release_metadata import read_package_info
-
-    root = Path.cwd()
-    workflow = load_performance_release(root, "tooling/performance-release.toml")
-    tag = workflow.current or "v" + read_package_info(root).version
-    try:
-        print(acquisition_directory(root, workflow.repository, tag), end="")
-    except ValueError as error:
-        raise SystemExit(str(error)) from error
-
-# Verify the staged bytes against the signed CI artifact in an isolated runtime.
-[positional-arguments]
-[private]
-_release-candidate directory:
-    uv run --locked --isolated --managed-python --only-group tooling python -I -m research_repo_tools release --isolated-runtime workflow check-benchmark --directory "$1"
 
 # Run the locked release controller outside the observed checkout, with managed Cargo.
 [positional-arguments]
@@ -150,13 +125,6 @@ bench-exact *args:
 bench-interval:
     {{ _run }} cargo bench --locked --features bench --bench interval
 
-# Run the cheaper latest measurements used for latest-vs-last reports.
-bench-latest: bench-vs-linalg-la-stack bench-exact
-
-# Run latest measurements and render the latest-vs-last performance report.
-bench-latest-vs-last baseline="last": bench-latest
-    just bench-compare {{ quote(baseline) }}
-
 # Run the certified dot-product and affine-difference benchmark suite.
 bench-linear-form:
     {{ _run }} cargo bench --locked --features bench --bench linear_form
@@ -197,10 +165,6 @@ bench-save-baseline tag suite="all":
             ;;
     esac
 
-# Save the public la-stack cases under the local Criterion baseline name last.
-bench-save-last:
-    just bench-save-baseline last
-
 # Bench the la-stack vs nalgebra/faer comparison suite.
 bench-vs-linalg filter="":
     #!/usr/bin/env bash
@@ -215,10 +179,6 @@ bench-vs-linalg filter="":
 # Measure only la-stack rows without generating incomplete peer HTML reports.
 bench-vs-linalg-la-stack:
     {{ _run }} cargo bench --locked -p la-stack-comparison --features bench --bench vs_linalg -- la_stack --noplot
-
-# Run only la-stack vs_linalg measurements, then compare available Criterion rows.
-bench-vs-linalg-latest-vs baseline="last": bench-vs-linalg-la-stack
-    just bench-compare {{ quote(baseline) }}
 
 # Quick iteration (reduced runtime, no Criterion HTML).
 bench-vs-linalg-quick filter="":
@@ -270,8 +230,8 @@ changelog-preview *args: tools-check python-sync
 changelog-release tag date="": tools-check python-sync
     {{ _run }} uv run --locked --no-sync research-repo-tools changelog generate --tag {{ quote(tag) }} {{ if date == "" { "" } else { "--date " + quote(date) } }}
 
-# Check (non-mutating): run all linters/validators
-check: lint
+# Check code, documentation and configuration without changing sources.
+check: lint-code lint-docs lint-config
     @echo "✅ Checks complete!"
 
 # Fast compile check (no binary produced)
@@ -295,9 +255,7 @@ ci-dependencies: python-sync
     if check_development_dependency(Path.cwd()) is not None:
         print("Verified development tooling pin; release provenance requires a published supplier.")
     else:
-        from research_repo_tools.process import run_safe_command
-        run_safe_command("cargo", ["fetch", "--locked"], cwd=Path.cwd(), timeout=600)
-        for action in ("dependency-builds", "dependencies"):
+        for action in ("cargo-fetch", "dependency-builds", "dependencies"):
             status = main(["release", action])
             if status:
                 sys.exit(status)
@@ -313,7 +271,7 @@ ci-rust: python-sync tools-check _ci-rust
 
 # Validate CITATION.cff against the Citation File Format schema.
 citation-check: _ensure-uv
-    uvx --from cffconvert==2.0.0 cffconvert --validate -i CITATION.cff
+    uvx --python {{ quote(_python) }} --from cffconvert==2.0.0 cffconvert --validate -i CITATION.cff
 
 # Clean build artifacts
 clean:
@@ -392,9 +350,6 @@ justfile-fmt-check:
     just --fmt --check
     just --justfile tooling/performance.just --fmt --check
 
-# Check code, documentation, and configuration without changing sources.
-lint: lint-code lint-docs lint-config
-
 # Check Rust, Python, and shell code without changing sources.
 lint-code: rust-core-check python-check shell-check
 
@@ -423,12 +378,18 @@ performance-capture *args:
     #!/usr/bin/env bash
     set -euo pipefail
     if [[ $# -gt 0 && $1 != --* ]]; then
-        owner=$1
-        shift
-    else
-        owner=$(just _performance-owner)
+        set -- --owner "$@"
     fi
-    {{ _run }} uv run --locked --no-sync research-repo-tools performance capture tooling/performance-release.toml --owner "$owner" "$@"
+    default_intent=true
+    for arg in "$@"; do
+        case "$arg" in
+            --owner|--owner=*|--release-intent) default_intent=false; break ;;
+        esac
+    done
+    if [[ $default_intent == true ]]; then
+        set -- --release-intent "$@"
+    fi
+    {{ _run }} uv run --locked --no-sync research-repo-tools performance capture tooling/performance-release.toml "$@"
 
 # Render the retained release report offline, with independent eligibility checks.
 performance-doc: python-sync
@@ -491,8 +452,6 @@ performance-release progress="human" cadence="300" checkpoint="target/bench-repo
         resume) args+=(--resume) ;;
         *) echo "mode must be fresh or resume" >&2; exit 2 ;;
     esac
-    owner=$(just _performance-owner)
-    printf 'Independent acquisition record: %s\n' "$owner" >&2
     {{ _run }} uv run --locked --no-sync research-repo-tools performance release tooling/performance-release.toml --release-intent --allow-git-mutations --progress {{ quote(progress) }} --progress-cadence {{ quote(cadence) }} "${args[@]}"
 
 # Revalidate a checkpoint and acquire only eligible missing work, reusing saved preparation.
@@ -544,7 +503,7 @@ python-typecheck: python-sync
 release-assets +args:
     uv run --locked --isolated --managed-python --only-group tooling python -I -m research_repo_tools release --isolated-runtime assets "$@"
 
-# Verify the staged benchmark attachment. Complete --recover-run for a lost receipt before any rerun.
+# Verify the staged benchmark attachment or use --resume-fetch after a proven transient read failure.
 [positional-arguments]
 release-benchmarks tag *args:
     just _release-controller release workflow benchmarks "$@"
@@ -555,7 +514,7 @@ release-dependencies:
 
 # Rebuild declared registry sources and authenticate this machine's installed wheels.
 release-dependency-builds: python-sync
-    {{ _release_cargo }} cargo fetch --locked
+    uv run --locked --no-sync research-repo-tools release cargo-fetch
     {{ _release_cargo }} uv run --locked --no-sync research-repo-tools release dependency-builds
 
 # Freeze the original native and benchmark evidence for the clean main commit.
@@ -579,20 +538,8 @@ release-package directory:
     {{ _release_cargo }} research-repo-tools validation cargo-package --package la-stack --output "$1"
 
 # Verify the clean release commit against the original, independently retained acquisition.
-[positional-arguments]
-release-preflight commit="" owner="":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if [[ -z "${1:-}" && -z "${2:-}" ]]; then
-        exec just _release-controller release workflow preflight
-    fi
-    commit=${1:-$(git rev-parse HEAD)}
-    owner=${2:-$(just _performance-owner)}
-    acquisition=$(cat -- "$owner/acquisition.sha256")
-    publication=$(cat -- "$owner/publication.sha256")
-    just _release-controller release evidence candidate-preflight \
-        --checkout . --commit "$commit" --policy "$owner/policy.json" --payload "$owner/run.json" --manifest "$owner/evidence.json" \
-        --acquisition-sha256 "$acquisition" --publication-receipt "$owner/publication.json" --publication-sha256 "$publication"
+release-preflight:
+    just _release-controller release workflow preflight
 
 # Publish the reviewed immutable inventory to GitHub.
 [positional-arguments]
@@ -618,10 +565,12 @@ release-review tag *args:
 [env("RRT_RELEASE_JUSTFILE", justfile())]
 [env("RRT_RELEASE_PATH", env("PATH"))]
 [env("RRT_RELEASE_UV", env("UV", ""))]
+[env("RRT_RELEASE_UV_PYTHON", env("UV_PYTHON", ""))]
 [env("RRT_RELEASE_UV_RUN_RECURSION_DEPTH", env("UV_RUN_RECURSION_DEPTH", ""))]
 [env("RRT_RELEASE_VIRTUAL_ENV", env("VIRTUAL_ENV", ""))]
+[env("UV_PYTHON", _python)]
 [positional-arguments]
-[script("uv", "run", "--no-config", "--no-project", "--isolated", "--python", ">=3.11,<4", "python", "-I")]
+[script("uv", "run", "--no-config", "--no-project", "--isolated", "python", "-I")]
 release-run +args: _ensure-release-uv
     import os, re, subprocess, sys, tomllib
     with open("pyproject.toml", "rb") as manifest:
@@ -632,7 +581,7 @@ release-run +args: _ensure-release-uv
         sys.exit("release-run requires [tool.uv].required-version = ==X.Y.Z")
 
     # The bootstrap interpreter is temporary. Restore the caller's resolver and controller identity.
-    for key in ("PATH", "UV", "UV_RUN_RECURSION_DEPTH", "VIRTUAL_ENV"):
+    for key in ("PATH", "UV", "UV_PYTHON", "UV_RUN_RECURSION_DEPTH", "VIRTUAL_ENV"):
         original = os.environ.pop("RRT_RELEASE_" + key)
         if original:
             os.environ[key] = original
@@ -650,7 +599,7 @@ release-run +args: _ensure-release-uv
     else:
         command = ["just", "--justfile", selected, *args]
     if subprocess.check_output(["uv", "--version"], text=True).split()[:2] != ["uv", pin[2:]]:
-        command = ["uv", "tool", "run", "--no-config", "--isolated", "--from", "uv" + pin, "--", *command]
+        command = ["uv", "tool", "run", "--no-config", "--isolated", "--python", sys.executable, "--from", "uv" + pin, "--", *command]
     sys.exit(subprocess.run(command).returncode)
 
 # Stage the verified files or resume the journal on the same draft.
@@ -686,7 +635,7 @@ review-uncommitted:
     uv run --locked --group dev research-repo-tools review uncommitted
 
 # Check library contracts, docs, static analysis, and dependencies.
-rust-core-check: cargo-lock-check fmt-check clippy-core doc-check semgrep semgrep-test unused-deps
+rust-core-check: cargo-lock-check fmt-check clippy-core doc-check semgrep-validate semgrep semgrep-test unused-deps
     @echo "✅ Rust core checks complete!"
 
 # Run the shared dependency and full-history secret scans.
@@ -696,13 +645,20 @@ security: audit security-secrets
 security-secrets:
     uv run --locked --group dev research-repo-tools security secrets
 
-# Repository-owned Semgrep rules for project-specific diagnostics.
+# Scan source, documentation and workflows with shared and project rules.
 semgrep: _ensure-uv
-    {{ semgrep_stack_limit }} uv run --locked --group dev semgrep --metrics off --error --strict --timeout 30 --config semgrep.yaml .
+    uv run --locked --group dev research-repo-tools semgrep scan \
+        --include '*.rs' --include '*.md' --include justfile --include 'tooling/*.py' --include 'tests/tooling/*.py' \
+        --include '.github/workflows/*.yml' --include '.github/workflows/*.yaml' --include '.github/actions/*.yml' --include '.github/actions/*.yaml' \
+        --exclude 'tests/semgrep/**'
 
-# Fixture tests for repository-owned Semgrep rules.
+# Check shared and project Semgrep fixtures.
 semgrep-test: python-sync
-    {{ semgrep_stack_limit }} uv run --locked --group dev research-repo-tools semgrep check-fixtures
+    uv run --locked --group dev research-repo-tools semgrep check-fixtures
+
+# Validate the selected shared and repository rules with the locked engine.
+semgrep-validate: python-sync
+    uv run --locked --group dev research-repo-tools semgrep validate
 
 # Install declared managed tools and explicitly synchronize dev.
 setup: _ensure-gh _ensure-jq
@@ -726,20 +682,10 @@ shell-fix: _ensure-shfmt
 spell-check: tools-check
     {{ _run }} research-repo-tools files run --exclude typos.toml -- typos --config typos.toml --force-exclude --
 
-# Recheck final evidence and create the annotated tag with managed Cargo.
+# Recheck final evidence and create the annotated tag. Pass --dry-run to preview.
 [positional-arguments]
 tag version *args:
     just _release-controller changelog tag "$@"
-
-# Replace an existing local tag only after rechecking saved release evidence.
-[positional-arguments]
-tag-force version *args:
-    just tag "$@" --force
-
-# Preview the annotation after verifying the selected tag target.
-[positional-arguments]
-tag-preview version *args:
-    just tag "$@" --dry-run
 
 # Run library unit tests and default-feature doctests.
 test: test-unit test-doc
@@ -753,7 +699,7 @@ test-bench-exact: (bench-exact "--test")
 
 # Smoke-test deterministic inputs and configuration shared with benchmark suites.
 test-bench-inputs: tools-check
-    {{ _run }} cargo nextest run --workspace --profile ci --features bench,exact --test angle_bench_inputs --test vs_linalg_inputs --test exact_bench_config --test column_basis --test rational_dot --test interval_solve --test polynomial_bench_inputs --verbose
+    {{ _run }} cargo nextest run --workspace --profile ci --features bench,exact --test angle_bench_inputs --test bench_utils --test vs_linalg_inputs --test exact_bench_config --test column_basis --test rational_dot --test interval_solve --test polynomial_bench_inputs --verbose
 
 # Run default-feature Rust doctests.
 test-doc:
@@ -778,7 +724,7 @@ test-integration-compile: tools-check
 # Run Python consumer integration and benchmark-policy tests.
 [positional-arguments]
 test-python *args: tools-check python-sync
-    {{ semgrep_stack_limit }} {{ _run }} uv run --locked --no-sync pytest -q {{ _pytest_parallel }} --durations=20 "$@"
+    {{ _run }} uv run --locked --no-sync pytest -q {{ _pytest_parallel }} --durations=20 "$@"
 
 # Run ordinary Rust tests and both doctest configurations. Use test-slow for release-only tests.
 test-rust: test-rust-ci test-doc test-doc-exact

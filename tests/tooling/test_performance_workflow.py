@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from collections import ChainMap
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -24,6 +25,7 @@ from research_repo_tools.benchmark_series import SeriesBaseline, SeriesPair
 from research_repo_tools.candidate_reuse import parse_candidate_policy
 from research_repo_tools.cli import main, parser
 from research_repo_tools.common_measurement import CompleteMeasurementPlan, DiscoveryPolicy, validate_run_policy
+from research_repo_tools.complete_runs import UniformCount
 from research_repo_tools.config import load as load_config
 from research_repo_tools.evidence import deterministic_json, load_evidence, publish_evidence, sha256
 from research_repo_tools.just_inspect import dry_run, inspect_justfile
@@ -40,12 +42,12 @@ from research_repo_tools.suite_measurement import SuiteMeasurementPlan
 from research_repo_tools.suite_runs import comparison_incompatibilities, parse_suite_run
 from research_repo_tools.worktrees import capture_snapshot
 
-from tests.tooling.support_checkout import PYTHON_ENV_FILES, REPO_ROOT as ROOT, copy_repo_files, fixture_git
-from tests.tooling.support_evidence import REPOSITORY, staged_transfer
+from tests.tooling.support_checkout import PYTHON_ENV_FILES, REPO_ROOT as ROOT, copy_repo_files, fixture_git, installed_python_env
+from tests.tooling.support_evidence import REPOSITORY, run_bash_fixture, staged_transfer
 from tests.tooling.support_workflow import read_workflow
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from research_repo_tools.evidence import Evidence
 
@@ -118,7 +120,7 @@ def scientific_ids(view: str = "full") -> tuple[set[str], set[str]]:
     return library, peers
 
 
-def suite_ids() -> dict[str, set[str]]:
+def suite_ids() -> Mapping[str, set[str]]:
     """Partition the scientific catalog independently of the acquisition declaration."""
     catalog = tomllib.loads((ROOT / "tooling/performance-policy.toml").read_text(encoding="utf-8"))
     library, peers = scientific_ids()
@@ -130,7 +132,8 @@ def suite_ids() -> dict[str, set[str]]:
         "lu-solve": {name for name in library if name.endswith("/la_stack_lu_solve")} | peers,
     }
     separate = set().union(*families.values())
-    return {"core-default": set(catalog["release"]["default"]) - separate, "core-exact": set(catalog["release"]["exact"]) - separate, **families}
+    core = {"core-default": set(catalog["release"]["default"]) - separate, "core-exact": set(catalog["release"]["exact"]) - separate}
+    return ChainMap(families, core)
 
 
 def synthetic_timings() -> dict[str, dict[str, dict[str, float]]]:
@@ -152,7 +155,7 @@ def test_declared_scientific_sampling_coverage_and_original_peer_phases(release:
     assert isinstance(plan, SuiteMeasurementPlan)
     expected = suite_ids()
     library, peers = scientific_ids()
-    assert len(library) == 1403
+    assert len(library) == 1396
     assert len(peers) == 16
     assert set().union(*expected.values()) == library | peers
     assert sum(map(len, expected.values())) == len(library | peers)
@@ -169,7 +172,7 @@ def test_declared_scientific_sampling_coverage_and_original_peer_phases(release:
         for phase in (suite.measurement.baseline, suite.measurement.current):
             assert isinstance(phase.policy, DiscoveryPolicy)
             assert set(phase.policy.discovery.required) == expected[suite.name]
-            assert phase.policy.sample_count == 100
+            assert phase.policy.sampling == UniformCount(100)
             assert phase.policy.statistics == ("mean", "median")
             assert phase.policy.confidence_level == 0.95
             assert phase.policy.unit == "ns"
@@ -178,7 +181,9 @@ def test_declared_scientific_sampling_coverage_and_original_peer_phases(release:
             assert environment["CARGO_TARGET_DIR"] == "target/build"
             assert environment["CARGO_BUILD_BUILD_DIR"] == "target/build/intermediates"
             assert environment["RUSTUP_TOOLCHAIN"] == tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
-        assert {"context.os", "context.architecture", "context.cpu", "harness_sha256"} <= set(suite.measurement.measurement.compatible)
+        provenance = suite.measurement.measurement
+        assert dict(provenance.probes)["cargo-fingerprint"] == ("research-repo-tools", "performance", "cargo-fingerprint")
+        assert {"context.os", "context.architecture", "context.cpu", "context.tool.cargo-fingerprint", "harness_sha256"} <= set(provenance.compatible)
     lu = next(suite for suite in plan.suites if suite.name == "lu-solve")
     assert {item.name: item.phase for item in lu.measurement.series} == {
         "la-stack baseline": "baseline",
@@ -211,6 +216,7 @@ def test_non_exact_diagnostic_keeps_original_peer_phases() -> None:
     for phase, required in ((plan.baseline, library | peers), (plan.current, library)):
         assert isinstance(phase.policy, DiscoveryPolicy)
         assert set(phase.policy.discovery.required) == required
+        assert phase.policy.sampling == UniformCount(100)
     assert {item.name: item.phase for item in plan.series} == {
         "la-stack baseline": "baseline",
         "la-stack current": "current",
@@ -358,7 +364,7 @@ def test_current_input_gate_requires_both_native_profiles(tmp_path: Path, failur
         "just",
         ["--no-deps", "--justfile", str(ROOT / "tooling/performance.just"), "--working-directory", str(tmp_path), "_readme-input-check"],
         cwd=tmp_path,
-        env={**os.environ, "UV_PROJECT_ENVIRONMENT": sys.prefix},
+        env=ChainMap({"UV_PROJECT_ENVIRONMENT": sys.prefix}, os.environ),
         check=False,
     )
     assert result.returncode == (0 if failure == "none" else 1), result.stderr
@@ -419,13 +425,11 @@ def test_checkpoint_resume_preserves_completed_scientific_pairs(tmp_path: Path, 
 
 def recipe(root: Path, name: str, *arguments: str) -> subprocess.CompletedProcess[str]:
     """Reuse the installed test environment for ordinary recipes and let release-preflight provision its own."""
-    environment = os.environ.copy()
     if name == "release-preflight":
         # This gate intentionally provisions an independent locked runtime.
-        environment.pop("UV_NO_SYNC", None)
-        environment.pop("UV_PROJECT_ENVIRONMENT", None)
+        environment = {key: value for key, value in os.environ.items() if key not in {"UV_NO_SYNC", "UV_PROJECT_ENVIRONMENT"}}
     else:
-        environment.update(UV_NO_SYNC="1", UV_PROJECT_ENVIRONMENT=sys.prefix)
+        environment = installed_python_env()
     return run_command(
         "just",
         ["--no-deps", "--justfile", str(ROOT / "justfile"), "--working-directory", str(root), name, *arguments],
@@ -435,6 +439,23 @@ def recipe(root: Path, name: str, *arguments: str) -> subprocess.CompletedProces
         timeout=900,
         check=False,
     )
+
+
+@pytest.mark.parametrize(("recipe", "selector"), [("baseline-vs_linalg", ""), ("current-vs_linalg", "la_stack")])
+@pytest.mark.parametrize(("mode", "flags"), [([], []), (["measure"], []), (["list"], ["--list"]), (["test"], ["--test"]), (["lsti"], None)])
+def test_comparison_recipe_modes(tmp_path: Path, recipe: str, selector: str, mode: list[str], flags: list[str] | None) -> None:
+    """Exercise the rendered recipe with a Cargo stub so even a typo cannot start sampling."""
+    script = dry_run(ROOT, recipe, mode, justfile=Path("tooling/performance.just")).stderr
+    result = run_bash_fixture('rustc() { echo host; }\ncargo() { printf "%s\\n" "$@"; }\n' + script, tmp_path)
+    if flags is None:
+        assert result.returncode == 2
+        assert "unknown acquisition mode" in result.stderr
+        assert result.stdout == ""
+    else:
+        assert result.returncode == 0, result.stderr
+        args = result.stdout.splitlines()
+        assert args[args.index("-p") + 1] == "la-stack-comparison"
+        assert args[args.index("--bench") :] == ["--bench", "vs_linalg", "--", selector, "--noplot", *flags]
 
 
 def test_native_recipes_preserve_scientific_gates_and_peer_reuse() -> None:
@@ -584,7 +605,7 @@ def test_shared_progress_reports_validated_inventory_and_unknown_eta(measured_ru
     budget = next(event for event in events if event["event"] == "budget")
     library, peers = scientific_ids()
     total = 2 * len(library | peers)
-    assert total == 2838
+    assert total == 2824
     assert budget["total"] == budget["remaining"] == budget["unknown_cases"] == total
     assert budget["completed"] == 0
     assert budget["eta_seconds"] is None
@@ -687,14 +708,15 @@ def test_local_candidate_capture_and_final_acceptance_reuse_original_bytes(
     monkeypatch.delenv("RRT_RELEASE_ACQUISITION", raising=False)
     owner = handoff_directory(root, REPOSITORY, current_tag) / "acquisition"
 
-    acquired = recipe(root, "performance-capture")
+    # This synthetic checkout tests retained bytes without contacting release registries.
+    acquired = recipe(root, "performance-capture", str(owner))
     assert acquired.returncode == 0, acquired.stderr
     assert json.loads(acquired.stdout)["owner_directory"] == str(owner)
     assert (owner / "preparation.json").read_bytes() == record
     assert (owner / "run.json").read_bytes() == (root / "target/bench-reports/full/run.json").read_bytes()
     assert (owner / "evidence.json").read_bytes() == (root / "target/bench-reports/full/evidence.json").read_bytes()
     original = {path.name: path.read_bytes() for path in owner.iterdir()}
-    retry = recipe(root, "performance-capture", "--promote")
+    retry = recipe(root, "performance-capture", str(owner), "--promote")
     assert retry.returncode == 0, retry.stderr
     assert json.loads(retry.stdout) == json.loads(acquired.stdout)
     assert {path.name: path.read_bytes() for path in owner.iterdir()} == original
@@ -1108,6 +1130,7 @@ def test_actual_non_exact_measurement_recipe_discovers_and_retains_complete_samp
     plan = declaration(root, "non-exact")
     assert isinstance(plan, CompleteMeasurementPlan)
     run = validate_run_policy(evidence, plan)
+    assert "context.tool.cargo-fingerprint" in plan.measurement.compatible
     assert all(name.startswith("d") for _phase, sample in run.phases for name in sample.policy.expected)
     assert (root / "target/bench-reports/non-exact/report.md").is_file()
     assert not (root / "target/bench-reports/full").exists()

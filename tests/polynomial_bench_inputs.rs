@@ -4,13 +4,15 @@
 
 #![cfg(feature = "exact")]
 
+use pastey::paste;
+
+use la_stack::polynomial_determinant;
+
 #[path = "../benches/common/bench_utils.rs"]
 mod bench_utils;
 #[path = "../benches/common/polynomial.rs"]
 mod polynomial;
 
-use la_stack::polynomial_determinant;
-use pastey::paste;
 use polynomial::{BUDGET, coincident_lifted};
 
 macro_rules! lifted_test {

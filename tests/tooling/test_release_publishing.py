@@ -2,11 +2,11 @@
 
 import hashlib
 import json
-import os
 import shlex
 import subprocess
 import sys
 import tomllib
+from collections import ChainMap
 from dataclasses import replace
 from importlib.metadata import version
 from typing import TYPE_CHECKING, Any
@@ -98,6 +98,7 @@ def release_event(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
         immutable=True,
         prerelease=False,
         assets=((f"la-stack-{TAG}-criterion-baseline.tar.gz", 7, 100, "digest"), (f"la-stack-{VERSION}.crate", 8, 42, "a" * 64)),
+        asset_states=((7, "uploaded"), (8, "uploaded")),
         title=TAG,
         body=changelog.notes(POLICY, TAG)[0],
     )
@@ -107,6 +108,28 @@ def release_event(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
 
 def test_installed_gate_accepts_actual_metadata_and_required_native_results(release_event: dict[str, Any]) -> None:
     assert main(["--root", str(REPO_ROOT), "release", "gate", TAG]) == 0
+
+
+@pytest.mark.usefixtures("release_event")
+@pytest.mark.parametrize(
+    ("status", "diagnostic"),
+    [
+        (registry.AbsentVersion("crates-io"), "exact registry version is not yet visible"),
+        (registry.PublishedCrate("b" * 64), f"crates.io SHA-256 for la-stack {VERSION} is {'b' * 64}, expected {'a' * 64} from the retained .crate"),
+        (registry.PublishedCrate("a" * 64), None),
+    ],
+)
+def test_verify_retained_crate_checksum(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], status: registry.PublicationStatus, diagnostic: str | None
+) -> None:
+    observed = registry.RegistryVersion(package="la-stack", version=VERSION, status=status)
+    monkeypatch.setattr(release_publishing, "wait_for_version", Mock(return_value=observed))
+    result = main(["--root", str(REPO_ROOT), "release", "verify", TAG, "--require-crate-asset"])
+    if diagnostic is None:
+        assert result == 0
+    else:
+        assert result == 1
+        assert diagnostic in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("name", CHECKS)
@@ -199,7 +222,7 @@ def test_workflow_requires_approval_revalidation_and_absence_before_oidc(monkeyp
     assert "github.triggering_actor == 'acgetchell'" in verify["if"]
     read_permissions = {"contents": "read", "checks": "read", "actions": "read"}
     assert verify["permissions"] == read_permissions
-    assert publish["permissions"] == {**read_permissions, "id-token": "write"}
+    assert publish["permissions"] == ChainMap({"id-token": "write"}, read_permissions)
     for job in (verify, publish):
         checkout = next(step for step in job["steps"] if "checkout@" in step.get("uses", ""))
         assert checkout["with"] == {"ref": "${{ github.sha }}", "fetch-depth": 0, "persist-credentials": False}
@@ -395,12 +418,14 @@ def test_signer_requires_native_jobs_in_the_package_attempt(tmp_path: Path, outc
         ("success", ""),
     ],
 )
-def test_main_ci_required_checks_reject_incomplete_native_stages(tmp_path: Path, prepare: str, native: str) -> None:
+def test_main_ci_required_checks_reject_incomplete_native_stages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepare: str, native: str) -> None:
     workflow = read_workflow(REPO_ROOT / ".github/workflows/ci.yml")
     step = workflow["jobs"]["build"]["steps"][0]
     assert step["env"] == {"PREPARE_RESULT": "${{ needs.prepare.result }}", "NATIVE_RESULT": "${{ needs.native.result }}"}
-    environment = {**os.environ, "PREPARE_RESULT": prepare, "NATIVE_RESULT": native}
-    completed = run_bash_fixture(step["run"], tmp_path, environment)
+    # Even empty results must override inherited successes.
+    monkeypatch.setenv("PREPARE_RESULT", "success")
+    monkeypatch.setenv("NATIVE_RESULT", "success")
+    completed = run_bash_fixture(step["run"], tmp_path, {"PREPARE_RESULT": prepare, "NATIVE_RESULT": native})
     assert completed.returncode == (0 if prepare == native == "success" else 1), completed.stderr
 
 
@@ -498,7 +523,8 @@ def test_release_visibility_checks_remote_state_without_local_release_preparatio
     def visible(destination: str, package: str, version: str, *, attempts: int, interval: int) -> registry.RegistryVersion:
         assert (destination, package, version, attempts, interval) == ("crates-io", "la-stack", VERSION, 7, 10)
         calls.append("registry")
-        return registry.RegistryVersion("crates-io", package, version, outcome != "absent-version", "a" * 64 if outcome != "absent-version" else None)
+        publication = registry.AbsentVersion("crates-io") if outcome == "absent-version" else registry.PublishedCrate("a" * 64)
+        return registry.RegistryVersion(package=package, version=version, status=publication)
 
     def commit(root: Path, repository: str, tag: str) -> str:
         assert (root, repository, tag) == (tmp_path.resolve(), "acgetchell/la-stack", TAG)

@@ -10,8 +10,10 @@ import shlex
 import subprocess
 import sys
 import tomllib
+from collections import ChainMap
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -36,7 +38,7 @@ WORKFLOW = ROOT / ".github/workflows/prepare-release.yml"
     ("filename", "resource", "producer", "consumers"),
     [
         ("prepare-release.yml", "prepare-draft.yml", "verify", ("prepare",)),
-        ("release-benchmarks.yml", "release-benchmarks.yml", "runtime", ("fetch", "verify")),
+        ("release-benchmarks.yml", "release-benchmarks.yml", "runtime", ("fetch", "verify", "confirm-draft")),
         ("publish-crates.yml", "publish-crates.yml", "verify", ("publish",)),
     ],
 )
@@ -71,6 +73,11 @@ def test_hosted_release_jobs_install_the_runtime_recorded_from_the_lock(filename
                     definition["run"] = re.sub(r" \\\n +|\n +(?=then error\()", " ", definition["run"])
             assert observed == shipped
         if name != producer:
+            steps = jobs[name]["steps"]
+            install = steps.index(actual["Install the producer's exact runtime wheels"])
+            assert any(
+                step.get("uses", "").startswith("astral-sh/setup-uv@") and step["with"]["version"] == "${{ env.RUNTIME_UV }}" for step in steps[:install]
+            ), f"{name} must set up the producer's uv version before installing runtime wheels"
             for key in ("HANDOFF_PREFIX", "HANDOFF_ID", "HANDOFF_DIGEST", "RUNTIME_DIGEST", "RUNTIME_UV"):
                 assert jobs[name]["env"][key] == template[name]["env"][key]
             attempt_output = "validated-attempt" if filename == "prepare-release.yml" else "attempt"
@@ -163,6 +170,7 @@ def test_draft_verification_handoff_uses_the_installed_cli_path_contract(tmp_pat
         ("release-stage", ["--recover-draft", "77", "42"], ["release", "workflow", "stage", "--recover-draft", "77", "42", "--approve"]),
         ("release-benchmarks", [TAG], ["release", "workflow", "benchmarks", TAG]),
         ("release-benchmarks", [TAG, "--recover-run", "42"], ["release", "workflow", "benchmarks", TAG, "--recover-run", "42"]),
+        ("release-benchmarks", [TAG, "--resume-fetch", "42"], ["release", "workflow", "benchmarks", TAG, "--resume-fetch", "42"]),
         ("release-inspect", [TAG], ["release", "workflow", "inspect", TAG]),
         ("release-review", [TAG], ["release", "workflow", "review", TAG]),
         ("release-review", [TAG, "--recover-draft", "77", "42"], ["release", "workflow", "review", TAG, "--recover-draft", "77", "42"]),
@@ -176,7 +184,8 @@ def test_draft_verification_handoff_uses_the_installed_cli_path_contract(tmp_pat
         ("release-upload", [TAG, "41"], ["release", "workflow", "upload", TAG, "41", "--approve"]),
         ("release-verify", [TAG], ["release", "workflow", "verify", TAG]),
         ("tag", [TAG], ["changelog", "tag", TAG]),
-        ("tag-preview", [TAG, "--commit", COMMIT], ["changelog", "tag", TAG, "--commit", COMMIT, "--dry-run"]),
+        ("tag", [TAG, "--commit", COMMIT, "--dry-run"], ["changelog", "tag", TAG, "--commit", COMMIT, "--dry-run"]),
+        ("tag", [TAG, "--force"], ["changelog", "tag", TAG, "--force"]),
     ],
 )
 def test_shared_release_recipes_preserve_order_and_approvals(tmp_path: Path, recipe: str, args: list[str], command: list[str]) -> None:
@@ -426,7 +435,8 @@ def test_actual_writer_creates_once_and_retains_exact_draft(
     def observe_receipt(_delay: float) -> None:
         observed.append(receipt.read_bytes())
 
-    monkeypatch.setattr(release_drafts.time, "sleep", observe_receipt)
+    # Subprocess waits may also sleep before the writer creates its receipt.
+    monkeypatch.setattr(release_drafts, "time", SimpleNamespace(sleep=observe_receipt))
     assert run_release_step(script, tmp_path, ("assets", "prepare-authenticated")) == 0
     original = receipt.read_bytes()
     assert observed == [original]
@@ -443,12 +453,12 @@ def test_actual_writer_creates_once_and_retains_exact_draft(
 def test_release_launcher_selects_the_manifest_uv_and_preserves_arguments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_pinned_uv: bool) -> None:
     arguments = ["release-stage", "", (tmp_path / "a target's $literal.json").as_posix(), "renewed-ci"]
     script = tmp_path / "launch.py"
-    script.write_text(dry_run(ROOT, "release-run", arguments, env=os.environ | {"JUST_NO_DEPS": "true"}).stderr, encoding="utf-8")
+    script.write_text(dry_run(ROOT, "release-run", arguments, env=ChainMap({"JUST_NO_DEPS": "true"}, os.environ)).stderr, encoding="utf-8")
     monkeypatch.chdir(ROOT)
     monkeypatch.setattr(sys, "argv", [str(script), *arguments])
     pin = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"]["required-version"]
     monkeypatch.setenv("RRT_RELEASE_JUSTFILE", str(ROOT / "justfile"))
-    for name in ("PATH", "UV", "UV_RUN_RECURSION_DEPTH", "VIRTUAL_ENV"):
+    for name in ("PATH", "UV", "UV_PYTHON", "UV_RUN_RECURSION_DEPTH", "VIRTUAL_ENV"):
         monkeypatch.setenv("RRT_RELEASE_" + name, os.environ.get(name, ""))
 
     def observed(args: list[str], *, text: bool) -> str:
@@ -457,7 +467,7 @@ def test_release_launcher_selects_the_manifest_uv_and_preserves_arguments(tmp_pa
         return f"uv {pin[2:] if use_pinned_uv else '0.13.12'}"
 
     def launch(args: list[str]) -> subprocess.CompletedProcess[None]:
-        prefix = [] if use_pinned_uv else ["uv", "tool", "run", "--no-config", "--isolated", "--from", f"uv{pin}", "--"]
+        prefix = [] if use_pinned_uv else ["uv", "tool", "run", "--no-config", "--isolated", "--python", sys.executable, "--from", f"uv{pin}", "--"]
         assert args == [*prefix, "just", "--justfile", str(ROOT / "justfile"), *arguments]
         return subprocess.CompletedProcess(args, 17)
 

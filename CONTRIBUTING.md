@@ -28,6 +28,15 @@ Building and using `la-stack` as a Rust library does not require Python, `uv`,
 or `research-repo-tools`. The setup below is for contributors working on this
 repository.
 
+Install the [native build tools for your platform](https://doc.rust-lang.org/book/ch01-01-installation.html)
+before setup. Cargo needs a linker, and Criterion's `alloca` dependency
+compiles C when Cargo builds tests, examples, or benchmarks.
+
+- On Linux, install GCC or Clang with the system development headers and
+  linker. Ubuntu's `build-essential` package supplies these tools.
+- On macOS, install the Xcode Command Line Tools.
+- On Windows, use the [MSVC toolchain and Windows SDK](https://rust-lang.github.io/rustup/installation/windows-msvc.html).
+
 Install Git, the
 [GitHub CLI](https://cli.github.com/), [`uv`](https://docs.astral.sh/uv/) at the
 exact version declared in `pyproject.toml`, and `jq`. Authenticate the GitHub CLI for repository operations. Bootstrap
@@ -64,9 +73,10 @@ and check the locked release runtime as described in
 run the consumer integration tests and `just ci`.
 
 The shared setup contract requires an existing uv and does not generate bootstrap
-installers. `.python-version` selects Python; `rust-toolchain.toml` selects Rust
-and its components; `pyproject.toml` owns the exact uv requirement and managed
-Cargo tool versions. `just setup-tools` installs these declarations and explicitly
+installers. The pinned RRT distribution supplies the Python and Rust versions.
+`.python-version` and `rust-toolchain.toml` mirror those versions. We select Rust
+components locally and declare uv and managed Cargo tools in `pyproject.toml`.
+`just setup-tools` installs these declarations and explicitly
 synchronizes `dev`, even with `default-groups = []`. `just tools-check` verifies
 without installing. Recipes execute managed tools through the checked runner;
 an unrelated system installation cannot satisfy a managed Cargo pin.
@@ -83,10 +93,9 @@ and explicitly synchronizes `dev` with managed Rust available for native builds.
 The updater retains an exact Git pin until a compatible, non-yanked PyPI release proves it contains
 that commit. Ordinary dependency updates continue while the pin is retained. See the
 [tooling guide](tooling/README.md#shared-capability-adoption) for source selection and release requirements.
-Semgrep scans and fixture checks share the root Python 3.15 environment and lockfile. Preserve its platform
-constraints, native-wheel requirement and compatibility overrides for MCP, PyJWT,
-OpenTelemetry and Python 3.15 Windows wheels. Scanner commands retain the Linux
-stack-limit workaround required by Semgrep on Python 3.15. The hosted dependency
+Semgrep scans and fixture checks share the root Python 3.15 environment and lockfile.
+The shared package declares the supported scanner range. Preserve the native-wheel
+requirement and [dependency overrides](SECURITY.md#python-tool-dependencies). The hosted dependency
 audit checks the root Python lockfile with the shared OSV adapter; its existing
 Cargo audit retains the native Rust advisory policy. The shared fixture checker
 uses that same installed scanner; see the
@@ -99,8 +108,8 @@ Python update and sync sequence. Dependency-only commands preserve tool pins;
 tool-only commands preserve dependency requirements and locks. A failure stops
 later steps, without rolling back earlier package-manager updates.
 
-Release metadata, version checks, Markdown line checks, and Semgrep fixture
-validation also use the shared CLI. Consumer integration tests exercise the
+Release metadata, version checks, Markdown line checks, and Semgrep rule
+validation, scans and fixtures also use the shared CLI. Consumer integration tests exercise the
 actual release policy and native dependency updates; common helper regressions
 belong to research-repo-tools.
 
@@ -179,7 +188,7 @@ verifies the clean commit against the original external acquisition, envelope an
 publication receipt. Only the exact `docs/performance-runs/runs/<identity>/run.json`
 bound by that successful preflight may be omitted from local CodeRabbit review.
 Use the disposable review worktree and both staged-tree comparisons in the
-[RRT archived payload procedure](https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/docs/REUSING_BENCHMARKS.md#reviewing-a-large-archived-payload).
+[RRT archived payload procedure](https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/docs/REUSING_BENCHMARKS.md#reviewing-a-large-archived-payload).
 Review all other changes, including benchmark code, declarations, envelopes,
 indexes, plots, rendered reports and scientific interpretation. Save the base and
 preparation SHAs, path, preflight result and terminal review record. A skipped
@@ -225,14 +234,20 @@ Any future approximate or fast-math API requires a separate design issue, an
 explicit public contract, independent correctness analysis, and representative
 benchmarks. It must remain opt-in and must not change existing APIs.
 
-The current MSRV and contributor toolchain are Rust 1.100.1. Both workspace
-manifests and `clippy.toml` match `rust-toolchain.toml`; CI, coverage, and release
-setup consume that declaration. Run `just setup-tools` after changing it:
-managed Cargo tools are installed separately for each compiler version.
+The current MSRV and contributor toolchain are Rust 1.100.1. Both packages inherit
+`workspace.package.rust-version` from the root manifest. RRT checks that declaration
+and the toolchain channel against its bundled compiler. When the compiler changes,
+review `clippy.toml` and the recorded benchmark environments together, then run
+`just setup-tools` to install managed Cargo tools for the new compiler.
 
 The Linux, macOS, and Windows MSVC CI matrix and strict floating-point policy
-define the support contract. Historical compiler measurements and migration
-evidence belong in the [Rust 1.99 study](docs/archive/performance/studies/rust-1.99.md).
+define the support contract. For a cross-check of the library alone, use
+`cargo check --locked --package la-stack --lib --target <triple>` with the
+target's Rust standard library installed. Repeat with `--features exact`.
+Checking all targets also builds development dependencies and requires a C
+compiler and headers for the target. Native CI checks linking and execution.
+Historical compiler measurements and migration evidence belong in the
+[Rust 1.99 study](docs/archive/performance/studies/rust-1.99.md).
 
 ## Contributor Workflow
 

@@ -7,8 +7,12 @@
 //! and the
 //! [solution enclosure proof](https://github.com/acgetchell/la-stack/blob/main/docs/mathematical_basis.md#interval-linear-solves).
 
-use crate::rounding::{compare_product_with_rounded, compare_quotient_with_rounded, two_sum_error};
-use crate::{ArithmeticOperation, IntervalBound, IntervalOperand, LaError, Matrix};
+use core::cmp::Ordering;
+
+use crate::rounding::{
+    compare_product_with_rounded, compare_quotient_with_rounded, residual_ordering, two_sum_error,
+};
+use crate::{ArithmeticOperation, IntervalBound, LaError, Matrix, Operand};
 
 /// Largest dimension supported by [`IntervalMatrix::det`] and
 /// [`IntervalMatrix::det_sign`].
@@ -45,6 +49,15 @@ pub const MAX_INTERVAL_MATRIX_DIM: usize = 7;
 /// # Ok(())
 /// # }
 /// ```
+///
+/// Private endpoints prevent construction of an inverted interval. Use
+/// [`Self::try_new`] to check raw bounds.
+///
+/// ```compile_fail,E0451
+/// use la_stack::Interval;
+///
+/// let _ = Interval { lower: 2.0, upper: 1.0 };
+/// ```
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Interval {
@@ -52,11 +65,30 @@ pub struct Interval {
     upper: f64,
 }
 
+/// An interval that excludes zero, suitable for division at either endpoint.
+#[derive(Clone, Copy)]
+struct IntervalDivisor(Interval);
+
 /// Sign evidence from an outward-rounded interval determinant.
 ///
 /// `Positive`, `Negative`, and `Zero` are proofs about every determinant
 /// represented by the interval matrix. `Inconclusive` means the computed
 /// enclosure overlaps zero and must not be interpreted as exact singularity.
+///
+/// # Examples
+/// Compare two results of [`IntervalMatrix::det_sign`] that both allow zero.
+///
+/// ```
+/// use la_stack::prelude::*;
+///
+/// # fn main() -> Result<(), LaError> {
+/// let uncertain = IntervalMatrix::from_rows([[Interval::try_new(0.0, 1.0)?]]);
+/// assert_eq!(uncertain.det_sign()?, IntervalDeterminantSign::Inconclusive);
+/// let zero = IntervalMatrix::<1>::zero();
+/// assert_eq!(zero.det_sign()?, IntervalDeterminantSign::Zero);
+/// # Ok(())
+/// # }
+/// ```
 #[must_use]
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,18 +159,7 @@ const fn rounded_add_bounds(
 
     let error = two_sum_error(left, right, rounded);
     // The ordered FastTwoSum residual is finite for finite operands and sum.
-    let (lower, upper) = if error < 0.0 {
-        (rounded.next_down(), rounded)
-    } else if error > 0.0 {
-        (rounded, rounded.next_up())
-    } else {
-        (rounded, rounded)
-    };
-    if !lower.is_finite() || !upper.is_finite() {
-        return Err(LaError::interval_range_exhausted(operation));
-    }
-
-    Ok((canonical_zero(lower), canonical_zero(upper)))
+    adjacent_bounds(rounded, residual_ordering(error), operation)
 }
 
 /// Round only the endpoint used by a non-singleton interval sum.
@@ -163,7 +184,7 @@ const fn rounded_add_endpoint<const UPPER: bool>(
     if !endpoint.is_finite() {
         return Err(LaError::interval_range_exhausted(operation));
     }
-    Ok(canonical_zero(endpoint))
+    Ok(endpoint)
 }
 
 /// Turn a finite rounded product into the tight adjacent-float enclosure of the
@@ -200,21 +221,19 @@ const fn rounded_product_bounds(
 #[inline(always)]
 const fn adjacent_bounds(
     rounded: f64,
-    relation: i8,
+    relation: Ordering,
     operation: ArithmeticOperation,
 ) -> Result<(f64, f64), LaError> {
-    let (lower, upper) = if relation < 0 {
-        (rounded.next_down(), rounded)
-    } else if relation > 0 {
-        (rounded, rounded.next_up())
-    } else {
-        (rounded, rounded)
+    let (lower, upper) = match relation {
+        Ordering::Less => (rounded.next_down(), rounded),
+        Ordering::Equal => (rounded, rounded),
+        Ordering::Greater => (rounded, rounded.next_up()),
     };
     if !lower.is_finite() || !upper.is_finite() {
         return Err(LaError::interval_range_exhausted(operation));
     }
 
-    Ok((canonical_zero(lower), canonical_zero(upper)))
+    Ok((lower, upper))
 }
 
 /// Enclose a quotient directly, including subnormal results and results rounded
@@ -292,7 +311,7 @@ impl Interval {
 
     /// Construct a point interval from a finite binary64 value.
     ///
-    /// This preserves the supplied value, including any earlier rounding.
+    /// This preserves earlier rounding and canonicalizes either signed zero to `+0.0`.
     /// Use [`try_from_subtraction`](Self::try_from_subtraction) to enclose a
     /// subtraction before its rounding uncertainty is lost.
     ///
@@ -312,10 +331,10 @@ impl Interval {
     /// Returns [`LaError::NonFinite`] when `value` is NaN or infinity.
     #[inline]
     pub const fn point(value: f64) -> Result<Self, LaError> {
-        match Self::try_new(value, value) {
-            Ok(interval) => Ok(interval),
-            Err(LaError::NonFinite { .. }) => Err(LaError::non_finite_input_scalar()),
-            Err(error) => Err(error),
+        if value.is_finite() {
+            Ok(Self::new_unchecked(value, value))
+        } else {
+            Err(LaError::non_finite_input_scalar())
         }
     }
 
@@ -352,14 +371,10 @@ impl Interval {
     #[inline]
     pub const fn try_from_subtraction(left: f64, right: f64) -> Result<Self, LaError> {
         if !left.is_finite() {
-            return Err(LaError::non_finite_input_interval_operand(
-                IntervalOperand::Left,
-            ));
+            return Err(LaError::non_finite_input_interval_operand(Operand::Left));
         }
         if !right.is_finite() {
-            return Err(LaError::non_finite_input_interval_operand(
-                IntervalOperand::Right,
-            ));
+            return Err(LaError::non_finite_input_interval_operand(Operand::Right));
         }
         if right == 0.0 {
             return Ok(Self::new_unchecked(left, left));
@@ -387,7 +402,9 @@ impl Interval {
         self.upper
     }
 
-    /// Return whether this interval contains the finite `value`.
+    /// Return whether `value` lies between the endpoints, inclusively.
+    ///
+    /// NaN and either infinity return `false`.
     #[inline]
     #[must_use]
     pub const fn contains(self, value: f64) -> bool {
@@ -468,6 +485,7 @@ impl Interval {
     /// # Errors
     /// Returns [`LaError::IntervalZeroDivisor`] if this interval contains zero,
     /// or [`LaError::IntervalRangeExhausted`] if no finite enclosure exists.
+    /// Both errors identify [`ArithmeticOperation::IntervalReciprocal`].
     #[inline]
     pub const fn try_recip(&self) -> Result<Self, LaError> {
         Self::ONE.try_div_for(self, ArithmeticOperation::IntervalReciprocal)
@@ -498,7 +516,8 @@ impl Interval {
     /// # Errors
     /// Returns [`LaError::IntervalZeroDivisor`] if `other` contains zero
     /// (even for a zero numerator), or [`LaError::IntervalRangeExhausted`] if
-    /// no finite enclosure exists.
+    /// no finite enclosure exists. Both errors identify
+    /// [`ArithmeticOperation::IntervalDivision`].
     #[inline]
     pub const fn try_div(&self, other: &Self) -> Result<Self, LaError> {
         self.try_div_for(other, ArithmeticOperation::IntervalDivision)
@@ -580,7 +599,7 @@ impl Interval {
         Ok(Self::new_unchecked(lower, upper))
     }
 
-    /// Construct an interval after its finite ordered-bound invariant is known.
+    /// Canonicalize signed zeros once the finite, ordered endpoints are known.
     #[inline]
     const fn new_unchecked(lower: f64, upper: f64) -> Self {
         Self {
@@ -770,18 +789,37 @@ impl Interval {
         Ok(Self::new_unchecked(lower, upper))
     }
 
+    /// A zero-containing interval is an invalid scalar divisor but an
+    /// inconclusive pivot. The operation that needs it owns the error.
+    const fn as_divisor(&self) -> Option<IntervalDivisor> {
+        if self.contains(0.0) {
+            None
+        } else {
+            Some(IntervalDivisor(*self))
+        }
+    }
+
     /// Divide while attributing range failure to the owning public operation.
     const fn try_div_for(
         &self,
         other: &Self,
         operation: ArithmeticOperation,
     ) -> Result<Self, LaError> {
-        if other.contains(0.0) {
+        let Some(divisor) = other.as_divisor() else {
             return Err(LaError::IntervalZeroDivisor {
+                operation,
                 lower: other.lower,
                 upper: other.upper,
             });
-        }
+        };
+        self.divide_by(divisor, operation)
+    }
+
+    const fn divide_by(
+        &self,
+        IntervalDivisor(other): IntervalDivisor,
+        operation: ArithmeticOperation,
+    ) -> Result<Self, LaError> {
         // On a rectangle with zero-free denominator, extrema occur at corners.
         // Point operands avoid computing the same quotient four times.
         let numerators = [self.lower, self.upper];
@@ -871,7 +909,24 @@ impl<const D: usize> IntervalMatrix<D> {
     ///
     /// This preserves the stored binary64 values exactly; it does not recover
     /// uncertainty from arithmetic performed before this call.
-    /// See [`IntervalMatrix`] for a determinant-sign example using this constructor.
+    ///
+    /// # Examples
+    /// ```
+    /// use la_stack::prelude::*;
+    ///
+    /// # fn main() -> Result<(), LaError> {
+    /// let a = IntervalMatrix::try_from_point_rows([[0.1]])?;
+    /// assert_eq!(a.try_get(0, 0)?, Interval::point(0.1)?);
+    /// core::assert_matches!(
+    ///     IntervalMatrix::try_from_point_rows([[0.0, f64::NAN], [1.0, 2.0]]),
+    ///     Err(LaError::NonFinite {
+    ///         location: NonFiniteLocation::MatrixCell { row: 0, col: 1, .. },
+    ///         origin: NonFiniteOrigin::Input, ..
+    ///     })
+    /// );
+    /// # Ok(())
+    /// # }
+    /// ```
     ///
     /// # Errors
     /// Returns [`LaError::NonFinite`] with matrix coordinates for the first NaN
@@ -948,6 +1003,19 @@ impl<const D: usize> IntervalMatrix<D> {
     }
 
     /// Borrow the row-major interval storage.
+    ///
+    /// A live view prevents mutation through [`Self::set`]. Use [`Self::get`]
+    /// to copy a single interval that you need to keep across a write.
+    ///
+    /// # Examples
+    /// ```compile_fail,E0502
+    /// use la_stack::{Interval, IntervalMatrix};
+    ///
+    /// let mut matrix = IntervalMatrix::<1>::identity();
+    /// let rows = matrix.as_rows();
+    /// assert!(matrix.set(0, 0, Interval::ZERO).is_ok());
+    /// assert_eq!(rows[0][0], Interval::ONE);
+    /// ```
     #[inline]
     #[must_use]
     pub const fn as_rows(&self) -> &[[Interval; D]; D] {
@@ -961,7 +1029,9 @@ impl<const D: usize> IntervalMatrix<D> {
         self.rows
     }
 
-    /// Get an interval entry with bounds checking.
+    /// Copy the entry at `(row, column)`, or return `None` if either index is out of bounds.
+    ///
+    /// Use [`Self::try_get`] to retain both indices in a typed error.
     #[inline]
     #[must_use]
     pub const fn get(&self, row: usize, column: usize) -> Option<Interval> {
@@ -974,16 +1044,26 @@ impl<const D: usize> IntervalMatrix<D> {
 
     /// Get an interval entry while preserving index context on failure.
     ///
-    /// See [`set`](Self::set) for an example of mutation and checked access.
+    /// # Examples
+    /// ```
+    /// use la_stack::prelude::*;
+    ///
+    /// # fn main() -> Result<(), LaError> {
+    /// let a = IntervalMatrix::<2>::identity();
+    /// assert_eq!(a.try_get(1, 1)?, Interval::ONE);
+    /// assert_eq!(a.get(1, 2), None);
+    /// assert_eq!(a.try_get(1, 2), Err(LaError::index_out_of_bounds(1, 2, 2)));
+    /// # Ok(())
+    /// # }
+    /// ```
     ///
     /// # Errors
     /// Returns [`LaError::IndexOutOfBounds`] when either index is not `< D`.
     #[inline]
     pub const fn try_get(&self, row: usize, column: usize) -> Result<Interval, LaError> {
-        if row < D && column < D {
-            Ok(self.rows[row][column])
-        } else {
-            Err(LaError::index_out_of_bounds(row, column, D))
+        match self.get(row, column) {
+            Some(value) => Ok(value),
+            None => Err(LaError::index_out_of_bounds(row, column, D)),
         }
     }
 
@@ -1084,16 +1164,17 @@ impl<const D: usize> IntervalMatrix<D> {
                 }
                 row += 1;
             }
-            if separation == 0.0 {
+            // Reuse the selected zero-free pivot for all rows below it.
+            let Some(pivot) = rows[pivot_row][column].as_divisor() else {
                 return Err(LaError::IntervalSolveInconclusive { pivot_col: column });
-            }
+            };
             rows.swap(column, pivot_row);
             work_rhs.swap(column, pivot_row);
             row = column + 1;
             while row < D {
                 if !rows[row][column].is_zero() {
                     let factor = match rows[row][column]
-                        .try_div_for(&rows[column][column], ArithmeticOperation::IntervalSolve)
+                        .divide_by(pivot, ArithmeticOperation::IntervalSolve)
                     {
                         Ok(factor) => factor,
                         Err(error) => return Err(error),
@@ -1117,26 +1198,29 @@ impl<const D: usize> IntervalMatrix<D> {
             }
             column += 1;
         }
-        let mut solution = [Interval::ZERO; D];
+        // Descending rows only need the solved suffix, so each result can
+        // replace its own right-hand side without touching the caller's input.
         let mut row = D;
         while row > 0 {
             row -= 1;
             let mut residual = work_rhs[row];
             let mut column = row + 1;
             while column < D {
-                residual = match residual.try_eliminate(&rows[row][column], &solution[column]) {
+                residual = match residual.try_eliminate(&rows[row][column], &work_rhs[column]) {
                     Ok(value) => value,
                     Err(error) => return Err(error),
                 };
                 column += 1;
             }
-            solution[row] =
-                match residual.try_div_for(&rows[row][row], ArithmeticOperation::IntervalSolve) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+            let Some(pivot) = rows[row][row].as_divisor() else {
+                return Err(LaError::IntervalSolveInconclusive { pivot_col: row });
+            };
+            work_rhs[row] = match residual.divide_by(pivot, ArithmeticOperation::IntervalSolve) {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
         }
-        Ok(solution)
+        Ok(work_rhs)
     }
 
     /// Enclose the determinant with division-free subset dynamic programming.
@@ -1266,8 +1350,11 @@ impl<const D: usize> IntervalMatrix<D> {
     /// ```
     ///
     /// # Errors
-    /// Propagates the dimension and arithmetic range failures from
-    /// [`det`](Self::det).
+    /// [`Self::det`] returns [`LaError::UnsupportedDimension`] for `D` above
+    /// [`MAX_INTERVAL_MATRIX_DIM`], or [`LaError::IntervalRangeExhausted`] with
+    /// [`ArithmeticOperation::IntervalDeterminant`] if an intermediate has no
+    /// finite binary64 enclosure. An enclosure that overlaps zero can still
+    /// return [`IntervalDeterminantSign::Inconclusive`] successfully.
     #[inline]
     pub const fn det_sign(&self) -> Result<IntervalDeterminantSign, LaError> {
         let determinant = match self.det() {
@@ -1300,7 +1387,7 @@ mod tests {
     use pastey::paste;
 
     use super::*;
-    use crate::{IntervalBound, IntervalOperand, NonFiniteLocation, NonFiniteOrigin};
+    use crate::{NonFiniteLocation, NonFiniteOrigin};
 
     #[test]
     fn point_and_bounds_enforce_interval_invariants() {
@@ -1349,7 +1436,7 @@ mod tests {
                 Interval::try_from_subtraction(value, 0.0),
                 Err(LaError::NonFinite {
                     location: NonFiniteLocation::IntervalOperand {
-                        operand: IntervalOperand::Left,
+                        operand: Operand::Left,
                     },
                     origin: NonFiniteOrigin::Input,
                 })
@@ -1358,7 +1445,7 @@ mod tests {
                 Interval::try_from_subtraction(0.0, value),
                 Err(LaError::NonFinite {
                     location: NonFiniteLocation::IntervalOperand {
-                        operand: IntervalOperand::Right,
+                        operand: Operand::Right,
                     },
                     origin: NonFiniteOrigin::Input,
                 })
@@ -1378,7 +1465,7 @@ mod tests {
             Interval::try_from_subtraction(f64::NAN, f64::INFINITY),
             Err(LaError::NonFinite {
                 location: NonFiniteLocation::IntervalOperand {
-                    operand: IntervalOperand::Left,
+                    operand: Operand::Left,
                 },
                 origin: NonFiniteOrigin::Input,
             })
@@ -1751,6 +1838,8 @@ mod tests {
                 IntervalDeterminantSign::Positive,
             ),
             (0.0, 0.0, IntervalDeterminantSign::Zero),
+            (-1.0, 0.0, IntervalDeterminantSign::Inconclusive),
+            (0.0, 1.0, IntervalDeterminantSign::Inconclusive),
             (-f64::MAX, f64::MAX, IntervalDeterminantSign::Inconclusive),
         ] {
             let interval = Interval::try_new(lower, upper)?;

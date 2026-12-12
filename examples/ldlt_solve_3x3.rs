@@ -1,12 +1,11 @@
 #![forbid(unsafe_code)]
 
-//! Solve a 3×3 symmetric positive definite system via LDLT factorization.
+//! Solve a symmetric positive-definite 3×3 system with [`Matrix::ldlt`].
 //!
-//! LDLT is the natural choice for SPD matrices (e.g. Gram matrices, covariance
-//! matrices, stiffness matrices).  It avoids the row swaps of LU and exploits
-//! symmetry, using roughly half the work.
+//! Reuse the same factors for [`Ldlt::solve`] and [`Ldlt::det`]. The matrix
+//! must be exactly symmetric and each computed pivot must exceed the tolerance.
 //!
-//! Run with: `cargo run --example ldlt_solve_3x3`
+//! Run `cargo run --locked --example ldlt_solve_3x3`.
 
 use approx::assert_abs_diff_eq;
 

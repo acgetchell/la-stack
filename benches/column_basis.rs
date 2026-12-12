@@ -5,45 +5,48 @@
 use std::{array::from_fn, hint::black_box};
 
 use criterion::Criterion;
+
 use la_stack::{Tolerance, column_basis};
 
 #[path = "common/bench_utils.rs"]
 mod bench_utils;
 use bench_utils::OrAbort;
 
+enum Pattern {
+    LeadingIdentity(f64),
+    RankOne,
+    NearDependent,
+}
+
 fn register<const R: usize, const C: usize>(c: &mut Criterion) {
-    for (name, scale, deficient) in [
-        ("full_rank", 1.0, false),
-        ("rank_one", 1.0, true),
-        ("near_dependent", 1.0, false),
-        ("small", 2.0_f64.powi(-900), false),
-        ("large", 2.0_f64.powi(900), false),
+    let pivots = from_fn::<_, R, _>(|i| i);
+    for (name, pattern) in [
+        ("full_rank", Pattern::LeadingIdentity(1.0)),
+        ("rank_one", Pattern::RankOne),
+        ("near_dependent", Pattern::NearDependent),
+        ("small", Pattern::LeadingIdentity(2.0_f64.powi(-900))),
+        ("large", Pattern::LeadingIdentity(2.0_f64.powi(900))),
     ] {
-        // A leading identity (or all-ones rank-one matrix) gives known rank
-        // without using another floating elimination as the oracle.
-        let rows: [[f64; C]; R] = from_fn(|r| {
-            from_fn(|col| {
-                if name == "near_dependent" {
-                    return if r == col {
-                        1.0 + 2.0_f64.powi(-30)
-                    } else {
-                        1.0
-                    };
-                }
-                if deficient || r == col || col >= R {
-                    scale
-                } else {
-                    0.0
-                }
-            })
-        });
+        // Each construction gives its rank independently of floating elimination.
+        let (rows, scale, rank) = match pattern {
+            Pattern::LeadingIdentity(scale) => {
+                let rows =
+                    from_fn(|r| from_fn(|col| if r == col || col >= R { scale } else { 0.0 }));
+                (rows, scale, R.min(C))
+            }
+            Pattern::RankOne => ([[1.0; C]; R], 1.0, 1),
+            Pattern::NearDependent => {
+                let diagonal = 1.0 + 2.0_f64.powi(-30);
+                let rows = from_fn(|r| from_fn(|col| if r == col { diagonal } else { 1.0 }));
+                (rows, 1.0, R.min(C))
+            }
+        };
         let tol = Tolerance::try_new(scale * 1e-12).or_abort("basis tolerance");
-        let expected: Vec<_> = (0..if deficient { 1 } else { R.min(C) }).collect();
         assert_eq!(
             column_basis(&rows, tol)
                 .or_abort("basis validation")
                 .columns(),
-            expected
+            &pivots[..rank]
         );
         c.bench_function(&format!("column_basis/{R}x{C}/{name}"), |b| {
             b.iter(|| {
@@ -56,7 +59,7 @@ fn register<const R: usize, const C: usize>(c: &mut Criterion) {
 fn affine<const R: usize, const C: usize>(c: &mut Criterion) {
     let rows: [[f64; C]; R] =
         from_fn(|r| from_fn(|col| f64::from(col == C - 1 || (r > 0 && col == r - 1))));
-    let expected: Vec<_> = (0..R - 1).chain([C - 1]).collect();
+    let expected = from_fn::<_, R, _>(|i| if i + 1 == R { C - 1 } else { i });
     let tol = Tolerance::try_new(1e-12).or_abort("affine tolerance");
     assert_eq!(
         column_basis(&rows, tol)

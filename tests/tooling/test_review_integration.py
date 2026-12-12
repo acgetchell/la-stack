@@ -14,7 +14,7 @@ from research_repo_tools.just_inspect import inspect_justfile
 from research_repo_tools.measurement import resolve_revision
 from research_repo_tools.process import run_command
 
-from tests.tooling.support_checkout import REPO_ROOT, copy_repo_files, fixture_git
+from tests.tooling.support_checkout import REPO_ROOT, copy_repo_files, fixture_git, installed_python_env
 from tests.tooling.support_workflow import reachable_recipes
 
 
@@ -77,7 +77,7 @@ def recipe(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
         "just",
         args,
         cwd=root,
-        env=os.environ | {"UV_NO_SYNC": "1", "UV_PROJECT_ENVIRONMENT": sys.prefix},
+        env=installed_python_env(),
         check=False,
     )
 

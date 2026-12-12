@@ -7,6 +7,7 @@ import shlex
 import sys
 import tomllib
 import zipfile
+from collections import ChainMap
 from importlib.metadata import distribution, version
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -20,6 +21,7 @@ from research_repo_tools.just_inspect import inspect_justfile
 from research_repo_tools.process import run_command
 from research_repo_tools.python_tools import TOOLS, versions as shared_tool_versions
 from research_repo_tools.toml_source import remove_value, set_value
+from research_repo_tools.toolchain_config import shared_rust_channel
 
 from tests.tooling.support_checkout import PYTHON_ENV_FILES, REPO_ROOT, copy_repo_files
 
@@ -72,7 +74,9 @@ def test_tooling_selection_matches_manifest_lock_and_installation() -> None:
     assert "build-system" not in manifest
     assert manifest["dependency-groups"]["tooling"] == [f"research-repo-tools[python-tools,semgrep]=={expected_version}"]
     assert {"include-group": "tooling"} in manifest["dependency-groups"]["dev"]
-    assert manifest["tool"]["research-repo-tools"]["toolchain"]["inherit-python-tools"] is True
+    toolchain = manifest["tool"]["research-repo-tools"]["toolchain"]
+    for pin in ("inherit-python", "inherit-python-tools", "inherit-rust", "inherit-rust-msrv"):
+        assert toolchain[pin] is True
     assert not {Requirement(item).name for item in manifest["dependency-groups"]["dev"] if isinstance(item, str)} & TOOLS
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
     package = next(item for item in lock["package"] if item["name"] == "research-repo-tools")
@@ -81,7 +85,7 @@ def test_tooling_selection_matches_manifest_lock_and_installation() -> None:
     selection = tomllib.loads((REPO_ROOT / "dependency-sources.toml").read_text(encoding="utf-8"))["sources"]["tooling"]
     package_selection = {"project": "python", "package": "research-repo-tools"}
     if development is None:
-        assert selection == {**package_selection, "version": expected_version}
+        assert selection == ChainMap({"version": expected_version}, package_selection)
         assert "research-repo-tools" not in manifest["tool"]["uv"].get("sources", {})
         assert package["source"] == {"registry": "https://pypi.org/simple"}
         assert package["sdist"]["hash"].startswith("sha256:")
@@ -95,7 +99,7 @@ def test_tooling_selection_matches_manifest_lock_and_installation() -> None:
         # The shared checker binds declaration, lock and both installed runtimes.
         assert development.version == expected_version
         assert development.revision is not None
-        assert selection == {**package_selection, "github": "acgetchell/research-repo-tools", "commit": development.revision, "directory": "."}
+        assert selection == ChainMap({"github": "acgetchell/research-repo-tools", "commit": development.revision, "directory": "."}, package_selection)
     locked = {item["name"]: item["version"] for item in lock["package"]}
     for name, expected in shared_tool_versions().items():
         assert locked[name] == version(name) == expected
@@ -112,6 +116,9 @@ def test_release_dependency_policy_covers_tooling_and_private_comparison_workspa
     assert manifest["workspace"]["members"] == ["benches/comparison"]
     comparison = tomllib.loads((REPO_ROOT / "benches/comparison/Cargo.toml").read_text(encoding="utf-8"))
     assert comparison["package"]["publish"] is False
+    assert manifest["package"]["rust-version"] == comparison["package"]["rust-version"] == {"workspace": True}
+    assert manifest["workspace"]["package"]["rust-version"] == shared_rust_channel()
+    assert tomllib.loads((REPO_ROOT / "clippy.toml").read_text(encoding="utf-8"))["msrv"] == shared_rust_channel()
 
 
 def test_source_build_policy_covers_native_dependencies_and_pinned_build_tools() -> None:
@@ -142,7 +149,7 @@ def test_source_build_policy_covers_native_dependencies_and_pinned_build_tools()
     assert selection.source.package == "research-repo-tools"
 
 
-@pytest.mark.parametrize("outcome", ["development", "published", "invalid-pin", "build-failure", "proof-failure"])
+@pytest.mark.parametrize("outcome", ["development", "published", "invalid-pin", "fetch-failure", "build-failure", "proof-failure"])
 def test_ci_dependency_recipe_preserves_development_pins_and_propagates_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
     recipe = inspect_justfile(REPO_ROOT).recipes["ci-dependencies"]
     interpreter = next(attribute["script"] for attribute in recipe["attributes"] if "script" in attribute)
@@ -161,18 +168,13 @@ def test_ci_dependency_recipe_preserves_development_pins_and_propagates_failures
 
     def invoke(arguments: list[str]) -> int:
         calls.append(arguments)
-        return 17 if (outcome, arguments[-1]) in {("build-failure", "dependency-builds"), ("proof-failure", "dependencies")} else 0
+        failures = {"fetch-failure": "cargo-fetch", "build-failure": "dependency-builds", "proof-failure": "dependencies"}
+        return 17 if failures.get(outcome) == arguments[-1] else 0
 
     monkeypatch.chdir(REPO_ROOT)
     monkeypatch.setattr("research_repo_tools.dependency_provenance.check_development_dependency", source)
     monkeypatch.setattr("research_repo_tools.cli.main", invoke)
 
-    def fetch(executable: str, arguments: list[str], *, cwd: Path, timeout: int) -> None:
-        assert cwd == REPO_ROOT
-        assert timeout == 600
-        calls.append([executable, *arguments])
-
-    monkeypatch.setattr("research_repo_tools.process.run_safe_command", fetch)
     if outcome == "invalid-pin":
         with pytest.raises(ValueError, match="development source identity differs"):
             runpy.run_path(str(script))
@@ -182,10 +184,25 @@ def test_ci_dependency_recipe_preserves_development_pins_and_propagates_failures
         assert stopped.value.code == 17
     else:
         runpy.run_path(str(script))
-    expected = [] if outcome in {"development", "invalid-pin"} else [["cargo", "fetch", "--locked"], ["release", "dependency-builds"]]
+    expected = [] if outcome in {"development", "invalid-pin"} else [["release", "cargo-fetch"]]
+    if outcome in {"published", "build-failure", "proof-failure"}:
+        expected.append(["release", "dependency-builds"])
     if outcome in {"published", "proof-failure"}:
         expected.append(["release", "dependencies"])
     assert calls == expected
+
+
+def test_shared_cargo_fetch_uses_the_locked_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use the release policy and managed Cargo selection without contacting the registry."""
+    commands: list[list[str]] = []
+
+    def record(_runtime: object, command: list[str]) -> int:
+        commands.append(command)
+        return 0
+
+    monkeypatch.setattr("research_repo_tools.toolchain.run_command", record)
+    assert main(["--root", str(REPO_ROOT), "release", "cargo-fetch"]) == 0
+    assert commands == [["cargo", "fetch", "--locked", "--manifest-path", str(REPO_ROOT / "Cargo.toml")]]
 
 
 @pytest.mark.parametrize(
@@ -219,9 +236,9 @@ def test_isolated_release_runtime_uses_the_same_selection_outside_checkout(tmp_p
     assert "research-repo-tools==" not in source
     (tmp_path / "research_repo_tools.py").write_text('raise RuntimeError("untrusted checkout import")\n', encoding="utf-8")
     (tmp_path / "tooling").mkdir()
-    copy_repo_files(tmp_path, *PYTHON_ENV_FILES, "rust-toolchain.toml")
-    # Observe the action after the installed CLI has parsed the workflow and entered its isolated runtime.
-    entry = "-m research_repo_tools release --isolated-runtime workflow check-benchmark"
+    copy_repo_files(tmp_path, *PYTHON_ENV_FILES, "rust-toolchain.toml", "tooling/release-assets.toml")
+    # Observe the action after the installed CLI has parsed the asset command and entered its isolated runtime.
+    entry = "-m research_repo_tools release --isolated-runtime assets"
     assert source.count(entry) == 1
     (tmp_path / "justfile").write_text(source.replace(entry, entry.replace("-m research_repo_tools", "probe.py")), encoding="utf-8")
     (tmp_path / "probe.py").write_text(
@@ -232,7 +249,7 @@ def test_isolated_release_runtime_uses_the_same_selection_outside_checkout(tmp_p
         "def observe(args, settings):\n"
         '    d = distribution("research-repo-tools")\n'
         '    identity = [d.version, research_repo_tools.__file__, d.read_text("direct_url.json")]\n'
-        '    print(json.dumps([*identity, str(args.directory), os.environ["PATH"], sys.flags.isolated]))\n'
+        '    print(json.dumps([*identity, str(args.output), os.environ["PATH"], sys.flags.isolated]))\n'
         "    return 0\n"
         "cli.run = observe\n"
         "raise SystemExit(cli.main())\n",
@@ -252,12 +269,23 @@ def test_isolated_release_runtime_uses_the_same_selection_outside_checkout(tmp_p
             str(tmp_path / "justfile"),
             "--working-directory",
             str(tmp_path),
-            "_release-candidate",
-            str(tmp_path / "input with spaces"),
+            "release-assets",
+            "preflight",
+            "tooling/release-assets.toml",
+            "--checkout",
+            str(tmp_path),
+            "--tag",
+            "v0.5.42",
+            "--commit",
+            "a" * 40,
+            "--output",
+            str(tmp_path / "output with spaces.json"),
         ],
         timeout=180,
         cwd=tmp_path,
+        check=False,
     )
+    assert result.returncode == 0, result.stderr
     installed_version, location, provenance, arguments, search_path, isolated = json.loads(result.stdout)
     assert installed_version == expected
     development = check_development_dependency(REPO_ROOT)
@@ -270,7 +298,7 @@ def test_isolated_release_runtime_uses_the_same_selection_outside_checkout(tmp_p
         }
     assert not Path(location).resolve().is_relative_to(REPO_ROOT)
     assert not Path(location).resolve().is_relative_to(tmp_path)
-    assert arguments == str(tmp_path / "input with spaces")
+    assert arguments == str(tmp_path / "output with spaces.json")
     assert isolated == 1
     paths = search_path.split(os.pathsep)
     assert str(outside.resolve()) in paths

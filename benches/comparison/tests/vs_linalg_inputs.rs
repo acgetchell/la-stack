@@ -4,6 +4,8 @@
 
 #![cfg(feature = "bench")]
 
+use core::array::from_fn;
+
 use approx::assert_abs_diff_eq;
 use faer::linalg::matmul::dot::inner_prod;
 use faer::linalg::solvers::Solve;
@@ -16,23 +18,20 @@ use nalgebra::{Const, DimMin, SMatrix, SVector};
 use la_stack::ExactF64Conversion;
 use la_stack::{DEFAULT_SINGULAR_TOL, Matrix, Tolerance, Vector};
 
+#[path = "../../common/baseline_matrix.rs"]
+mod baseline_matrix;
 #[path = "../../common/bench_utils.rs"]
 mod bench_utils;
 #[path = "../../common/vs_linalg.rs"]
-pub mod vs_linalg_common;
+mod vs_linalg_common;
 
+use baseline_matrix::{make_matrix_rows, make_vector_array, matrix_entry, vector_entry};
 use vs_linalg_common::{
-    LuSolveScenario, make_balanced_dynamic_range_rows, validated_lu_solve_input,
-};
-use vs_linalg_common::{
-    PreparedFaerLuDet, faer_det_from_ldlt, faer_perm_sign, make_ill_conditioned_matrix_rows,
-    make_matrix_rows, make_pivoting_matrix_rows, make_vector_array, matrix_entry,
-    nalgebra_inf_norm, vector_entry,
-};
-use vs_linalg_common::{
-    delaunay_scaled_norm, iterative_hypot, make_norm_descending_array,
-    make_norm_repeated_scale_array, make_norm_sparse_array, make_norm_wide_dynamic_range_array,
-    norm_scenarios,
+    FaerNormInput, LuSolveScenario, PreparedFaerLuDet, delaunay_scaled_norm, faer_det_from_ldlt,
+    faer_perm_sign, iterative_hypot, make_balanced_dynamic_range_rows,
+    make_ill_conditioned_matrix_rows, make_norm_descending_array, make_norm_repeated_scale_array,
+    make_norm_sparse_array, make_norm_wide_dynamic_range_array, make_pivoting_matrix_rows,
+    nalgebra_inf_norm, norm_scenarios, validated_lu_solve_input,
 };
 
 /// Assert scalar agreement with a tolerance that scales for larger magnitudes.
@@ -49,20 +48,66 @@ fn assert_close(label: &str, actual: f64, expected: f64) {
     );
 }
 
-/// Assert componentwise agreement for fixed-size vector results from peer crates.
-fn assert_vector_close<const D: usize>(label: &str, actual: [f64; D], expected: [f64; D]) {
-    for i in 0..D {
-        assert_close(&format!("{label}[{i}]"), actual[i], expected[i]);
+/// Check each solution against the stored equations as well as the other solvers.
+fn assert_baseline_solutions<const D: usize>(
+    matrix: &Matrix<D>,
+    rhs: &Vector<D>,
+    solutions: [(&str, [f64; D]); 3],
+) {
+    // Strict row dominance bounds ||A^-1||∞ by the reciprocal of the
+    // smallest diagonal margin. Check that κ∞ ≤ 2 on this corpus before
+    // using the scaled residual as evidence of small forward error.
+    let mut margin = f64::INFINITY;
+    let mut norm = 0.0_f64;
+    for (i, row) in matrix.as_rows().iter().enumerate() {
+        let off_diagonal: f64 = row[..i].iter().chain(&row[i + 1..]).map(|x| x.abs()).sum();
+        margin = margin.min(row[i].abs() - off_diagonal);
+        norm = norm.max(row[i].abs() + off_diagonal);
     }
+    assert!(margin > 0.0 && norm <= 2.0 * margin);
+
+    let max_abs = |v: &[f64; D]| v.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    for (label, x) in &solutions {
+        // Allow for factorization, two substitutions and a separate
+        // unfused matrix-vector product measuring the residual.
+        let scale = norm.mul_add(max_abs(x), max_abs(rhs.as_array()));
+        let budget = 8.0 * f64::from(u32::try_from(D).unwrap()) * f64::EPSILON * scale;
+        assert!(budget.is_finite());
+        for (i, row) in matrix.as_rows().iter().enumerate() {
+            let observed: f64 = row.iter().zip(x).map(|(a, v)| a * v).sum();
+            let residual = (observed - rhs.as_array()[i]).abs();
+            assert!(
+                residual <= budget,
+                "{label}[{i}] residual exceeds budget: {residual:e} > {budget:e}"
+            );
+        }
+    }
+    let [(_, reference), peers @ ..] = &solutions;
+    for (label, actual) in peers {
+        for (i, (&value, &expected)) in actual.iter().zip(reference).enumerate() {
+            assert_close(&format!("{label}[{i}]"), value, expected);
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "residual exceeds budget")]
+fn agreeing_solvers_must_still_satisfy_the_equations() {
+    let matrix = Matrix::try_from_rows(make_matrix_rows::<2>()).unwrap();
+    let rhs = Vector::try_new(make_vector_array(0.0)).unwrap();
+    assert_baseline_solutions(&matrix, &rhs, [("wrong", [0.0; 2]); 3]);
 }
 
 /// Copy a faer single-column solve result into an array for componentwise checks.
 fn faer_column_to_array<const D: usize>(m: &Mat<f64>) -> [f64; D] {
-    let mut data = [0.0; D];
-    for i in 0..D {
-        data[i] = m[(i, 0)];
-    }
-    data
+    assert_eq!(m.shape(), (D, 1), "unexpected faer solve result shape");
+    from_fn(|i| m[(i, 0)])
+}
+
+#[test]
+#[should_panic(expected = "unexpected faer solve result shape")]
+fn faer_column_to_array_rejects_extra_columns() {
+    let _ = faer_column_to_array::<2>(&Mat::zeros(2, 2));
 }
 
 /// Copy a nalgebra stack vector into an array for componentwise checks.
@@ -85,7 +130,10 @@ where
         let na = SMatrix::<f64, D, D>::from_fn(|i, j| input.matrix().as_rows()[i][j]);
         let nrhs = SVector::<f64, D>::from_fn(|i, _| input.rhs().as_array()[i]);
         let nx = na.lu().solve(&nrhs).unwrap_or_else(|| {
-            panic!("nalgebra diagnostic solve failed: scenario={scenario:?}, D={D}")
+            panic!(
+                "nalgebra diagnostic solve failed for {}, D={D}",
+                scenario.name()
+            )
         });
         input.validate_solution(&nalgebra_vector_to_array(&nx));
 
@@ -130,16 +178,14 @@ where
         .solve(&nrhs)
         .unwrap_or_else(|| panic!("nalgebra LU solve returned no result"));
     let fa_lu_x = fa_lu.solve(&frhs);
-    let la_lu_x = la_lu_x.into_array();
-    assert_vector_close(
-        "nalgebra_solve_from_lu",
-        nalgebra_vector_to_array(&na_lu_x),
-        la_lu_x,
-    );
-    assert_vector_close(
-        "faer_solve_from_lu",
-        faer_column_to_array(&fa_lu_x),
-        la_lu_x,
+    assert_baseline_solutions(
+        &a,
+        &rhs,
+        [
+            ("la_stack_solve_from_lu", la_lu_x.into_array()),
+            ("nalgebra_solve_from_lu", nalgebra_vector_to_array(&na_lu_x)),
+            ("faer_solve_from_lu", faer_column_to_array(&fa_lu_x)),
+        ],
     );
 }
 
@@ -183,16 +229,17 @@ fn assert_ldlt_agreement<const D: usize>() {
         .unwrap_or_else(|err| panic!("la_stack LDLT solve failed: {err}"));
     let na_cholesky_x = na_cholesky.solve(&nrhs);
     let fa_ldlt_x = fa_ldlt.solve(&frhs);
-    let la_ldlt_x = la_ldlt_x.into_array();
-    assert_vector_close(
-        "nalgebra_solve_from_cholesky",
-        nalgebra_vector_to_array(&na_cholesky_x),
-        la_ldlt_x,
-    );
-    assert_vector_close(
-        "faer_solve_from_ldlt",
-        faer_column_to_array(&fa_ldlt_x),
-        la_ldlt_x,
+    assert_baseline_solutions(
+        &a,
+        &rhs,
+        [
+            ("la_stack_solve_from_ldlt", la_ldlt_x.into_array()),
+            (
+                "nalgebra_solve_from_cholesky",
+                nalgebra_vector_to_array(&na_cholesky_x),
+            ),
+            ("faer_solve_from_ldlt", faer_column_to_array(&fa_ldlt_x)),
+        ],
     );
 }
 
@@ -335,7 +382,7 @@ fn faer_permutation_sign_handles_valid_cycle_parities() {
 
 #[test]
 fn faer_permutation_sign_handles_large_transpositions() {
-    let mut forward: [usize; 129] = std::array::from_fn(|index| index);
+    let mut forward: [usize; 129] = from_fn(|index| index);
     forward.swap(127, 128);
     let permutation = PermRef::new_checked(&forward, &forward, forward.len());
 
@@ -424,23 +471,31 @@ fn assert_matrix_norm_inf_agreement<const D: usize>() {
     let a = Matrix::<D>::try_from_rows(make_matrix_rows::<D>())
         .unwrap_or_else(|err| panic!("la_stack matrix construction failed: {err}"));
     let na = SMatrix::<f64, D, D>::from_fn(matrix_entry::<D>);
-    let fa = Mat::<f64>::from_fn(D, D, matrix_entry::<D>);
+    let fa = FaerNormInput::<D>::new(Mat::from_fn(D, D, matrix_entry::<D>));
 
     let la_norm = a
         .norm_inf()
         .unwrap_or_else(|err| panic!("la_stack norm_inf failed: {err}"));
     assert_close("nalgebra_inf_norm", nalgebra_inf_norm(&na), la_norm);
-    let mut fa_norm = 0.0;
-    for r in 0..D {
-        let mut row_sum = 0.0;
-        for c in 0..D {
-            row_sum += fa[(r, c)].abs();
-        }
-        if row_sum > fa_norm {
-            fa_norm = row_sum;
-        }
-    }
-    assert_close("faer_inf_norm", fa_norm, la_norm);
+    assert_close("faer_inf_norm", fa.norm_inf(), la_norm);
+}
+
+#[test]
+#[should_panic(expected = "unexpected faer norm input shape")]
+fn faer_norm_input_rejects_extra_rows() {
+    let _ = FaerNormInput::<2>::new(Mat::zeros(3, 2));
+}
+
+#[test]
+fn matrix_norm_inf_distinguishes_absolute_row_sums_from_column_sums() {
+    // Absolute row sums are 7 and 3. Column sums peak at 6 and signed rows at 3.
+    let rows = [[-3.0, 4.0], [1.0, 2.0]];
+    let matrix = Matrix::try_from_rows(rows).unwrap();
+    let na = SMatrix::<f64, 2, 2>::from_fn(|i, j| rows[i][j]);
+    let fa = FaerNormInput::<2>::new(Mat::from_fn(2, 2, |i, j| rows[i][j]));
+    assert_eq!(matrix.norm_inf(), Ok(7.0));
+    assert_abs_diff_eq!(nalgebra_inf_norm(&na), 7.0, epsilon = 0.0);
+    assert_abs_diff_eq!(fa.norm_inf(), 7.0, epsilon = 0.0);
 }
 
 /// Generate focused cross-crate smoke tests for a benchmark dimension.

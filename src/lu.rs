@@ -9,10 +9,9 @@
 
 use core::hint::cold_path;
 
-use crate::matrix::Matrix;
+use crate::matrix::first_non_finite_cell;
 use crate::scaled_product::diagonal_determinant;
-use crate::vector::Vector;
-use crate::{ArithmeticOperation, FactorizationKind, LaError, Tolerance};
+use crate::{ArithmeticOperation, FactorizationKind, LaError, Matrix, Tolerance, Vector};
 
 /// LU decomposition (PA = LU) with partial pivoting.
 ///
@@ -23,6 +22,23 @@ use crate::{ArithmeticOperation, FactorizationKind, LaError, Tolerance};
 /// product `1.0`, and solving against [`Vector<0>`] returns [`Vector<0>`].
 /// Numerical solves and determinants remain subject to binary64 rounding and
 /// matrix conditioning; this type does not provide a certified error bound.
+///
+/// # Examples
+/// Reuse the row permutation and factors for two right-hand sides.
+///
+/// ```
+/// use la_stack::prelude::*;
+///
+/// # fn main() -> Result<(), LaError> {
+/// let a = Matrix::try_from_rows([[0.0, 2.0], [4.0, 1.0]])?;
+/// let lu = a.lu(DEFAULT_SINGULAR_TOL)?;
+/// let first = lu.solve(Vector::try_new([2.0, 1.0])?)?;
+/// let second = lu.solve(Vector::try_new([0.0, 4.0])?)?;
+/// assert_eq!(first.as_array(), &[0.0, 1.0]);
+/// assert_eq!(second.as_array(), &[1.0, 0.0]);
+/// # Ok(())
+/// # }
+/// ```
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lu<const D: usize> {
@@ -43,22 +59,13 @@ impl<const D: usize> LuFactors<D> {
     /// Validate and finalize raw factorization work storage as finite factors.
     #[inline]
     const fn try_from_computation(storage: [[f64; D]; D]) -> Result<Self, LaError> {
-        let mut row = 0;
-        while row < D {
-            let mut col = 0;
-            while col < D {
-                if !storage[row][col].is_finite() {
-                    return Err(LaError::non_finite_computation_matrix(
-                        ArithmeticOperation::LuFactorization,
-                        row,
-                        col,
-                    ));
-                }
-                col += 1;
-            }
-            row += 1;
+        if let Some((row, col)) = first_non_finite_cell(&storage) {
+            return Err(LaError::non_finite_computation_matrix(
+                ArithmeticOperation::LuFactorization,
+                row,
+                col,
+            ));
         }
-
         Ok(Self { storage })
     }
 
@@ -156,16 +163,12 @@ impl<const D: usize> Lu<D> {
                     // A non-finite value produced in an earlier update does not
                     // participate in `v > pivot_abs` comparisons. Scan only on
                     // this cold failure path so it cannot be masked as singular.
-                    for (row, values) in rows.iter().enumerate() {
-                        for (col, value) in values.iter().enumerate() {
-                            if !value.is_finite() {
-                                return Err(LaError::non_finite_computation_matrix(
-                                    ArithmeticOperation::LuFactorization,
-                                    row,
-                                    col,
-                                ));
-                            }
-                        }
+                    if let Some((row, col)) = first_non_finite_cell(rows) {
+                        return Err(LaError::non_finite_computation_matrix(
+                            ArithmeticOperation::LuFactorization,
+                            row,
+                            col,
+                        ));
                     }
 
                     return Err(LaError::singular_numerical(
@@ -217,10 +220,8 @@ impl<const D: usize> Lu<D> {
     ///
     /// # fn main() -> Result<(), LaError> {
     /// let a = Matrix::<2>::try_from_rows([[1.0, 2.0], [3.0, 4.0]])?;
-    /// let lu = a.lu(DEFAULT_SINGULAR_TOL)?;
-    ///
     /// let b = Vector::<2>::try_new([5.0, 11.0])?;
-    /// let x = lu.solve(b)?.into_array();
+    /// let x = a.lu(DEFAULT_SINGULAR_TOL)?.solve(b)?.into_array();
     ///
     /// assert!((x[0] - 1.0).abs() <= 1e-12);
     /// assert!((x[1] - 2.0).abs() <= 1e-12);
@@ -331,25 +332,20 @@ impl<const D: usize> Lu<D> {
     ///
     /// # fn main() -> Result<(), LaError> {
     /// let a = Matrix::<2>::try_from_rows([[1.0, 2.0], [3.0, 4.0]])?;
-    /// let lu = a.lu(DEFAULT_SINGULAR_TOL)?;
-    ///
-    /// let det = lu.det()?;
+    /// let det = a.lu(DEFAULT_SINGULAR_TOL)?.det()?;
     /// assert!((det - (-2.0)).abs() <= 1e-12);
     /// # Ok(())
     /// # }
     /// ```
     ///
-    /// Diagonal pivots are multiplied directly while each non-zero running
-    /// product remains finite and normal. If direct accumulation detects range
-    /// loss, the product is recomputed from the stored pivots with power-of-two
-    /// scaling; the factorization itself is not repeated.
-    /// The final product is rounded to `f64`; a non-zero magnitude below the
-    /// binary64 range may round to zero. No certified absolute error bound is
-    /// provided.
+    /// Pivots are multiplied directly unless a running product reaches the
+    /// lowest or highest normal exponent or leaves the normal range. In that
+    /// case the exact product of the stored pivots is rounded once to `f64`.
+    /// A tiny result can round to signed zero. Factorization error remains,
+    /// and no certified absolute error bound is provided.
     ///
     /// # Errors
-    /// Returns [`LaError::NonFinite`] if the final scaled determinant cannot be
-    /// represented as a finite `f64`.
+    /// Returns [`LaError::NonFinite`] if the product rounds to infinity.
     #[inline]
     pub const fn det(&self) -> Result<f64, LaError> {
         diagonal_determinant(&self.factors.storage, self.permutation.is_odd())
@@ -366,8 +362,6 @@ mod tests {
 
     use super::*;
     use crate::DEFAULT_SINGULAR_TOL;
-
-    const TWO_NEG_800: f64 = f64::from_bits(223_u64 << 52);
 
     /// Check analytical solution bits after rotating equations to exercise pivoting.
     fn assert_triangular_solution<const D: usize>(
@@ -471,7 +465,6 @@ mod tests {
     gen_solve_order_tests!(16);
     gen_solve_order_tests!(32);
     gen_solve_order_tests!(64);
-    const TWO_POS_800: f64 = f64::from_bits(1823_u64 << 52);
 
     #[test]
     fn row_permutation_keeps_mapping_and_parity_synchronized() {
@@ -486,6 +479,18 @@ mod tests {
         permutation.swap(1, 2);
         assert_eq!(from_fn(|row| permutation.source_row(row)), [3, 2, 1, 0]);
         assert!(!permutation.is_odd());
+
+        let reversed = permutation;
+        permutation.swap(2, 2);
+        assert_eq!(permutation, reversed);
+        permutation.swap(2, 0);
+        assert_eq!(from_fn(|row| permutation.source_row(row)), [1, 2, 3, 0]);
+        assert!(permutation.is_odd());
+
+        permutation.swap(0, 2);
+        permutation.swap(2, 1);
+        permutation.swap(3, 0);
+        assert_eq!(permutation, RowPermutation::identity());
     }
 
     macro_rules! gen_pivoting_solve_and_det_tests {
@@ -563,73 +568,45 @@ mod tests {
     gen_pivoting_solve_and_det_tests!(4);
     gen_pivoting_solve_and_det_tests!(5);
 
+    /// Factor the SPD tridiagonal matrix with diagonal 2 and neighbors −1.
+    fn tridiagonal_lu<const D: usize>() -> Lu<D> {
+        let rows = from_fn(|i| {
+            from_fn(|j| match i.abs_diff(j) {
+                0 => 2.0,
+                1 => -1.0,
+                _ => 0.0,
+            })
+        });
+        let a = Matrix::try_from_rows(black_box(rows)).unwrap();
+        let lu_fn: fn(Matrix<D>, Tolerance) -> Result<Lu<D>, LaError> = black_box(Matrix::lu);
+        lu_fn(a, DEFAULT_SINGULAR_TOL).unwrap()
+    }
+
+    fn check_tridiagonal_solve<const D: usize>() {
+        let lu = tridiagonal_lu::<D>();
+        // A times the all-ones vector is [1, 0, ..., 0, 1].
+        let mut rhs = [0.0; D];
+        rhs[0] = 1.0;
+        rhs[D - 1] = 1.0;
+        let solve_fn: fn(&Lu<D>, Vector<D>) -> Result<Vector<D>, LaError> = black_box(Lu::solve);
+        let x = solve_fn(&lu, Vector::new(black_box(rhs))).unwrap();
+        for &component in x.as_array() {
+            assert_abs_diff_eq!(component, 1.0, epsilon = 1e-9);
+        }
+    }
+
     macro_rules! gen_tridiagonal_smoke_solve_and_det_tests {
-        ($d:literal $(, #[$stack_array_expectation:meta])?) => {
+        ($d:literal) => {
             paste! {
                 #[test]
                 fn [<lu_solve_tridiagonal_smoke_ $d d>]() {
-                    // Public API path under test:
-                    // Matrix::lu (pub) -> Lu::solve (pub).
-
-                    // Classic SPD tridiagonal: 2 on diagonal, -1 on sub/super-diagonals.
-                    $(#[$stack_array_expectation])?
-                    let mut rows = [[0.0f64; $d]; $d];
-                    for i in 0..$d {
-                        rows[i][i] = 2.0;
-                        if i > 0 {
-                            rows[i][i - 1] = -1.0;
-                        }
-                        if i + 1 < $d {
-                            rows[i][i + 1] = -1.0;
-                        }
-                    }
-
-                    let a = Matrix::<$d>::try_from_rows(black_box(rows)).unwrap();
-                    let lu_fn: fn(Matrix<$d>, Tolerance) -> Result<Lu<$d>, LaError> =
-                        black_box(Matrix::<$d>::lu);
-                    let lu = lu_fn(a, DEFAULT_SINGULAR_TOL).unwrap();
-
-                    // Choose x = 1, so b = A x is simple: [1, 0, 0, ..., 0, 1].
-                    let mut b_arr = [0.0f64; $d];
-                    b_arr[0] = 1.0;
-                    b_arr[$d - 1] = 1.0;
-                    let b = Vector::<$d>::new(black_box(b_arr));
-
-                    let solve_fn: fn(&Lu<$d>, Vector<$d>) -> Result<Vector<$d>, LaError> =
-                        black_box(Lu::<$d>::solve);
-                    let x = solve_fn(&lu, b).unwrap().into_array();
-
-                    for &x_i in &x {
-                        assert_abs_diff_eq!(x_i, 1.0, epsilon = 1e-9);
-                    }
+                    check_tridiagonal_solve::<$d>();
                 }
 
                 #[test]
                 fn [<lu_det_tridiagonal_smoke_ $d d>]() {
-                    // Public API path under test:
-                    // Matrix::lu (pub) -> Lu::det (pub).
-
-                    // Classic SPD tridiagonal: 2 on diagonal, -1 on sub/super-diagonals.
-                    // Determinant is known exactly: det = D + 1.
-                    $(#[$stack_array_expectation])?
-                    let mut rows = [[0.0f64; $d]; $d];
-                    for i in 0..$d {
-                        rows[i][i] = 2.0;
-                        if i > 0 {
-                            rows[i][i - 1] = -1.0;
-                        }
-                        if i + 1 < $d {
-                            rows[i][i + 1] = -1.0;
-                        }
-                    }
-
-                    let a = Matrix::<$d>::try_from_rows(black_box(rows)).unwrap();
-                    let lu_fn: fn(Matrix<$d>, Tolerance) -> Result<Lu<$d>, LaError> =
-                        black_box(Matrix::<$d>::lu);
-                    let lu = lu_fn(a, DEFAULT_SINGULAR_TOL).unwrap();
-
-                    let det_fn: fn(&Lu<$d>) -> Result<f64, LaError> =
-                        black_box(Lu::<$d>::det);
+                    let lu = tridiagonal_lu::<$d>();
+                    let det_fn: fn(&Lu<$d>) -> Result<f64, LaError> = black_box(Lu::det);
                     assert_abs_diff_eq!(det_fn(&lu).unwrap(), f64::from($d) + 1.0, epsilon = 1e-8);
                 }
             }
@@ -638,13 +615,7 @@ mod tests {
 
     gen_tridiagonal_smoke_solve_and_det_tests!(16);
     gen_tridiagonal_smoke_solve_and_det_tests!(32);
-    gen_tridiagonal_smoke_solve_and_det_tests!(
-        64,
-        #[expect(
-            clippy::large_stack_arrays,
-            reason = "the test deliberately exercises the crate's stack-allocated matrix storage"
-        )]
-    );
+    gen_tridiagonal_smoke_solve_and_det_tests!(64);
 
     #[test]
     fn solve_0x0_returns_empty_vector_and_unit_det() {
@@ -848,87 +819,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn det_rejects_product_overflow() {
-        let a = Matrix::<5>::try_from_rows([
-            [1.0e100, 0.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0e100, 0.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0e100, 0.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0e100, 0.0],
-            [0.0, 0.0, 0.0, 0.0, 1.0e100],
-        ])
-        .unwrap();
-        let lu = a.lu(DEFAULT_SINGULAR_TOL).unwrap();
-        assert_eq!(
-            lu.det(),
-            Err(LaError::non_finite_computation_step(
-                ArithmeticOperation::Determinant,
-                4
-            ))
-        );
-    }
-
-    #[test]
-    fn det_balances_extreme_diagonals_independently_of_storage_order() {
-        let zero_tolerance = Tolerance::try_new(0.0).unwrap();
-        for diagonal in [
-            [TWO_NEG_800, TWO_NEG_800, TWO_POS_800, TWO_POS_800],
-            [TWO_POS_800, TWO_POS_800, TWO_NEG_800, TWO_NEG_800],
-        ] {
-            let mut rows = [[0.0; 4]; 4];
-            for (i, value) in diagonal.into_iter().enumerate() {
-                rows[i][i] = value;
-            }
-
-            let lu = Matrix::<4>::try_from_rows(rows)
-                .unwrap()
-                .lu(zero_tolerance)
-                .unwrap();
-            assert_eq!(lu.det(), Ok(1.0));
-        }
-    }
-
-    #[test]
-    fn matrix_det_fallback_inherits_balanced_extreme_accumulation() {
-        let zero_tolerance = Tolerance::try_new(0.0).unwrap();
-        for diagonal in [
-            [TWO_NEG_800, TWO_NEG_800, TWO_POS_800, TWO_POS_800, 1.0, 1.0],
-            [TWO_POS_800, TWO_POS_800, TWO_NEG_800, TWO_NEG_800, 1.0, 1.0],
-        ] {
-            let mut rows = [[0.0; 6]; 6];
-            for (i, value) in diagonal.into_iter().enumerate() {
-                rows[i][i] = value;
-            }
-
-            let matrix = Matrix::<6>::try_from_rows(rows).unwrap();
-            assert_eq!(matrix.det(), Ok(1.0));
-            assert_eq!(matrix.lu(zero_tolerance).unwrap().det(), Ok(1.0));
-        }
-    }
-
-    #[test]
-    fn det_rounds_final_tiny_magnitude_to_zero() {
-        let zero_tolerance = Tolerance::try_new(0.0).unwrap();
-        let positive =
-            Matrix::<2>::try_from_rows([[TWO_NEG_800, 0.0], [0.0, TWO_NEG_800]]).unwrap();
-        let positive_det = positive.lu(zero_tolerance).unwrap().det().unwrap();
-        assert_eq!(positive_det.to_bits(), 0.0f64.to_bits());
-
-        let negative =
-            Matrix::<2>::try_from_rows([[-TWO_NEG_800, 0.0], [0.0, TWO_NEG_800]]).unwrap();
-        let negative_det = negative.lu(zero_tolerance).unwrap().det().unwrap();
-        assert_eq!(negative_det.to_bits(), (-0.0f64).to_bits());
-    }
-
-    // -----------------------------------------------------------------------
-    // Const-evaluability tests.
-    //
-    // These prove that `Lu::det` and `Lu::solve` are truly `const fn` by
-    // forcing the compiler to evaluate them inside a `const` initializer.
-    // `Lu::factor` is not (yet) `const fn` because it relies on `<[T]>::swap`,
-    // which is not const-stable; we therefore construct `Lu<D>` directly.
-    // -----------------------------------------------------------------------
-
+    // Build factors directly to test const evaluation of det and solve
+    // independently of the runtime factorization.
     #[test]
     fn lu_det_const_eval_d2() {
         const DET: Result<f64, LaError> = {

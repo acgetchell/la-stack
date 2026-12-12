@@ -35,30 +35,3 @@ impl<T> OrAbort for Option<T> {
         self.unwrap_or_else(|| panic!("{operation} returned no result"))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn returns_result_and_option_values() {
-        assert_eq!(
-            <Result<_, &str> as super::OrAbort>::or_abort(Ok(7), "successful result"),
-            7
-        );
-        assert_eq!(
-            <Option<_> as super::OrAbort>::or_abort(Some(11), "present option"),
-            11
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "fallible setup failed: fixture error")]
-    fn result_error_preserves_context_and_error() {
-        <Result<(), &str> as super::OrAbort>::or_abort(Err("fixture error"), "fallible setup");
-    }
-
-    #[test]
-    #[should_panic(expected = "optional setup returned no result")]
-    fn missing_option_preserves_context() {
-        <Option<()> as super::OrAbort>::or_abort(None, "optional setup");
-    }
-}

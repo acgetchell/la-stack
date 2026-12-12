@@ -126,13 +126,13 @@ impl fmt::Display for FactorizationKind {
 /// ```
 /// use la_stack::prelude::*;
 ///
-/// match LaError::invalid_tolerance(-1.0) {
-///     LaError::InvalidTolerance {
+/// core::assert_matches!(
+///     Tolerance::try_new(-1.0),
+///     Err(LaError::InvalidTolerance {
 ///         reason: InvalidToleranceReason::Negative,
 ///         ..
-///     } => {}
-///     _ => unreachable!("a finite negative tolerance has a negative reason"),
-/// }
+///     })
+/// );
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -144,6 +144,22 @@ pub enum InvalidToleranceReason {
 }
 
 /// Endpoint of an interval constructor input.
+///
+/// [`crate::Interval::try_new`] identifies the offending endpoint in
+/// [`NonFiniteLocation::IntervalBound`].
+///
+/// # Examples
+/// ```
+/// use la_stack::prelude::*;
+///
+/// core::assert_matches!(
+///     Interval::try_new(0.0, f64::INFINITY),
+///     Err(LaError::NonFinite {
+///         location: NonFiniteLocation::IntervalBound { bound: IntervalBound::Upper, .. },
+///         origin: NonFiniteOrigin::Input, ..
+///     })
+/// );
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum IntervalBound {
@@ -153,43 +169,42 @@ pub enum IntervalBound {
     Upper,
 }
 
-/// Operand of a binary scalar operation used to construct an interval.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum IntervalOperand {
-    /// Left operand.
-    Left,
-    /// Right operand.
-    Right,
-}
-
-/// Operand of a binary vector operation.
+/// Side of a binary operation that supplied an invalid input.
 ///
-/// Identifies which input needs correction when [`LaError::ZeroVector`] or
-/// [`NonFiniteLocation::VectorOperandEntry`] reports an invalid direction or
-/// coordinate, including errors from [`crate::VectorAngle::angle`].
+/// [`crate::Interval::try_from_subtraction`] reports a non-finite scalar in
+/// [`NonFiniteLocation::IntervalOperand`]. [`crate::VectorAngle::angle`] reports
+/// a non-finite coordinate in [`NonFiniteLocation::VectorOperandEntry`] or an
+/// all-zero direction in [`LaError::ZeroVector`].
 ///
 /// # Examples
 /// ```
 /// use la_stack::prelude::*;
 ///
+/// core::assert_matches!(
+///     Interval::try_from_subtraction(f64::NAN, 1.0),
+///     Err(LaError::NonFinite {
+///         location: NonFiniteLocation::IntervalOperand { operand: Operand::Left, .. },
+///         origin: NonFiniteOrigin::Input, ..
+///     })
+/// );
+///
 /// match [1.0, 0.0].as_slice().angle(&[0.0, -0.0]) {
 ///     Err(LaError::ZeroVector { operand, .. }) => {
-///         assert_eq!(operand, VectorOperand::Right);
+///         assert_eq!(operand, Operand::Right);
 ///     }
 ///     _ => unreachable!("the right input is an all-zero vector"),
 /// }
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum VectorOperand {
+pub enum Operand {
     /// Left operand (`self` for a method).
     Left,
     /// Right operand (the method argument).
     Right,
 }
 
-impl fmt::Display for VectorOperand {
+impl fmt::Display for Operand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Left => "left",
@@ -241,7 +256,7 @@ pub enum NonFiniteLocation {
     #[non_exhaustive]
     VectorOperandEntry {
         /// Operand containing the non-finite coordinate.
-        operand: VectorOperand,
+        operand: Operand,
         /// Coordinate index within that operand.
         index: usize,
     },
@@ -261,13 +276,37 @@ pub enum NonFiniteLocation {
     #[non_exhaustive]
     IntervalOperand {
         /// Operand at which the non-finite value was observed.
-        operand: IntervalOperand,
+        operand: Operand,
     },
     /// Scalar value without a meaningful matrix or vector coordinate.
     Scalar,
 }
 
 /// Work category limited by a polynomial determinant budget.
+///
+/// Match the `work` field of [`LaError::PolynomialBudgetExceeded`] to identify
+/// which limit to reconsider. The error type is available in every build.
+/// Computing a polynomial determinant requires the `exact` feature.
+#[cfg_attr(
+    feature = "exact",
+    doc = "
+# Examples
+```
+use la_stack::prelude::*;
+
+# fn main() -> Result<(), LaError> {
+let one = SparsePolynomial::try_from_terms([(0, BigRational::from_integer(1.into()))])?;
+let budget = PolynomialDeterminantBudget { max_subset_transitions: 1, max_term_products: 0 };
+core::assert_matches!(
+    polynomial_determinant(&[[one]], budget),
+    Err(LaError::PolynomialBudgetExceeded {
+        work: PolynomialWork::TermProducts, completed: 0, requested: 1, ..
+    })
+);
+# Ok(())
+# }
+```"
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PolynomialWork {
@@ -406,11 +445,16 @@ pub enum UnrepresentableReason {
     /// A finite `f64` exists only after rounding, but the requested conversion
     /// requires an exact binary64 representation.
     RequiresRounding,
-    /// No finite `f64` can represent the exact value after rounding.
+    /// Rounding cannot produce a finite `f64`. This also covers a raw rational
+    /// with a zero denominator, including `0/0`.
     NotFinite,
 }
 
-/// Linear algebra errors.
+/// Failures in input validation, arithmetic, factorization, or exact conversion.
+///
+/// Inspect [`NonFiniteOrigin`] and [`NonFiniteLocation`] to trace a
+/// [`Self::NonFinite`] error. For [`Self::Singular`], [`SingularityReason`]
+/// distinguishes exact singularity from a numerical pivot rejection.
 ///
 /// This enum and each struct-style variant are `#[non_exhaustive]` so downstream
 /// matches must retain a wildcard for future error categories and fields.
@@ -418,6 +462,21 @@ pub enum UnrepresentableReason {
 /// # Examples
 /// ```
 /// use la_stack::prelude::*;
+///
+/// # fn main() -> Result<(), LaError> {
+/// // A small positive pivot can fail the tolerance test even when invertible.
+/// let matrix = Matrix::try_from_rows([[1.0e-14]])?;
+/// let tol = Tolerance::try_new(1.0e-12)?;
+/// core::assert_matches!(
+///     matrix.lu(tol),
+///     Err(LaError::Singular {
+///         pivot_col: 0,
+///         reason: SingularityReason::Numerical {
+///             factorization: FactorizationKind::Lu, ..
+///         },
+///         ..
+///     })
+/// );
 ///
 /// match LaError::singular_exact(2) {
 ///     LaError::Singular {
@@ -427,6 +486,8 @@ pub enum UnrepresentableReason {
 ///     } => assert_eq!(pivot_col, 2),
 ///     _ => unreachable!("constructor returns an exact singularity"),
 /// }
+/// # Ok(())
+/// # }
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -469,7 +530,7 @@ pub enum LaError {
     #[non_exhaustive]
     ZeroVector {
         /// Operand whose coordinates are all zero (of either sign).
-        operand: VectorOperand,
+        operand: Operand,
     },
     /// A matrix is exactly or numerically singular.
     #[non_exhaustive]
@@ -480,6 +541,7 @@ pub enum LaError {
         reason: SingularityReason,
     },
     /// A caller input or arithmetic intermediate/result is NaN or infinite.
+    /// Rational input validation also rejects a raw zero denominator here.
     #[non_exhaustive]
     NonFinite {
         /// Typed location of the value.
@@ -499,6 +561,8 @@ pub enum LaError {
     /// No finite connected enclosure is supplied, including for `0 / [0, 0]`.
     #[non_exhaustive]
     IntervalZeroDivisor {
+        /// Operation that rejected the divisor.
+        operation: ArithmeticOperation,
         /// Divisor's lower endpoint.
         lower: f64,
         /// Divisor's upper endpoint.
@@ -534,6 +598,10 @@ pub enum LaError {
         dim: usize,
         /// Minimum decomposed binary64 exponent among non-zero entries.
         min_exponent: i32,
+        /// Sum of row scale exponents that exceeded the `i32` range.
+        /// Exact determinant methods always supply the sum. The two-argument
+        /// [`LaError::determinant_scale_overflow`] constructor leaves it absent.
+        total_exponent: Option<i64>,
     },
     /// A matrix algorithm or runtime dispatch helper does not support a dimension.
     #[non_exhaustive]
@@ -574,8 +642,6 @@ pub enum LaError {
         upper: f64,
         /// Observed entry at `(col, row)`.
         lower: f64,
-        /// Maximum absolute difference allowed by the symmetry check.
-        allowed_abs_diff: f64,
     },
     /// A computed LDLT pivot violates the no-pivot positive-semidefinite
     /// factorization requirements.
@@ -672,7 +738,7 @@ impl LaError {
     /// scalar operand.
     #[inline]
     #[must_use]
-    pub const fn non_finite_input_interval_operand(operand: IntervalOperand) -> Self {
+    pub const fn non_finite_input_interval_operand(operand: Operand) -> Self {
         Self::NonFinite {
             location: NonFiniteLocation::IntervalOperand { operand },
             origin: NonFiniteOrigin::Input,
@@ -742,6 +808,16 @@ impl LaError {
 
     /// Return the typed exact-to-`f64` conversion reason, or `None` for every
     /// other error variant.
+    ///
+    /// # Examples
+    /// ```
+    /// use la_stack::prelude::*;
+    ///
+    /// let reason = UnrepresentableReason::NotFinite;
+    /// let error = LaError::unrepresentable(Some(2), reason);
+    /// assert_eq!(error.unrepresentable_reason(), Some(reason));
+    /// assert_eq!(LaError::singular_exact(0).unrepresentable_reason(), None);
+    /// ```
     #[inline]
     #[must_use]
     pub const fn unrepresentable_reason(&self) -> Option<UnrepresentableReason> {
@@ -751,8 +827,19 @@ impl LaError {
         }
     }
 
-    /// Return whether this is a `RequiresRounding` conversion failure for which
-    /// retrying with an explicit rounded API may succeed.
+    /// Return whether the failed conversion requires explicit rounding.
+    ///
+    /// [`UnrepresentableReason::RequiresRounding`] applies to the first failing
+    /// component. A later component may still exceed the finite range.
+    ///
+    /// # Examples
+    /// ```
+    /// use la_stack::prelude::*;
+    ///
+    /// let error = LaError::unrepresentable(None, UnrepresentableReason::RequiresRounding);
+    /// assert!(error.requires_rounding());
+    /// assert!(!LaError::unrepresentable(None, UnrepresentableReason::NotFinite).requires_rounding());
+    /// ```
     #[inline]
     #[must_use]
     pub const fn requires_rounding(&self) -> bool {
@@ -766,11 +853,16 @@ impl LaError {
     }
 
     /// Construct a [`LaError::DeterminantScaleOverflow`] retaining the matrix
-    /// dimension and minimum decomposed entry exponent.
+    /// dimension and minimum decomposed entry exponent when the row scale
+    /// exponent sum is unavailable.
     #[inline]
     #[must_use]
     pub const fn determinant_scale_overflow(dim: usize, min_exponent: i32) -> Self {
-        Self::DeterminantScaleOverflow { dim, min_exponent }
+        Self::DeterminantScaleOverflow {
+            dim,
+            min_exponent,
+            total_exponent: None,
+        }
     }
 
     /// Construct a [`LaError::UnsupportedDimension`] retaining the requested
@@ -789,44 +881,16 @@ impl LaError {
         Self::IndexOutOfBounds { row, col, dim }
     }
 
-    /// Construct an invalid-tolerance error and classify its typed reason.
-    ///
-    /// This low-level constructor assumes `value` has already failed the
-    /// tolerance invariant; raw caller input should normally be parsed through
-    /// [`crate::Tolerance::try_new`].
-    /// Non-finiteness takes precedence over negativity, so negative infinity is
-    /// classified as [`InvalidToleranceReason::NotFinite`].
+    /// Retain the first unequal mirrored entries in an exact symmetry check.
     #[inline]
     #[must_use]
-    pub const fn invalid_tolerance(value: f64) -> Self {
-        let reason = if value.is_finite() {
-            InvalidToleranceReason::Negative
-        } else {
-            InvalidToleranceReason::NotFinite
-        };
-        Self::InvalidTolerance { value, reason }
-    }
-
-    /// Construct a [`LaError::Asymmetric`] error for the pair `(row, col)` and
-    /// `(col, row)`, retaining both observed values and the effective absolute
-    /// difference bound.
-    #[inline]
-    #[must_use]
-    pub const fn asymmetric(
-        row: usize,
-        col: usize,
-        dim: usize,
-        upper: f64,
-        lower: f64,
-        allowed_abs_diff: f64,
-    ) -> Self {
+    pub const fn asymmetric(row: usize, col: usize, dim: usize, upper: f64, lower: f64) -> Self {
         Self::Asymmetric {
             row,
             col,
             dim,
             upper,
             lower,
-            allowed_abs_diff,
         }
     }
 
@@ -860,7 +924,6 @@ impl LaError {
 
 /// Write the structured location portion of [`LaError::NonFinite`]'s public
 /// display contract without allocating an intermediate string.
-///
 fn write_non_finite_location(
     f: &mut fmt::Formatter<'_>,
     location: NonFiniteLocation,
@@ -883,12 +946,7 @@ fn write_non_finite_location(
         NonFiniteLocation::IntervalBound {
             bound: IntervalBound::Upper,
         } => f.write_str("interval upper bound"),
-        NonFiniteLocation::IntervalOperand {
-            operand: IntervalOperand::Left,
-        } => f.write_str("left interval operand"),
-        NonFiniteLocation::IntervalOperand {
-            operand: IntervalOperand::Right,
-        } => f.write_str("right interval operand"),
+        NonFiniteLocation::IntervalOperand { operand } => write!(f, "{operand} interval operand"),
         NonFiniteLocation::Scalar => f.write_str("scalar value"),
     }
 }
@@ -934,6 +992,22 @@ fn write_unrepresentable(
     })?;
     if let Some(index) = index {
         write!(f, " at index {index}")?;
+    }
+    Ok(())
+}
+
+fn write_determinant_scale_overflow(
+    f: &mut fmt::Formatter<'_>,
+    dim: usize,
+    min_exponent: i32,
+    total_exponent: Option<i64>,
+) -> fmt::Result {
+    write!(
+        f,
+        "exact determinant scale exponent overflows for dimension {dim} with minimum entry exponent {min_exponent}"
+    )?;
+    if let Some(total) = total_exponent {
+        write!(f, " (row exponent sum {total} is outside the i32 range)")?;
     }
     Ok(())
 }
@@ -993,9 +1067,14 @@ impl fmt::Display for LaError {
                 f,
                 "exact-real intermediate or result of {operation} has no enclosure with finite binary64 endpoints"
             ),
-            Self::IntervalZeroDivisor { lower, upper } => {
-                write!(f, "interval divisor [{lower}, {upper}] contains zero")
-            }
+            Self::IntervalZeroDivisor {
+                operation,
+                lower,
+                upper,
+            } => write!(
+                f,
+                "{operation} rejected divisor [{lower}, {upper}] because it contains zero"
+            ),
             Self::IntervalSolveInconclusive { pivot_col } => write!(
                 f,
                 "interval solve is inconclusive at pivot column {pivot_col}; no pivot excludes zero"
@@ -1005,10 +1084,11 @@ impl fmt::Display for LaError {
                 f,
                 "invalid interval bounds [{lower}, {upper}]; expected lower <= upper"
             ),
-            Self::DeterminantScaleOverflow { dim, min_exponent } => write!(
-                f,
-                "exact determinant scale exponent overflows for dimension {dim} with minimum entry exponent {min_exponent}"
-            ),
+            Self::DeterminantScaleOverflow {
+                dim,
+                min_exponent,
+                total_exponent,
+            } => write_determinant_scale_overflow(f, dim, min_exponent, total_exponent),
             Self::UnsupportedDimension { requested, max } => write!(
                 f,
                 "unsupported matrix dimension {requested}; maximum supported dimension is {max}"
@@ -1031,10 +1111,9 @@ impl fmt::Display for LaError {
                 dim,
                 upper,
                 lower,
-                allowed_abs_diff,
             } => write!(
                 f,
-                "matrix is not symmetric for dimension {dim}: entry ({row}, {col}) = {upper} and entry ({col}, {row}) = {lower} differ by more than allowed absolute difference {allowed_abs_diff}"
+                "matrix is not symmetric for dimension {dim}: entry ({row}, {col}) = {upper} and entry ({col}, {row}) = {lower}"
             ),
             Self::NotPositiveSemidefinite {
                 pivot_col,
@@ -1061,7 +1140,7 @@ mod tests {
     use std::error::Error;
 
     use super::*;
-    use crate::MAX_STACK_MATRIX_DISPATCH_DIM;
+    use crate::{MAX_STACK_MATRIX_DISPATCH_DIM, Tolerance};
 
     #[test]
     fn polynomial_errors_display_work_and_location_without_exact_feature() {
@@ -1222,11 +1301,11 @@ mod tests {
             "non-finite input value at interval lower bound"
         );
         assert_eq!(
-            LaError::non_finite_input_interval_operand(IntervalOperand::Left).to_string(),
+            LaError::non_finite_input_interval_operand(Operand::Left).to_string(),
             "non-finite input value at left interval operand"
         );
         assert_eq!(
-            LaError::non_finite_input_interval_operand(IntervalOperand::Right).to_string(),
+            LaError::non_finite_input_interval_operand(Operand::Right).to_string(),
             "non-finite input value at right interval operand"
         );
         assert_eq!(
@@ -1278,7 +1357,7 @@ mod tests {
     }
 
     #[test]
-    fn unrepresentable_display_propagates_writer_failure() {
+    fn exact_error_displays_propagate_writer_failure() {
         struct LimitedWrites {
             remaining: usize,
         }
@@ -1292,6 +1371,15 @@ mod tests {
                 Ok(())
             }
         }
+
+        let overflow = LaError::determinant_scale_overflow(3, -1074);
+        assert_eq!(
+            fmt::write(
+                &mut LimitedWrites { remaining: 0 },
+                format_args!("{overflow}")
+            ),
+            Err(fmt::Error)
+        );
 
         for reason in [
             UnrepresentableReason::RequiresRounding,
@@ -1318,27 +1406,15 @@ mod tests {
     }
 
     #[test]
-    fn invalid_tolerance_classifies_non_finite_before_negative() {
+    fn invalid_tolerance_messages_distinguish_negative_and_non_finite() {
         assert_eq!(
-            LaError::invalid_tolerance(-1.0),
-            LaError::InvalidTolerance {
-                value: -1.0,
-                reason: InvalidToleranceReason::Negative,
-            }
-        );
-        assert_eq!(
-            LaError::invalid_tolerance(f64::NEG_INFINITY),
-            LaError::InvalidTolerance {
-                value: f64::NEG_INFINITY,
-                reason: InvalidToleranceReason::NotFinite,
-            }
-        );
-        assert_eq!(
-            LaError::invalid_tolerance(-1.0).to_string(),
+            Tolerance::try_new(-1.0).unwrap_err().to_string(),
             "invalid tolerance -1; expected value >= 0"
         );
         assert_eq!(
-            LaError::invalid_tolerance(f64::NEG_INFINITY).to_string(),
+            Tolerance::try_new(f64::NEG_INFINITY)
+                .unwrap_err()
+                .to_string(),
             "invalid tolerance -inf; expected a finite value"
         );
     }
@@ -1375,8 +1451,8 @@ mod tests {
     }
 
     #[test]
-    fn asymmetric_error_retains_observed_values_and_bound() {
-        let err = LaError::asymmetric(0, 2, 3, 1.0, 1.5, 1e-12);
+    fn asymmetric_error_retains_observed_values() {
+        let err = LaError::asymmetric(0, 2, 3, 1.0, 1.5);
         assert_eq!(
             err,
             LaError::Asymmetric {
@@ -1385,12 +1461,11 @@ mod tests {
                 dim: 3,
                 upper: 1.0,
                 lower: 1.5,
-                allowed_abs_diff: 1e-12,
             }
         );
         assert_eq!(
             err.to_string(),
-            "matrix is not symmetric for dimension 3: entry (0, 2) = 1 and entry (2, 0) = 1.5 differ by more than allowed absolute difference 0.000000000001"
+            "matrix is not symmetric for dimension 3: entry (0, 2) = 1 and entry (2, 0) = 1.5"
         );
     }
 
@@ -1408,8 +1483,17 @@ mod tests {
 
     #[test]
     fn remaining_helpers_and_displays_preserve_fields() {
+        let error = LaError::determinant_scale_overflow(3, -1074);
         assert_eq!(
-            LaError::determinant_scale_overflow(3, -1074).to_string(),
+            error,
+            LaError::DeterminantScaleOverflow {
+                dim: 3,
+                min_exponent: -1074,
+                total_exponent: None,
+            }
+        );
+        assert_eq!(
+            error.to_string(),
             "exact determinant scale exponent overflows for dimension 3 with minimum entry exponent -1074"
         );
         assert_eq!(

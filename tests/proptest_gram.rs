@@ -94,7 +94,9 @@ macro_rules! gram_cases {
             proptest! {
                 #![proptest_config(with_default_cases(64))]
                 #[test]
-                fn [<gram_product_ $d d>](entries in prop::collection::vec(-100i16..=100, 64)) {
+                fn [<gram_product_ $d d>](
+                    entries in prop::array::uniform::<_, { 8 * $d }>(-100i16..=100)
+                ) {
                     check_product::<$d, $d>(&entries);
                     if $d != 8 {
                         check_product::<$d, 8>(&entries);

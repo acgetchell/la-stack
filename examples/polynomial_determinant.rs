@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 
-//! Preserve cancellation and handle bounded exact-polynomial evaluation.
+//! Compute a sparse [`polynomial_determinant`] under an explicit work budget.
+//!
+//! Compare exact cancellation with a failed evaluation that exhausted its budget.
+//!
+//! Run `cargo run --locked --features exact --example polynomial_determinant`.
 
 use la_stack::prelude::*;
 

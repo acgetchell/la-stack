@@ -27,6 +27,10 @@ use la_stack::prelude::*;
 mod proptest_config;
 use proptest_config::with_default_cases;
 
+#[path = "../benches/common/leibniz.rs"]
+mod leibniz;
+use leibniz::{determinant_leibniz, rational_from_f64};
+
 fn small_nonzero_f64() -> impl Strategy<Value = f64> {
     prop_oneof![(-1000i16..=-1i16), (1i16..=1000i16)].prop_map(|x| f64::from(x) / 10.0)
 }
@@ -206,7 +210,7 @@ fn big_rational_dot_difference<const D: usize>(
     sum
 }
 
-/// Check both published forms of a scalar certificate against an exact oracle.
+/// Check the error bound, endpoints and any strict comparison against an exact oracle.
 fn scalar_certificate_contains_exact(
     certificate: ScalarWithErrorBound,
     exact: &BigRational,
@@ -220,37 +224,16 @@ fn scalar_certificate_contains_exact(
     let upper = BigRational::from_f64(certificate.upper_bound())
         .expect("a scalar certificate has a finite upper bound");
 
-    (estimate - exact).abs() <= error_bound && lower <= *exact && *exact <= upper
-}
-
-/// Compute an exact determinant via the Leibniz permutation expansion.
-///
-/// This is intentionally independent from the production Bareiss core. It is
-/// factorial-time, but the proptests only use D=2..=5, so it stays tiny while
-/// giving `det_exact` a separate dense-matrix oracle.
-fn big_rational_det_leibniz<const D: usize>(a: &[[f64; D]; D]) -> BigRational {
-    let mut det = BigRational::from_integer(BigInt::from(0));
-    let mut perm: [usize; D] = from_fn(|i| i);
-
-    loop {
-        let mut term = BigRational::from_integer(BigInt::from(1));
-        for (row, &col) in perm.iter().enumerate() {
-            let entry = BigRational::from_f64(a[row][col]).expect("finite f64 converts exactly");
-            term *= entry;
-        }
-
-        if permutation_is_even(&perm) {
-            det += term;
-        } else {
-            det -= term;
-        }
-
-        if !next_permutation(&mut perm) {
-            break;
-        }
-    }
-
-    det
+    let threshold = Interval::try_new(-1.0, 1.0).unwrap();
+    let comparison_holds = match certificate.certified_greater_than(threshold) {
+        Some(true) => *exact > BigRational::ONE,
+        Some(false) => *exact <= -BigRational::ONE,
+        None => true,
+    };
+    (estimate - exact).abs() <= error_bound
+        && lower <= *exact
+        && *exact <= upper
+        && comparison_holds
 }
 
 fn determinant_sign(value: &BigRational) -> DeterminantSign {
@@ -261,43 +244,6 @@ fn determinant_sign(value: &BigRational) -> DeterminantSign {
     } else {
         DeterminantSign::Zero
     }
-}
-
-fn permutation_is_even(perm: &[usize]) -> bool {
-    let mut inversions = 0usize;
-    for i in 0..perm.len() {
-        for j in (i + 1)..perm.len() {
-            if perm[i] > perm[j] {
-                inversions += 1;
-            }
-        }
-    }
-    inversions.is_multiple_of(2)
-}
-
-fn next_permutation(values: &mut [usize]) -> bool {
-    if values.len() < 2 {
-        return false;
-    }
-
-    let mut pivot = values.len() - 2;
-    loop {
-        if values[pivot] < values[pivot + 1] {
-            break;
-        }
-        if pivot == 0 {
-            return false;
-        }
-        pivot -= 1;
-    }
-
-    let mut successor = values.len() - 1;
-    while values[successor] <= values[pivot] {
-        successor -= 1;
-    }
-    values.swap(pivot, successor);
-    values[(pivot + 1)..].reverse();
-    true
 }
 
 /// Build a strictly diagonally-dominant f64 matrix from:
@@ -375,7 +321,7 @@ fn solve_exact_handles_bit_exact_subnormal_row_scales() {
         [3.0 * row_0_scale, -2.0 * row_0_scale],
         [-2.0 * row_1_scale, 3.0 * row_1_scale],
     ];
-    let determinant = big_rational_det_leibniz(&rows);
+    let determinant = determinant_leibniz(&rows);
     let expected_determinant = BigRational::new(BigInt::from(5), BigInt::from(1_u8) << 2047_u32);
     assert_eq!(determinant, expected_determinant);
     assert!(determinant.is_positive());
@@ -601,7 +547,7 @@ macro_rules! gen_det_exact_and_sign_leibniz_oracle_proptests {
                     ),
                 ) {
                     let m = Matrix::<$d>::try_from_rows(entries).unwrap();
-                    let expected = big_rational_det_leibniz::<$d>(&entries);
+                    let expected = determinant_leibniz::<$d>(&entries);
                     let expected_sign = determinant_sign(&expected);
 
                     prop_assert_eq!(m.det_exact().unwrap(), expected);
@@ -626,7 +572,7 @@ macro_rules! gen_det_exact_and_sign_leibniz_oracle_proptests {
                         }
                     }));
                     let matrix = Matrix::<$d>::try_from_rows(entries).unwrap();
-                    let expected = big_rational_det_leibniz(&entries);
+                    let expected = determinant_leibniz(&entries);
                     let actual = matrix.det_exact().unwrap();
                     prop_assert_eq!(actual.numer(), expected.numer());
                     prop_assert_eq!(actual.denom(), expected.denom());
@@ -644,11 +590,9 @@ gen_det_exact_and_sign_leibniz_oracle_proptests!(3);
 gen_det_exact_and_sign_leibniz_oracle_proptests!(4);
 gen_det_exact_and_sign_leibniz_oracle_proptests!(5);
 
-/// Fast-filter invariant: whenever `|det_direct()| > det_errbound()`,
-/// the f64 sign is provably correct. The expected sign comes directly from an
-/// independent `BigRational` Leibniz expansion rather than `det_sign_exact`,
-/// avoiding a self-referential comparison with the filter's own consumer.
-/// Only D=2..=4 have a closed-form `det_direct` / `det_errbound` pair.
+/// A small-integer matrix in D=2..=4 always admits a direct bound.
+/// Check the strict threshold against the standalone determinant and every
+/// certified sign against an independent `BigRational` Leibniz expansion.
 macro_rules! gen_det_sign_fast_filter_boundary_proptests {
     ($d:literal) => {
         paste! {
@@ -666,25 +610,25 @@ macro_rules! gen_det_sign_fast_filter_boundary_proptests {
                         .det_direct()
                         .unwrap()
                         .expect("D<=4 has closed-form det_direct");
-                    let exact = big_rational_det_leibniz::<$d>(&entries);
+                    let exact = determinant_leibniz::<$d>(&entries);
                     let exact_sign = determinant_sign(&exact);
 
-                    // Only assert when the filter is conclusive.  When
-                    // `det_errbound` is unavailable or `|det| <= bound`, the
-                    // f64 sign may disagree with the exact sign; those cases
-                    // fall through to direct exact-integer evaluation.
-                    if let Some(bound) = m.det_errbound().unwrap() {
-                        if det.abs() > bound {
-                            let direct_sign = if det > 0.0 {
-                                DeterminantSign::Positive
-                            } else if det < 0.0 {
-                                DeterminantSign::Negative
-                            } else {
-                                DeterminantSign::Zero
-                            };
-                            prop_assert_eq!(direct_sign, exact_sign);
-                        }
-                    }
+                    let pair = m.det_direct_with_errbound().unwrap();
+                    prop_assert!(pair.is_some(), "small integer matrix must admit a bound");
+                    let pair = pair.unwrap();
+                    prop_assert_eq!(pair.determinant().to_bits(), det.to_bits());
+                    let expected = if det.abs() > pair.absolute_error_bound() {
+                        let direct_sign = if det > 0.0 {
+                            DeterminantSign::Positive
+                        } else {
+                            DeterminantSign::Negative
+                        };
+                        prop_assert_eq!(direct_sign, exact_sign);
+                        Some(direct_sign)
+                    } else {
+                        None
+                    };
+                    prop_assert_eq!(pair.certified_nonzero_sign(), expected);
                 }
             }
         }
@@ -695,20 +639,37 @@ gen_det_sign_fast_filter_boundary_proptests!(2);
 gen_det_sign_fast_filter_boundary_proptests!(3);
 gen_det_sign_fast_filter_boundary_proptests!(4);
 
-/// Error-bound invariant: for every dense D≤4 matrix in this corpus,
-/// `det_errbound()` must bound the absolute error of `det_direct()` against an
-/// independent exact Leibniz expansion.  The entries include decimal fractions
+fn check_det_pair<const D: usize>(
+    matrix: &Matrix<D>,
+    pair: DeterminantWithErrorBound,
+    exact: BigRational,
+) -> Result<(), TestCaseError> {
+    let direct = matrix
+        .det_direct()?
+        .expect("D<=4 has a closed-form determinant");
+    prop_assert_eq!(pair.determinant().to_bits(), direct.to_bits());
+    let error = (rational_from_f64(direct) - exact).abs();
+    let bound = rational_from_f64(pair.absolute_error_bound());
+    prop_assert!(
+        error <= bound,
+        "det_direct error exceeded the certified bound for D={D}: error={error}, bound={bound}"
+    );
+    Ok(())
+}
+
+/// The paired bound must cover the error of `det_direct()` against an
+/// independent exact Leibniz expansion. The entries include decimal fractions
 /// that are not generally exactly representable in binary64, so this exercises
 /// non-trivial rounding in the closed-form determinant path while keeping the
 /// magnitudes far from overflow.
-macro_rules! gen_det_errbound_leibniz_oracle_proptests {
+macro_rules! gen_det_pair_leibniz_oracle_proptests {
     ($d:literal) => {
         paste! {
             proptest! {
                 #![proptest_config(with_default_cases(64))]
 
                 #[test]
-                fn [<det_errbound_bounds_det_direct_error_ $d d>](
+                fn [<det_pair_covers_direct_error_ $d d>](
                     entries in array::[<uniform $d>](
                         array::[<uniform $d>](
                             (-50i16..=50i16).prop_map(|x| f64::from(x) / 10.0)
@@ -716,38 +677,23 @@ macro_rules! gen_det_errbound_leibniz_oracle_proptests {
                     ),
                 ) {
                     let m = Matrix::<$d>::try_from_rows(entries).unwrap();
-                    let det_direct = m
-                        .det_direct()
-                        .unwrap()
-                        .expect("D<=4 has closed-form det_direct");
-                    let exact = big_rational_det_leibniz::<$d>(&entries);
-                    let bound = m.det_errbound().unwrap();
+                    let exact = determinant_leibniz::<$d>(&entries);
+                    let pair = m.det_direct_with_errbound().unwrap();
                     prop_assert!(
-                        bound.is_some(),
+                        pair.is_some(),
                         "bounded dense corpus unexpectedly produced no determinant bound for D={}",
                         $d,
                     );
-                    let bound = bound.expect("the preceding property assertion rejects None");
-                    let direct_exact = BigRational::from_f64(det_direct)
-                        .expect("det_direct returned finite f64");
-                    let bound_exact = BigRational::from_f64(bound)
-                        .expect("det_errbound returned finite f64");
-                    let error = (direct_exact - exact).abs();
-
-                    prop_assert!(
-                        error <= bound_exact,
-                        "det_direct error exceeded det_errbound for D={}: error={error}, bound={bound_exact}",
-                        $d
-                    );
+                    check_det_pair(&m, pair.unwrap(), exact)?;
                 }
             }
         }
     };
 }
 
-gen_det_errbound_leibniz_oracle_proptests!(2);
-gen_det_errbound_leibniz_oracle_proptests!(3);
-gen_det_errbound_leibniz_oracle_proptests!(4);
+gen_det_pair_leibniz_oracle_proptests!(2);
+gen_det_pair_leibniz_oracle_proptests!(3);
+gen_det_pair_leibniz_oracle_proptests!(4);
 
 /// Certified dot products must enclose an independent exact-rational sum of
 /// products over the stored binary64 values.
@@ -889,50 +835,70 @@ macro_rules! gen_extreme_exponent_det_filter_proptests {
                 #![proptest_config(with_default_cases(32))]
 
                 #[test]
+                fn [<det_filter_certifies_balanced_exponents_ $d d>](
+                    exponent in prop_oneof![-1000_i32..=-32, 32_i32..=1000],
+                    swap in any::<bool>(),
+                ) {
+                    // Reciprocal row scales preserve det([[2, 1], [1, 3]]) = 5.
+                    // All active products are normal and the remaining block is I.
+                    let a = exact_power_of_two(exponent);
+                    let b = exact_power_of_two(-exponent);
+                    let mut rows = Matrix::<$d>::identity().into_rows();
+                    rows[0][..2].copy_from_slice(&[2.0 * a, a]);
+                    rows[1][..2].copy_from_slice(&[b, 3.0 * b]);
+                    if swap {
+                        rows.swap(0, 1);
+                    }
+                    let expected = if swap { -5.0_f64 } else { 5.0_f64 };
+                    let sign = if swap { DeterminantSign::Negative } else { DeterminantSign::Positive };
+                    let matrix = Matrix::try_from_rows(rows)?;
+                    let pair = matrix.det_direct_with_errbound()?
+                        .expect("balanced row scales must admit a certificate");
+                    prop_assert_eq!(pair.determinant().to_bits(), expected.to_bits());
+                    prop_assert_eq!(pair.certified_nonzero_sign(), Some(sign));
+                    prop_assert_eq!(matrix.det_sign_exact(), sign);
+                }
+
+                #[test]
                 fn [<det_filter_is_conservative_across_mixed_exponents_ $d d>](
                     entries in array::[<uniform $d>](
                         array::[<uniform $d>](mixed_exponent_finite_f64()),
                     ),
                 ) {
                     let matrix = Matrix::<$d>::try_from_rows(entries).unwrap();
-                    let exact = big_rational_det_leibniz::<$d>(&entries);
+                    let exact = determinant_leibniz::<$d>(&entries);
                     let expected_sign = determinant_sign(&exact);
 
                     prop_assert_eq!(matrix.det_sign_exact(), expected_sign);
-
-                    match matrix.det_errbound() {
-                        Ok(Some(bound)) => {
-                            let direct = matrix
-                                .det_direct()
-                                .unwrap()
-                                .expect("D<=4 has closed-form det_direct");
-                            let direct_exact = BigRational::from_f64(direct)
-                                .expect("det_direct returned finite f64");
-                            let bound_exact = BigRational::from_f64(bound)
-                                .expect("det_errbound returned finite f64");
-                            let error = (direct_exact - exact).abs();
-
-                            prop_assert!(
-                                error <= bound_exact,
-                                "mixed-exponent determinant error exceeded bound for D={}: error={error}, bound={bound_exact}",
-                                $d,
-                            );
+                    match matrix.det_direct_with_errbound() {
+                        Ok(Some(pair)) => {
+                            if let Some(sign) = pair.certified_nonzero_sign() {
+                                prop_assert_eq!(sign, expected_sign);
+                            }
+                            check_det_pair(&matrix, pair, exact)?;
                         }
-                        Ok(None) => {}
-                        Err(LaError::NonFinite {
-                            origin: NonFiniteOrigin::Computation {
-                                operation: ArithmeticOperation::Determinant
-                                    | ArithmeticOperation::DeterminantErrorBound,
-                                ..
-                            },
-                            location: NonFiniteLocation::Scalar,
-                            ..
-                        }) => {}
-                        Err(error) => prop_assert!(
-                            false,
-                            "unexpected determinant filter error for D={}: {error:?}, entries={entries:?}",
-                            $d,
-                        ),
+                        Ok(None) => {
+                            // Underflow can withhold a bound but cannot mask overflow.
+                            let direct = matrix.det_direct()?.expect("D<=4 has a closed form");
+                            prop_assert!(direct.is_finite());
+                        }
+                        Err(error) => {
+                            // Any intermediate contains at most 4! products, each
+                            // using at most one entry per row. A factor of 32
+                            // bounds all partial sums with room for roundoff.
+                            let ceiling = entries.iter().fold(32.0, |scale, row| {
+                                scale * row.iter().map(|x| x.abs()).fold(1.0, f64::max)
+                            });
+                            prop_assert!(ceiling.is_infinite(), "spurious overflow: {error:?}");
+                            if error == LaError::non_finite_computation_scalar(ArithmeticOperation::Determinant) {
+                                prop_assert_eq!(matrix.det_direct(), Err(error));
+                            } else {
+                                // The absolute sum can overflow despite cancellation in the determinant.
+                                prop_assert_eq!(error, LaError::non_finite_computation_scalar(
+                                    ArithmeticOperation::DeterminantErrorBound,
+                                ));
+                            }
+                        }
                     }
                 }
             }
@@ -944,7 +910,7 @@ gen_extreme_exponent_det_filter_proptests!(2);
 gen_extreme_exponent_det_filter_proptests!(3);
 gen_extreme_exponent_det_filter_proptests!(4);
 
-/// Mixed-scale diagonal matrices stress the shared-exponent conversion path:
+/// Mixed-scale diagonal matrices stress per-row scaling and exponent summation:
 /// zeros, subnormals, tiny normal values, ordinary values, and very large
 /// finite values can all appear in the same determinant.  The independent
 /// expectation uses `BigRational::from_f64` on each diagonal value.

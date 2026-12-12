@@ -3,20 +3,19 @@
 #![cfg(all(feature = "bench", feature = "exact"))]
 #![forbid(unsafe_code)]
 
-#[path = "../benches/common/bench_utils.rs"]
-mod bench_utils;
-#[path = "../benches/common/exact_diagnostics.rs"]
-pub mod exact_diagnostics;
-#[path = "../benches/common/rational.rs"]
-pub mod rational_bench;
-
 use std::hint::black_box;
 
 use allocation_counter::measure;
-use la_stack::ExactF64Conversion;
 use pastey::paste;
 
-use exact_diagnostics::{ConversionKind, canonical_conversion_input};
+use la_stack::ExactF64Conversion;
+
+#[path = "../benches/common/bench_utils.rs"]
+mod bench_utils;
+#[path = "../benches/common/canonical_conversion.rs"]
+mod canonical_conversion;
+
+use canonical_conversion::{ConversionKind, canonical_conversion_input};
 
 fn record<const D: usize>(kind: ConversionKind, operation: &str, run: impl Fn()) {
     let counts = measure(&run);

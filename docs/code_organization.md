@@ -17,24 +17,27 @@ Read [AGENTS.md](../AGENTS.md) for agent rules and use the
 
 `src/lib.rs` wires private implementation modules and public re-exports. It
 also owns the documentation-only `guide` module, the private README doctest
-mirrors, and the public prelude. There is no `src/main.rs`.
+mirrors, and the public prelude. Import common workflows with
+`la_stack::prelude::*` or select individual items from `la_stack`.
+The custom filter coefficients `ERR_COEFF_2`, `ERR_COEFF_3`, and `ERR_COEFF_4`
+require explicit crate-root imports. There is no `src/main.rs`.
 
 | Module | Owns |
 |--------|------|
 | [`src/angle.rs`](../src/angle.rs) | `VectorAngle` slice extension trait, direction scaling, and the shared unsigned-angle kernel |
 | [`src/column_basis.rs`](../src/column_basis.rs) | `column_basis` and `ColumnBasis<R, C>`, provisional rectangular column selection with explicit absolute tolerance |
 | [`src/error.rs`](../src/error.rs) | `LaError` and typed singularity, non-finite, positive-semidefinite, tolerance, factorization, arithmetic-operation, and exact-conversion categories |
-| [`src/exact.rs`](../src/exact.rs) | Exact determinants and solves, determinant-sign filtering, and exact-to-`f64` conversion |
+| [`src/exact.rs`](../src/exact.rs) | Exact determinants and solves, integer fallback for determinant signs, and exact-to-`f64` conversion |
 | [`src/gram.rs`](../src/gram.rs) | Fixed-size Gram construction from vector dot products |
 | [`src/interval.rs`](../src/interval.rs) | Interval scalars including direct division, matrices, determinant-sign certification, and linear solution enclosures |
 | [`src/ldlt.rs`](../src/ldlt.rs) | Unpivoted `Ldlt<D>` factorization for exactly symmetric positive-definite matrices, solves, and determinants |
 | [`src/lu.rs`](../src/lu.rs) | Partially pivoted `Lu<D>` factorization, solves, and determinants |
-| [`src/matrix.rs`](../src/matrix.rs) | `Matrix<D>`, finite storage, accessors, matrix operations, norms, and direct determinant APIs |
-| [`src/norm.rs`](../src/norm.rs) | Exact range-boundary fallback for the approximate Euclidean norm |
+| [`src/matrix.rs`](../src/matrix.rs) | `Matrix<D>`, finite storage, accessors, matrix operations, norms, `DeterminantWithErrorBound`, its nonzero sign test, and `DeterminantSign` |
+| [`src/norm.rs`](../src/norm.rs) | Exact sums of products near the range limits of vector norms, matrix row sums and scaled symmetry tolerances |
 | [`src/polynomial.rs`](../src/polynomial.rs) | Canonical `SparsePolynomial` coefficients, explicit determinant budgets, and the exact column-subset kernel through order eight |
 | [`src/rational.rs`](../src/rational.rs) | `RationalMatrix<D>` and `RationalVector<D>`, exact dot products and the checked `rational_dot` slice adapter, canonical rational inputs, and denominator clearing |
-| [`src/rounding.rs`](../src/rounding.rs) | Shared binary64 rounding primitives for certified arithmetic |
-| [`src/scaled_product.rs`](../src/scaled_product.rs) | Allocation-free scaled products for floating-point factor diagonals |
+| [`src/rounding.rs`](../src/rounding.rs) | Shared binary64 rounding primitives for certificates, exact products and sums |
+| [`src/scaled_product.rs`](../src/scaled_product.rs) | Allocation-free diagonal products for triangular matrices and factorizations |
 | [`src/tolerance.rs`](../src/tolerance.rs) | Validated singular-tolerance policy |
 | [`src/vector.rs`](../src/vector.rs) | `Vector<D>`, finite storage, reductions, norms, and certified scalar results |
 
@@ -50,29 +53,35 @@ The [Cargo manifest](../Cargo.toml) owns feature and dependency declarations.
 - **`exact`** gates `src/exact.rs`, `src/polynomial.rs`, `src/rational.rs`, their additional tests,
   exact guides, and exact-arithmetic examples. It enables `det_exact()`,
   strict `det_exact_f64()`, rounded `det_exact_rounded_f64()`,
-  `det_sign_exact()`, `solve_exact()`, strict `solve_exact_f64()`, and
-  rounded `solve_exact_rounded_f64()` for finite binary64 inputs, plus the
-  rational-input types.
+  `det_sign_exact()`, and `solve_exact()` for finite binary64 inputs, plus
+  the rational-input types.
+- The default prelude exports `DeterminantSign` and `DeterminantWithErrorBound`.
+  The `DeterminantWithErrorBound::certified_nonzero_sign()` method is a `const fn` with no
+  optional dependencies.
 - `det_sign_exact()` is infallible for finite-by-construction `Matrix` values.
   Exact-value, conversion, and solve APIs retain their genuine scale,
   representation, and singularity failures.
-- `ExactF64Conversion` converts an already-computed determinant or solution
-  under the strict or rounded contract without rerunning exact elimination.
-  Feature-gated re-exports include `DeterminantSign`, `ExactF64Conversion`,
+- `Matrix::solve_exact()` and `RationalMatrix::solve()` both return a
+  `RationalVector`. `ExactF64Conversion` provides strict `try_to_f64()` and
+  rounded `to_rounded_f64()` on the solution or an existing exact determinant.
+  Feature-gated re-exports include `ExactF64Conversion`,
   `RationalMatrix`, `RationalVector`, `BigInt`, `BigRational`, `FromPrimitive`,
   `ToPrimitive`, and `Signed`.
 - Typed error categories, including `UnrepresentableReason`, remain available
   without `exact`; matching errors must not require optional arithmetic
   dependencies.
 - The scaled `BigInt` determinant core uses direct expansions for D≤4 and
-  fraction-free Bareiss elimination for D≥5. Exact signs add a floating-point
-  filter for D≤4. Exact solves use fraction-free forward elimination with
+  fraction-free Bareiss elimination for D≥5. For D≤4, `Matrix::det_sign_exact()`
+  tries the default sign filter first. `RationalMatrix::det_sign()` uses the
+  integer core directly. Exact solves use fraction-free forward elimination with
   first-non-zero pivoting and integer back-substitution over a common denominator,
   reducing each final component into `BigRational`. Rational inputs
   use direct substitution for triangular systems (including row permutations),
   and otherwise clear denominators before reusing the integer backend.
-- **`bench`** is a cfg-only gate for benchmark targets. Benchmark libraries
-  remain dev-dependencies. Nalgebra and faer belong only to the unpublished
+- **`bench`** gates benchmark targets and selected fixture tests. It adds no
+  library dependencies. Cargo can build Criterion and its native `alloca`
+  dependency for test and example targets even when `bench` is disabled.
+  Nalgebra and faer belong only to the unpublished
   `la-stack-comparison` package under `benches/comparison`, so exact benchmark
   builds do not compile either peer library.
 
@@ -83,8 +92,12 @@ The [Cargo manifest](../Cargo.toml) owns feature and dependency declarations.
   typed fallback regressions, allocation evidence, and benchmark fixture gates.
   `tests/common/interval_solve_oracle.rs` owns its independent rational
   Gauss-Jordan oracle; `tests/proptest_interval.rs` checks scalar rounding.
+- `tests/bench_utils.rs` checks the shared benchmark helpers' success and panic
+  behavior once across the workspace.
 - `tests/proptest_*.rs` covers angles, matrix, vector, factorization, exact, rational,
   interval, and Gram properties. Exact and rational suites require `exact`.
+- `tests/scaled_product_determinants.rs` checks triangular, LU and LDLT determinants
+  for overflow, balanced extreme factors, signed underflow and subnormal rounding.
 - Other `tests/*.rs` suites cover regressions, API contracts, allocation
   behavior, conversion boundaries, and benchmark inputs. Shared property-test
   configuration lives in `tests/common/`.
@@ -144,14 +157,23 @@ direct determinant certificates, interval determinant and exact scalar conversio
 workloads at D=2–5 where applicable. Kernel operations keep their existing owners.
 `benches/` contains Criterion suites for angles, exact arithmetic, Gram construction,
 intervals, linear forms, structured rational solves, and nalgebra/faer comparisons. Helpers under
-`benches/common/` own fixture and oracle validation. Exact benchmark helpers
-accept only `ValidatedExactInput`, after independent validation outside timing.
+`benches/common/` own fixture and oracle validation. Each benchmark or test
+imports the private modules it uses. Shared helpers have crate-level visibility.
+`benches/common/leibniz.rs` and `benches/common/rational_oracle.rs` share the
+independent Leibniz and rational Gaussian references with the property tests.
+`benches/common/baseline_matrix.rs` supplies the same diagonally dominant
+matrices and right-hand sides to `exact` and `vs_linalg`. Exact benchmark helpers
+accept only `ValidatedExactInput` after independent validation outside timing.
 Adversarial groups include near-singular, large-entry, and Hilbert inputs.
 `benches/common/angle.rs` owns the independently checked angle fixtures and
 the stable comparison kernel; `benches/angle.rs` separates prepared vectors,
 borrowed slices, and construction costs.
-`benches/common/rational_solve.rs` owns the structured rational fixtures and
-captured Delaunay Gaussian control. `benches/rational_solve.rs` separates
+`benches/common/canonical_conversion.rs` supplies conversion fixtures to the
+exact benchmark and allocation tests. `benches/common/exact_diagnostics.rs`
+owns the determinant diagnostics.
+`benches/common/structured_solve.rs` owns the structured rational fixtures.
+They share the captured Delaunay Gaussian control in `benches/common/rational_solve.rs`
+with the exact solve regressions. `benches/rational_solve.rs` separates
 construction, prepared solves, and full runtime-dispatch adapter costs;
 `tests/exact_bench_config.rs` includes its independent fixture gates.
 `benches/common/interval_solve.rs` owns the deterministic D=1–6 solve corpora.
@@ -199,8 +221,9 @@ CLI verifies the Semgrep scanner in the locked Python 3.15 environment.
 and review policy belong in [Security Checks](../SECURITY.md#security-checks).
 
 The shared package also owns managed tool installation, verification, and update
-implementation. `.python-version`, `rust-toolchain.toml`, and `pyproject.toml`
-own consumer declarations; `tests/tooling/test_toolchain_integration.py` checks
+implementation. `pyproject.toml` opts into the shared Python and Rust versions.
+`.python-version`, `rust-toolchain.toml` and the root Cargo workspace MSRV
+mirror those versions. `tests/tooling/test_toolchain_integration.py` checks
 the exact supplier source, lock and installed identity,
 alongside actual recipe sequencing and native managed execution. The
 `.github/actions/setup-tools/action.yml` composite synchronizes the locked
@@ -213,8 +236,8 @@ Historical payloads under `.github/settings/` describe
 live GitHub settings separately; consult the
 [configuration guide](dev/MANAGING_CHANGES.md#dependabot-approval-configuration) before applying them.
 
-Release metadata, version checks, Markdown line checks, and Semgrep fixture
-validation also belong to the shared CLI. Consumer policy stays in
+Release metadata, version checks, Markdown line checks and Semgrep scans
+also belong to the shared CLI. Consumer policy stays in
 `pyproject.toml`; `tests/tooling/test_maintenance_integration.py` verifies the
 actual release selectors and preservation of scientific evidence.
 `tests/tooling/test_cargo_update_integration.py` exercises native dependency
@@ -301,13 +324,14 @@ without regeneration or invented acquisition records. New complete runs
 support offline rendering through the declared eligibility policy.
 
 The root Python 3.15 environment owns Semgrep alongside the other development
-tools. Its platform constraints, native-wheel requirement and compatibility overrides live
-in `pyproject.toml` and `uv.lock`. Local scans, shared fixture validation and
-hosted SARIF use that lock and retain the Linux stack-limit workaround for
-[Semgrep #11979](https://github.com/semgrep/semgrep/issues/11979).
-The root `.semgrepignore` keeps ordinary Rust and Python tests in those scans
-while excluding deliberate `tests/semgrep/` fixtures, which `just semgrep-test`
-validates separately. `tests/tooling/test_semgrep_integration.py` exercises the
+tools. The shared package declares the supported scanner range. The native-wheel
+requirement and compatibility overrides live in `pyproject.toml`. Local scans,
+shared fixture validation and hosted SARIF use the same scanner from `uv.lock`.
+The `semgrep` recipe selects production inputs including ordinary Rust and Python
+tests. The root `.semgrepignore` keeps those tests visible to native scans.
+RRT supplies shared workflow rules and fixtures. `just semgrep-test` checks them
+alongside the project rules in `semgrep.yaml` and cases under `tests/semgrep/`.
+`tests/tooling/test_semgrep_integration.py` exercises the
 locked fixture command and its failure statuses. Git-ignored dependencies, environments, caches, and build
 outputs remain outside production scans.
 
@@ -319,7 +343,8 @@ native/Cargo and signer policy to the installed verifier;
 `release-assets` recipe. Privileged benchmark jobs continue to use installed
 asset commands from `RUNNER_TEMP`, without executing checkout code.
 `.github/workflows/release-benchmarks.yml` retrieves the draft assets without a checkout,
-then verifies the original archive in a read-only job.
+verifies the original archive in a read-only job and confirms the live draft
+inventory in a separate checkout-free job.
 `.github/workflows/prepare-release.yml` owns tag-triggered read-only native
 evidence inspection and isolated draft creation. Its authenticated inert handoff
 and durable journal use the installed draft API; no local creation engine exists.

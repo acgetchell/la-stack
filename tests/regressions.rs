@@ -2,17 +2,22 @@
 
 //! Regression tests for bugs caught in public API behavior.
 
+#[cfg(feature = "exact")]
+use core::array::from_fn;
 use core::hint::black_box;
+
+use pastey::paste;
+#[cfg(feature = "exact")]
+use proptest::prelude::*;
 
 use la_stack::ERR_COEFF_3;
 use la_stack::prelude::*;
 
 #[cfg(feature = "exact")]
-use proptest::prelude::*;
-
-#[cfg(feature = "exact")]
 #[path = "common/proptest_config.rs"]
 mod proptest_config;
+#[cfg(feature = "exact")]
+use proptest_config::with_default_cases;
 
 #[test]
 fn interval_extreme_sums_preserve_outward_bounds_in_both_orders() -> Result<(), LaError> {
@@ -148,7 +153,7 @@ fn norm_returns_exact_high_range_pythagorean_result() {
 
 macro_rules! gen_norm_boundary_regressions {
     ($d:literal) => {
-        pastey::paste! {
+        paste! {
             #[test]
             fn [<norm_preserves_finite_range_and_true_overflow_ $d d>]() {
                 assert_norm_boundary_regressions::<$d>();
@@ -161,7 +166,7 @@ macro_rules! gen_norm_boundary_regressions {
 
             #[cfg(feature = "exact")]
             proptest! {
-                #![proptest_config(proptest_config::with_default_cases(64))]
+                #![proptest_config(with_default_cases(64))]
 
                 #[test]
                 fn [<norm_high_range_matches_exact_squared_midpoints_ $d d>](
@@ -171,7 +176,7 @@ macro_rules! gen_norm_boundary_regressions {
                     // first coordinate always selects the exact fallback;
                     // other coordinates exercise widely separated squares,
                     // dense carry propagation, signs, and true overflow.
-                    let values = std::array::from_fn(|index| {
+                    let values = from_fn(|index| {
                         let raw = bits[index];
                         let exponent = if index == 0 {
                             2046
@@ -272,6 +277,49 @@ fn norm_upper_range_ties_and_subnormal_tail() {
     }
 }
 
+#[cfg(feature = "exact")]
+fn assert_allocation_free_sign<const D: usize>() {
+    // The leading principal minors of this SPD tridiagonal have
+    // determinants 5, 18 and 85 for D=2, 3 and 4. One swap reverses each.
+    let rows = [
+        [2.0, 1.0, 0.0, 0.0],
+        [1.0, 3.0, 1.0, 0.0],
+        [0.0, 1.0, 4.0, 1.0],
+        [0.0, 0.0, 1.0, 5.0],
+    ];
+    let original = from_fn(|i| from_fn(|j| rows[i][j]));
+    let mut swapped = original;
+    swapped.swap(0, 1);
+    for (rows, expected) in [
+        (original, DeterminantSign::Positive),
+        (swapped, DeterminantSign::Negative),
+    ] {
+        let matrix = Matrix::<D>::try_from_rows(rows).unwrap();
+        let estimate = matrix.det_direct_with_errbound().unwrap().unwrap();
+        assert_eq!(estimate.certified_nonzero_sign(), Some(expected));
+        let counts = allocation_counter::measure(|| {
+            assert_eq!(black_box(&matrix).det_sign_exact(), expected);
+        });
+        assert_eq!(counts.count_total, 0, "D={D}, sign={expected:?}");
+    }
+}
+
+macro_rules! gen_det_sign_allocation_regressions {
+    ($d:literal) => {
+        paste! {
+            #[cfg(feature = "exact")]
+            #[test]
+            fn [<det_sign_exact_fast_filter_does_not_allocate_ $d d>]() {
+                assert_allocation_free_sign::<$d>();
+            }
+        }
+    };
+}
+
+gen_det_sign_allocation_regressions!(2);
+gen_det_sign_allocation_regressions!(3);
+gen_det_sign_allocation_regressions!(4);
+
 #[test]
 #[cfg(feature = "exact")]
 fn det_exact_f64_preserves_min_positive_subnormal() -> Result<(), LaError> {
@@ -304,12 +352,13 @@ fn det_exact_f64_strict_vs_rounded_inexact_det() -> Result<(), LaError> {
 
 #[test]
 #[cfg(feature = "exact")]
-fn solve_exact_f64_strict_vs_rounded_non_dyadic() -> Result<(), LaError> {
+fn non_dyadic_solution_strict_and_rounded_conversions() -> Result<(), LaError> {
     let a = Matrix::<1>::try_from_rows([[3.0]])?;
     let b = Vector::<1>::try_new([1.0])?;
 
+    let solution = a.solve_exact(b)?;
     assert!(matches!(
-        a.solve_exact_f64(b),
+        solution.try_to_f64(),
         Err(LaError::Unrepresentable {
             index: Some(0),
             reason: UnrepresentableReason::RequiresRounding,
@@ -317,7 +366,7 @@ fn solve_exact_f64_strict_vs_rounded_non_dyadic() -> Result<(), LaError> {
         })
     ));
     assert_eq!(
-        a.solve_exact_rounded_f64(b).unwrap().into_array()[0].to_bits(),
+        solution.to_rounded_f64()?.into_array()[0].to_bits(),
         (1.0f64 / 3.0).to_bits()
     );
     Ok(())
@@ -325,13 +374,14 @@ fn solve_exact_f64_strict_vs_rounded_non_dyadic() -> Result<(), LaError> {
 
 #[test]
 #[cfg(feature = "exact")]
-fn requires_rounding_error_can_fall_back_to_rounded_solve() -> Result<(), LaError> {
+fn requires_rounding_fallback_reuses_exact_solution() -> Result<(), LaError> {
     let a = Matrix::<1>::try_from_rows([[3.0]])?;
     let b = Vector::<1>::try_new([1.0])?;
 
-    let rounded = match a.solve_exact_f64(b) {
+    let solution = a.solve_exact(b)?;
+    let rounded = match solution.try_to_f64() {
         Ok(x) => x,
-        Err(err) if err.requires_rounding() => a.solve_exact_rounded_f64(b)?,
+        Err(err) if err.requires_rounding() => solution.to_rounded_f64()?,
         Err(err) => return Err(err),
     };
 
@@ -367,7 +417,7 @@ fn exact_determinant_overflow_midpoint_is_not_recoverable_by_rounding() -> Resul
 }
 
 #[test]
-fn det_direct_skips_zero_coefficient_terms_that_would_overflow() -> Result<(), LaError> {
+fn det_direct_skips_inactive_overflowing_minors() -> Result<(), LaError> {
     let d3 = Matrix::<3>::try_from_rows([
         [1.0, 0.0, 0.0],
         [1.0e300, 1.0, 1.0e300],
@@ -387,13 +437,21 @@ fn det_direct_skips_zero_coefficient_terms_that_would_overflow() -> Result<(), L
 }
 
 #[test]
-fn det_errbound_skips_zero_coefficient_terms_that_would_overflow() -> Result<(), LaError> {
+fn det_direct_with_errbound_skips_inactive_overflowing_minors() -> Result<(), LaError> {
     let d3 = Matrix::<3>::try_from_rows([
         [1.0, 0.0, 0.0],
         [1.0e300, 1.0, 1.0e300],
         [1.0e300, 0.0, 1.0e300],
     ])?;
-    assert_eq!(d3.det_errbound(), Ok(Some(ERR_COEFF_3 * 1.0e300)));
+    let pair = d3.det_direct_with_errbound()?;
+    assert_eq!(
+        pair.map(DeterminantWithErrorBound::determinant),
+        Some(1.0e300)
+    );
+    assert_eq!(
+        pair.map(DeterminantWithErrorBound::absolute_error_bound),
+        Some(ERR_COEFF_3 * 1.0e300)
+    );
 
     let d4 = Matrix::<4>::try_from_rows([
         [0.0, 0.0, 0.0, 0.0],
@@ -401,19 +459,94 @@ fn det_errbound_skips_zero_coefficient_terms_that_would_overflow() -> Result<(),
         [1.0e300, 0.0, 1.0e300, 1.0e300],
         [1.0e300, 0.0, 1.0e300, -1.0e300],
     ])?;
-    assert_eq!(d4.det_errbound(), Ok(Some(0.0)));
+    let pair = d4.det_direct_with_errbound()?;
+    assert_eq!(pair.map(DeterminantWithErrorBound::determinant), Some(0.0));
+    assert_eq!(
+        pair.map(DeterminantWithErrorBound::absolute_error_bound),
+        Some(0.0)
+    );
 
     Ok(())
 }
 
+fn check_both_trees_overflow(matrix: &Matrix<2>) {
+    assert_eq!(
+        matrix.det_direct(),
+        Err(LaError::non_finite_computation_scalar(
+            ArithmeticOperation::Determinant
+        ))
+    );
+    assert_eq!(
+        matrix.det_direct_with_errbound(),
+        Err(LaError::non_finite_computation_scalar(
+            ArithmeticOperation::DeterminantErrorBound
+        ))
+    );
+}
+
 #[test]
-fn det_errbound_reports_overflow_even_when_another_term_underflows() -> Result<(), LaError> {
-    let matrix = Matrix::<2>::try_from_rows([[1.0e308, 1.0e-308], [1.0e-308, 2.0]])?;
-    let expected = LaError::non_finite_computation_scalar(ArithmeticOperation::Determinant);
+fn det_direct_overflow_takes_priority_over_underflow() -> Result<(), LaError> {
+    // The off-diagonal product rounds to zero. The diagonal product overflows
+    // in both trees, so the paired API must report the bound failure first.
+    let tiny = f64::from_bits(1);
+    for matrix in [
+        Matrix::try_from_rows([[1.0e308, 1.0e-308], [1.0e-308, 2.0]])?,
+        Matrix::try_from_rows([[f64::MAX, tiny], [tiny, 2.0]])?,
+    ] {
+        check_both_trees_overflow(&matrix);
+        #[cfg(feature = "exact")]
+        assert_eq!(matrix.det_sign_exact(), DeterminantSign::Positive);
+    }
+    let control = Matrix::try_from_rows([[1.0, tiny], [tiny, 2.0]])?;
+    assert_eq!(control.det_direct(), Ok(Some(2.0)));
+    assert_eq!(control.det_direct_with_errbound(), Ok(None));
+    Ok(())
+}
 
-    assert_eq!(matrix.det_direct(), Err(expected));
-    assert_eq!(matrix.det_direct_with_errbound(), Err(expected));
-    assert_eq!(matrix.det_errbound(), Err(expected));
+fn check_bound_overflow<const D: usize>(matrix: &Matrix<D>) {
+    assert_eq!(matrix.det_direct(), Ok(Some(f64::MAX / 2.0)));
+    assert_eq!(
+        matrix.det_direct_with_errbound(),
+        Err(LaError::non_finite_computation_scalar(
+            ArithmeticOperation::DeterminantErrorBound
+        ))
+    );
+    #[cfg(feature = "exact")]
+    assert_eq!(matrix.det_sign_exact(), DeterminantSign::Positive);
+}
 
+#[test]
+fn det_bound_overflow_survives_a_subnormal_product() -> Result<(), LaError> {
+    // The fused minors round to MAX/2 and -1. The absolute sum instead
+    // adds MAX and MAX/2, and evaluates the tiny product separately.
+    let tiny = f64::from_bits(1);
+    let half = f64::MAX / 2.0;
+    check_bound_overflow(&Matrix::try_from_rows([
+        [1.0, 1.0, 0.0],
+        [tiny, f64::MAX, 1.0],
+        [1.0, half, 1.0],
+    ])?);
+    // The same minor also feeds the 4x4 expansion.
+    check_bound_overflow(&Matrix::try_from_rows([
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 1.0, 0.0],
+        [0.0, tiny, f64::MAX, 1.0],
+        [0.0, 1.0, half, 1.0],
+    ])?);
+    Ok(())
+}
+
+#[test]
+fn det_bound_overflow_has_priority_when_both_trees_overflow() -> Result<(), LaError> {
+    // Only the bound evaluates the tiny diagonal product separately.
+    let tiny = f64::from_bits(1);
+    let control = Matrix::try_from_rows([[tiny, 1.0], [2.0, 1.0]])?;
+    assert_eq!(control.det_direct(), Ok(Some(-2.0)));
+    assert_eq!(control.det_direct_with_errbound(), Ok(None));
+
+    let matrix = Matrix::try_from_rows([[tiny, f64::MAX], [2.0, 1.0]])?;
+    check_both_trees_overflow(&matrix);
+    #[cfg(feature = "exact")]
+    assert_eq!(matrix.det_sign_exact(), DeterminantSign::Negative);
     Ok(())
 }

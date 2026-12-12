@@ -5,8 +5,9 @@
 
 use core::assert_matches;
 
-use la_stack::prelude::*;
 use pastey::paste;
+
+use la_stack::prelude::*;
 
 fn ratio(n: i64, d: i64) -> BigRational {
     BigRational::new(n.into(), d.into())
@@ -85,6 +86,22 @@ fn runtime_adapter_accepts_raw_quotients_and_preserves_inputs() {
 }
 
 #[test]
+fn mixed_products_preserve_canonical_form_across_cancellation() {
+    let raw = |(n, d): (i64, i64)| BigRational::new_raw(n.into(), d.into());
+    let left = [(4, -6), (-4, -2), (2, 3), (2, -4), (3, 2), (5, 3)].map(raw);
+    let right = [(-3, 2), (-6, 4), (3, 1), (2, -3), (-2, 9), (4, -6)].map(raw);
+    let sums = [(1, 1), (-2, 1), (0, 1), (1, 3), (0, 1), (-10, 9)];
+    for (i, (n, d)) in sums.into_iter().enumerate() {
+        let result = rational_dot(&left[..=i], &right[..=i]).unwrap();
+        assert_eq!(result.into_raw(), (n.into(), d.into()));
+    }
+    let prepared_left = RationalVector::try_new(left).unwrap();
+    let prepared_right = RationalVector::try_new(right).unwrap();
+    let result = prepared_left.dot(&prepared_right);
+    assert_eq!(result.into_raw(), ((-10).into(), 9.into()));
+}
+
+#[test]
 fn shape_is_checked_before_denominators_in_both_directions() {
     let invalid = [BigRational::new_raw(1.into(), 0.into())];
     for (left, right) in [(invalid.as_slice(), &[][..]), (&[][..], invalid.as_slice())] {
@@ -98,14 +115,19 @@ fn shape_is_checked_before_denominators_in_both_directions() {
 fn denominator_errors_retain_operand_and_index_even_for_zero_products() {
     let valid = [ratio(0, 1), ratio(0, 1)];
     let invalid = [ratio(0, 1), BigRational::new_raw(0.into(), 0.into())];
-    for (left, right, expected_operand) in [
-        (&invalid, &valid, VectorOperand::Left),
-        (&valid, &invalid, VectorOperand::Right),
-        (&invalid, &invalid, VectorOperand::Left),
+    let both_invalid = [invalid[1].clone(), invalid[1].clone()];
+    for (left, right, expected_operand, expected_index) in [
+        (&invalid, &valid, Operand::Left, 1),
+        (&valid, &invalid, Operand::Right, 1),
+        (&invalid, &invalid, Operand::Left, 1),
+        // The entire left operand is validated before any right coordinate.
+        (&invalid, &both_invalid, Operand::Left, 1),
+        (&both_invalid, &valid, Operand::Left, 0),
+        (&valid, &both_invalid, Operand::Right, 0),
     ] {
         assert_matches!(rational_dot(left, right), Err(LaError::NonFinite {
             origin: NonFiniteOrigin::Input,
-            location: NonFiniteLocation::VectorOperandEntry { operand, index: 1, .. }, ..
-        }) if operand == expected_operand);
+            location: NonFiniteLocation::VectorOperandEntry { operand, index, .. }, ..
+        }) if operand == expected_operand && index == expected_index);
     }
 }

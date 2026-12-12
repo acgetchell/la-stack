@@ -10,6 +10,11 @@ the native Cargo gates; shared tooling is not copied into this repository.
 
 Use `just setup`, then `uv run --locked` for Python commands. Python 3.15
 runs the shared package, Semgrep and the consumer tests in `tests/tooling/`.
+The toolchain opts into `inherit-python`, `inherit-rust` and `inherit-rust-msrv`.
+RRT supplies the development Python minor, Rust channel and workspace MSRV.
+The isolated release bootstrap and citation validator read `.python-version`.
+Use `just tools-check` to detect drift and preview adoption with
+`uv run --locked --group dev research-repo-tools toolchain adopt --dry-run`.
 `just python-check` delegates formatting, lint and strict types to the shared
 complete tracked/nonignored Python inventory, including static-analysis fixtures.
 The `research-repo-tools[python-tools]` extra owns the pytest, Ruff and Ty
@@ -43,25 +48,28 @@ exit alone also accepts a broken import or shell. When quiet mode hides
 diagnostics, retain the verifier's arguments, exit status and diagnostic in a
 fixture-owned result file.
 
-The candidate and asset recipes use the locked RRT CLI with `release --isolated-runtime`.
+`just release-assets` uses the locked RRT CLI with `release --isolated-runtime`.
 RRT selects managed tools, excludes checkout paths and restores the environment.
 MSYS applies shell-like argument expansion when started by a native Windows
 program, which can corrupt JSON passed as Bash positional arguments; see
 [MSYS2 #522](https://github.com/msys2/MSYS2-packages/issues/522). The integration
 fixture keeps the real Just, uv and Python launch and substitutes only the
-entry point's external responses. Candidate tests check that the exact
-transfer arguments reach the isolated runtime.
+entry point's external responses. The asset preflight test checks that paths
+with spaces reach the isolated runtime unchanged.
 
 Semgrep scans and fixture checks share the root Python 3.15 environment and lockfile. Preserve its
 native-wheel requirement and compatibility overrides in `pyproject.toml`.
-Local scans, fixture checks and SARIF retain the Linux stack-limit workaround
-for [Semgrep #11979](https://github.com/semgrep/semgrep/issues/11979).
-Ordinary Rust and Python tests remain scan targets; deliberate `tests/semgrep/`
-fixtures are checked separately by `just semgrep-test`.
+The `shared-rules` list selects RRT's four GitHub Actions rules. Keep project rules
+in `semgrep.yaml`. Run `just semgrep-validate` to validate both sets and
+`just semgrep-test` to check the packaged fixtures and local `tests/semgrep/` cases.
+`just semgrep` scans the declared production paths, including ordinary tests,
+and writes paired JSON and SARIF reports under `target/security/semgrep/`.
+The hosted job verifies report freshness before filtering reviewed in-source
+suppressions for GitHub. A finding or scan error fails the job.
 The shared package's `semgrep` extra declares the compatible scanner range.
 Setup and `semgrep check-fixtures` verify the installed executable against
 `uv.lock` and the root Python selector.
-The shared range starts at Semgrep 1.188.0. Both the `tooling` and `dev` groups install
+Both the `tooling` and `dev` groups install
 the scanner, whose macOS wheel requires Apple Silicon. Intel Mac contributors can run
 the scanner-backed gates on a supported Linux host or in CI.
 
@@ -69,7 +77,7 @@ the scanner-backed gates on a supported Linux host or in CI.
 
 The tooling group selects the RRT version used by local recipes and release workflows.
 A read-only job records and tests the runtime from the consumer lock, including a verified wheel and build receipt for source-built PyYAML.
-The draft writer, benchmark retrieval and verification jobs, and protected crates.io publisher authenticate the original artifact
+The draft writer, benchmark retrieval, verification and confirmation jobs, and protected crates.io publisher authenticate the original artifact
 and install its wheels offline using their recorded hashes. The Cargo CI signer verifies the producer artifact without a checkout.
 
 Consumer tests cover the source declaration, lock entry and installed distribution.
@@ -92,7 +100,7 @@ locks, source policy, interpreter, or builder invalidate them. Rebuild before
 the next release check after such changes. These receipts establish observed
 source/build provenance, not reproducible builds or publisher-signed wheels.
 See the supplier's
-[source-build contract](https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/docs/UPDATING_DEPENDENCIES.md#source-built-python-dependencies).
+[source-build contract](https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/docs/UPDATING_DEPENDENCIES.md#source-built-python-dependencies).
 
 Native CI runs `just ci-dependencies` in each `native-dependencies (OS)`
 job after shared policy checks. Signed release evidence requires these jobs and
@@ -114,7 +122,7 @@ retained benchmark files into its temporary checkout and verifies their hashes.
 See the supplier's [promotion procedure][rrt-promotion] for explicit version selection.
 
 [rrt-promotion]:
-  https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/docs/UPDATING_DEPENDENCIES.md#promoting-an-exact-development-pin
+  https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/docs/UPDATING_DEPENDENCIES.md#promoting-an-exact-development-pin
 
 For a deliberate source transition, edit `[sources.tooling]` in
 `dependency-sources.toml`, then run `just dependency-source tooling` to preview
@@ -133,7 +141,7 @@ come from their registries for release. The file is retained in source exports
 and both benchmark harness declarations, so policy changes invalidate evidence.
 
 The capability inventory below uses the pinned CLI and
-its [documented commands](https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/README.md#common-workflows).
+its [documented commands](https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/README.md#common-workflows).
 The shared updater installs and verifies candidate Cargo tools before publishing
 new pins; no local updater implementation is needed.
 Native Rust algorithms, assertions, benchmark selection and release decisions
@@ -151,7 +159,7 @@ remain owned here.
 | Python | Shared complete-inventory check/fix/typecheck with repository Ruff exceptions and strict ty diagnostics |
 | Review | Shared opt-in CodeRabbit branch and uncommitted review |
 | Security and workflow audit | Shared OSV, full-history Gitleaks and zizmor policy; consumer advisory exceptions and workflow permissions remain local |
-| Semgrep | Shared fixture validation; native production scans retain `.semgrepignore`, explicit status gates and the reviewed in-source suppression policy |
+| Semgrep | Shared and local rule validation, fixture checks, strict inventory scans and current report verification |
 | Validation | `tooling/examples.toml` selects the published Cargo package and exact-feature overrides; shared Cargo metadata discovery runs every binary example |
 
 The example runner uses compiler-reported executable paths, including configured
@@ -182,17 +190,24 @@ Semgrep checks SHA pins and readable version comments in both directories.
 consistency. `actions-check` and `update-actions` share both `.github/workflows`
 and `.github/actions`; the check runs in `github-actions-check` and hosted
 `ci-policy`. It uses the provisioned environment without syncing or network
-lookups. The maintainer owns coupled `astral-sh/setup-uv` and CodeQL bumps through
-`just update-actions --dry-run`, then `just update-actions`. Advance all three
-CodeQL target tags and the reviewed commit in `consistency.releases` together.
-The offline check compares each subaction with the reviewed tag and commit.
-The updater verifies that the tag still resolves to that commit. Dependabot excludes these two groups and
-continues proposing other Actions updates under the existing approval policy.
-Neither command changes the selected-actions allowlist or approval requirements.
+lookups. Dependabot excludes `astral-sh/setup-uv` and CodeQL. To advance CodeQL,
+set `TAG` and `SHA` to the reviewed Action release tag and its full commit.
+Preview the workflow and policy changes, then set `PLAN_ID` to the printed ID
+after reviewing the diff.
+
+```bash
+just update-actions --dry-run --candidate "github/codeql-action@$TAG=$SHA"
+just update-actions --apply-plan "$PLAN_ID" --candidate "github/codeql-action@$TAG=$SHA"
+just actions-check
+```
+
+RRT checks the tag and updates all three subactions and the reviewed release
+together. For setup-uv, use `astral-sh/setup-uv` as the selector. Neither
+operation changes the selected-actions allowlist or approval requirements.
 
 `tools-sync`, `tools-check`, `tools-export` and `tools-run` accept RRT's repeatable
 `--tool` selection. The crates.io workflow follows the supplying
-[publication template](https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/src/research_repo_tools/templates/publish-crates.yml)
+[publication template](https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/src/research_repo_tools/templates/publish-crates.yml)
 by selecting minimal Rust/Cargo. The read-only job records the verified runtime for the protected publisher. Cargo owns upload; the shared
 release gates enforce the configured evidence and registry policy.
 
@@ -226,7 +241,7 @@ suites run their column-basis, rational-dot, interval-solve or polynomial gate
 on every supported revision. The non-exact diagnostic retains its original gate
 and baseline-phase reference libraries.
 
-The release policy measures all 1,403 public la-stack cases at both the current
+The release policy measures all 1,396 public la-stack cases at both the current
 revision and the baseline, including every API introduced in v0.5.2.
 The paired LU suite acquires 16 peer cases on each phase alongside
 the matching library cases; README ratios use current-phase observations. Hosted
@@ -266,7 +281,10 @@ reuses the same preparation and checkpoint; it preserves completed suite pairs
 inside an interrupted trial. A fresh acquisition refuses an existing checkpoint.
 Preparation and measurement pass `--release-intent` and the same checkpoint to RRT. RRT checks the selected owner, scratch and checkpoint before fetching tags.
 It freezes the original bytes and digests in the external acquisition directory before promotion.
-`just performance-capture "$owner"` calls RRT's capture command on retained measurements.
+`just performance-capture` uses RRT's release dependency checks and original
+acquisition directory. For an explicit scratch owner, use `just performance-capture "$owner"`
+or `just performance-capture --owner "$owner"`. With an explicit owner, add
+`--release-intent` to request release dependency checks.
 Add `--promote` to finish the report in the same retry.
 For preparation alone, `just performance-prepare` uses local tags;
 `--fetch-tags --allow-git-mutations` explicitly enables fetching.
@@ -309,9 +327,9 @@ saved-baseline verification, publication boundaries and historical hashes.
 The pinned RRT release also tests [citation date parsing][rrt-dates], [release evidence verification][rrt-evidence] and
 [staging and registry recovery][rrt-release]. Local tests exercise those commands with la-stack's release policies and deployed workflow steps.
 
-[rrt-dates]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/tests/changelog/public_dates_consumer.py
-[rrt-evidence]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/tests/releases/public_evidence_consumer.py
-[rrt-release]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.6/tests/releases/public_workflow_consumer.py
+[rrt-dates]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/tests/changelog/public_dates_consumer.py
+[rrt-evidence]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/tests/releases/public_evidence_consumer.py
+[rrt-release]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/tests/releases/public_workflow_consumer.py
 
 ## Changelog and release tooling
 
@@ -333,6 +351,7 @@ Staging, draft inspection, approval, immutable publication and dispatch recovery
 The tag-push writer calls RRT's `release assets prepare-authenticated`. The benchmark retrieval job uses `release workflow receive-benchmark`.
 Both consume inert artifacts outside the checkout. The read-only job runs `release workflow check-benchmark` against the original dispatch
 and compares the staged crate with the independently signed CI bytes.
+The checkout-free `confirm-draft` job uses `release workflow confirm-benchmark` to recheck the live inventory.
 The registry workflow verifies the original published-event receipt and reproduces the signed crate before and after deployment approval.
 The [release checklist](../docs/RELEASING.md) and [recovery guide](../docs/RECOVERING_RELEASES.md) describe those operations.
 
@@ -343,10 +362,12 @@ including the isolated runtime. Release gates require a published supplier.
 Setup, managed execution, dependency updates, Markdown checks, Semgrep,
 security scans and opt-in CodeRabbit review also use shared commands.
 
-The release recipes use RRT's exact-uv launcher template and keep the locked
+The citation validator and the release launcher both run on Python 3.15,
+including when the launcher needs to bootstrap the pinned uv version.
+The release recipes keep the locked
 controller in a checkout-specific environment under `../release-handoffs/.controllers/`.
 A fresh shell reopens that environment when resuming an interrupted stage.
 
-The local acquisition helper prints RRT's selected directory for diagnostics, explicit preflight and scratch capture.
+RRT selects the original acquisition directory for capture and preflight.
 CI passes the validated crate to RRT's `release cargo-handoff`.
 After all native jobs pass, the signer rechecks the producer, archive and manifest before attesting.

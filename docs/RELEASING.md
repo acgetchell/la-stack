@@ -317,7 +317,7 @@ Keep the printed draft URL and the handoff for this commit.
 just release-benchmarks "$TAG"
 ```
 
-Wait for the original **Release Benchmarks** run to verify the staged transfer.
+Wait for **Release Benchmarks** to verify the staged transfer and confirm the live draft inventory.
 [Recover the benchmark dispatch](RECOVERING_RELEASES.md#recover-the-benchmark-dispatch).
 
 ### 2.10 Inspect the draft

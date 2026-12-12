@@ -20,11 +20,47 @@ fn small_nonzero_f64() -> impl Strategy<Value = f64> {
     prop_oneof![(-1000i16..=-1i16), (1i16..=1000i16)].prop_map(|x| f64::from(x) / 10.0)
 }
 
+fn matrix_edits<const D: usize>() -> impl Strategy<Value = Vec<(usize, usize, f64)>> {
+    let value = prop_oneof![
+        4 => any::<u64>().prop_map(f64::from_bits),
+        1 => Just(-0.0),
+        1 => Just(f64::NAN),
+        1 => Just(f64::INFINITY),
+    ];
+    prop::collection::vec((0..=D, 0..=D, value), 1..=24)
+}
+
+fn check_matrix_edits<const D: usize>(edits: &[(usize, usize, f64)]) -> Result<(), TestCaseError> {
+    let mut matrix = Matrix::<D>::zero();
+    // Numeric equality would miss losing a stored negative zero on rejection.
+    let mut bits = [[0_u64; D]; D];
+    for &(row, col, value) in edits {
+        let expected = if row >= D || col >= D {
+            Err(LaError::index_out_of_bounds(row, col, D))
+        } else if !value.is_finite() {
+            Err(LaError::non_finite_input_matrix(row, col))
+        } else {
+            bits[row][col] = value.to_bits();
+            Ok(())
+        };
+        prop_assert_eq!(matrix.set(row, col, value), expected);
+        prop_assert_eq!(matrix.into_rows().map(|r| r.map(f64::to_bits)), bits);
+    }
+    Ok(())
+}
+
 macro_rules! gen_matrix_proptests {
     ($d:literal) => {
         paste! {
             proptest! {
                 #![proptest_config(with_default_cases(64))]
+
+                #[test]
+                fn [<matrix_edits_match_storage_after_every_attempt_ $d d>](
+                    edits in matrix_edits::<$d>(),
+                ) {
+                    check_matrix_edits::<$d>(&edits)?;
+                }
 
                 #[test]
                 fn [<matrix_try_from_rows_views_and_get_roundtrip_ $d d>](

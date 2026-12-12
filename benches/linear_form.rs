@@ -44,16 +44,24 @@ fn projection_batch<const D: usize>(
 }
 
 fn prepared_benchmarks<const D: usize>(criterion: &mut Criterion) {
+    use Expected::{Inconclusive, Positive, Unavailable};
+
+    enum Expected {
+        Positive,
+        Inconclusive,
+        Unavailable,
+    }
+
     let mut group = criterion.benchmark_group(format!("linear_form_d{D}_prepared"));
     for (name, axis, left, right, expected) in [
-        ("dense", [2.0; D], [3.0; D], [1.0; D], Some(true)),
-        ("dense_inexact", [0.1; D], [0.3; D], [0.2; D], Some(true)),
+        ("dense", [2.0; D], [3.0; D], [1.0; D], Positive),
+        ("dense_inexact", [0.1; D], [0.3; D], [0.2; D], Positive),
         (
             "sparse",
             [2.0; D],
             from_fn(|i| if i == 0 { 1.0 } else { 0.0 }),
             [0.0; D],
-            Some(true),
+            Positive,
         ),
         (
             "cancellation",
@@ -68,14 +76,14 @@ fn prepared_benchmarks<const D: usize>(criterion: &mut Criterion) {
             }),
             [1.0; D],
             [1.0; D],
-            Some(false),
+            Inconclusive,
         ),
         (
             "underflow",
             [f64::MIN_POSITIVE; D],
             [0.5; D],
             [0.0; D],
-            None,
+            Unavailable,
         ),
     ] {
         let axis = Vector::try_new(axis).or_abort("axis");
@@ -86,7 +94,19 @@ fn prepared_benchmarks<const D: usize>(criterion: &mut Criterion) {
             axis.dot_difference_with_errbound(&left, &right),
         ] {
             let value = value.or_abort("prepared arithmetic");
-            assert_eq!(value.map(|v| v.lower_bound() > 0.0), expected);
+            match expected {
+                Positive => {
+                    let bound = value.or_abort("positive certificate");
+                    assert!(bound.lower_bound() > 0.0);
+                    assert_eq!(bound.certified_greater_than(Interval::ZERO), Some(true));
+                }
+                Inconclusive => {
+                    let bound = value.or_abort("cancellation certificate");
+                    assert!(bound.lower_bound() < 0.0 && bound.upper_bound() > 0.0);
+                    assert_eq!(bound.certified_greater_than(Interval::ZERO), None);
+                }
+                Unavailable => assert_eq!(value, None),
+            }
         }
         group.bench_function(format!("{name}/dot"), |b| {
             b.iter(|| black_box(&axis).dot_with_errbound(black_box(&left)));
@@ -182,6 +202,7 @@ fn dimension_benchmarks<const D: usize>(criterion: &mut Criterion) {
 }
 
 fn main() {
+    let mut criterion = Criterion::default().configure_from_args();
     let axis =
         Vector::<4>::try_new([2.0, -1.0, 3.0, 4.0]).or_abort("well-separated axis construction");
     let left = Vector::<4>::try_new([4.0, 1.0, 2.0, 3.0])
@@ -230,7 +251,6 @@ fn main() {
         inconclusive_difference.lower_bound() < 0.0 && inconclusive_difference.upper_bound() > 0.0
     );
 
-    let mut criterion = Criterion::default().configure_from_args();
     dimension_benchmarks::<2>(&mut criterion);
     dimension_benchmarks::<3>(&mut criterion);
     dimension_benchmarks::<4>(&mut criterion);

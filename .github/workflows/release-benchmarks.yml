@@ -38,12 +38,6 @@ jobs:
       runtime-policy: ${{ steps.runtime.outputs.digest }}
       runtime-uv: ${{ steps.runtime.outputs.uv }}
     steps:
-      - name: Reject reruns of the original benchmark dispatch
-        if: github.run_attempt != '1'
-        shell: bash
-        run: |
-          echo 'Only attempt 1 can verify this benchmark transfer. Preserve the dispatch receipt and reconcile the original run.' >&2
-          exit 1
       - name: Record original benchmark dispatch inputs
         env:
           RELEASE_TAG: ${{ inputs.tag }}
@@ -98,11 +92,12 @@ jobs:
   fetch:
     needs: runtime
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Allow the staged downloads to finish their bounded retries.
+    timeout-minutes: 210
     permissions:
       actions: read
       contents: write
-    env:
+    env: &runtime-env
       HANDOFF_PREFIX: release-runtime
       HANDOFF_ATTEMPT: ${{ needs.runtime.outputs.attempt }}
       HANDOFF_ID: ${{ needs.runtime.outputs.runtime-id }}
@@ -114,13 +109,8 @@ jobs:
       artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
       attempt: ${{ github.run_attempt }}
     steps:
-      - name: Reject reruns of the original benchmark dispatch
-        if: github.run_attempt != '1'
-        shell: bash
-        run: |
-          echo 'Only attempt 1 can verify this benchmark transfer. Preserve the dispatch receipt and reconcile the original run.' >&2
-          exit 1
-      - name: Authenticate the original runtime producer
+      - &authenticate-runtime
+        name: Authenticate the original runtime producer
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -154,8 +144,9 @@ jobs:
                 (.repository_id|tostring) != env.GITHUB_REPOSITORY_ID or .head_repository_id != .repository_id)
               then error("Producer artifact belongs to a different run")
               else true end' >/dev/null
+      # Keep each uses scalar independent for the RRT action updater.
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
+        with: &runtime-uv-options
           version: ${{ env.RUNTIME_UV }}
           enable-cache: false
           cache-python: false
@@ -166,7 +157,8 @@ jobs:
           digest-mismatch: error
           merge-multiple: true
           path: ${{ runner.temp }}/runtime-bundle
-      - name: Install the producer's exact runtime wheels
+      - &install-runtime
+        name: Install the producer's exact runtime wheels
         shell: bash
         working-directory: ${{ runner.temp }}
         run: |
@@ -185,10 +177,15 @@ jobs:
             --policy "$bundle/runtime.json" --sha256 "$RUNTIME_DIGEST" --environment "$RUNNER_TEMP/release-tools"
           echo "$RUNNER_TEMP/release-tools/bin" >> "$GITHUB_PATH"
       - name: Retrieve exact independently selected draft assets
+        id: retrieve
         env:
           GH_TOKEN: ${{ github.token }}
         working-directory: ${{ runner.temp }}
         run: python -I -B -m research_repo_tools release workflow receive-benchmark --repository 'acgetchell/la-stack' --directory incoming-candidate
+
+      - name: Confirm exhausted GitHub read retries
+        if: failure() && steps.retrieve.outcome == 'failure' && steps.retrieve.outputs.transient_read == 'true'
+        run: echo 'Retrieval stopped after transient GitHub reads exhausted their retries.'
 
       - name: Upload inert candidate input
         id: upload
@@ -201,13 +198,7 @@ jobs:
 
   verify:
     needs: [fetch, runtime]
-    env:
-      HANDOFF_PREFIX: release-runtime
-      HANDOFF_ATTEMPT: ${{ needs.runtime.outputs.attempt }}
-      HANDOFF_ID: ${{ needs.runtime.outputs.runtime-id }}
-      HANDOFF_DIGEST: ${{ needs.runtime.outputs.runtime-digest }}
-      RUNTIME_DIGEST: ${{ needs.runtime.outputs.runtime-policy }}
-      RUNTIME_UV: ${{ needs.runtime.outputs.runtime-uv }}
+    env: *runtime-env
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -215,57 +206,15 @@ jobs:
       checks: read
       actions: read
     steps:
-      - name: Reject reruns of the original benchmark dispatch
-        if: github.run_attempt != '1'
-        shell: bash
-        run: |
-          echo 'Only attempt 1 can verify this benchmark transfer. Preserve the dispatch receipt and reconcile the original run.' >&2
-          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Authenticate the original runtime producer
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          [[ "$HANDOFF_ID" =~ ^[1-9][0-9]*$ && "$HANDOFF_DIGEST" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid producer artifact ID or digest' >&2; exit 1; }
-          [[ "$HANDOFF_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]] || {
-            echo 'Producer attempt changed' >&2
-            if [[ "$HANDOFF_PREFIX" == cargo-producer ]]; then
-              echo 'Select Re-run all jobs so the Cargo package producer also runs in this attempt.' >&2
-            fi
-            exit 1
-          }
-          workflow=${GITHUB_WORKFLOW_REF#"$GITHUB_REPOSITORY/"}
-          workflow=${workflow%"@$GITHUB_REF"}
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" |
-            jq -e --arg path "$workflow" '
-              if (.id|tostring) != env.GITHUB_RUN_ID or (.run_attempt|tostring) != env.HANDOFF_ATTEMPT then error("Producer run or attempt changed")
-              elif (.path != $path and .path != ($path + "@" + env.GITHUB_REF_NAME) and .path != ($path + "@" + env.GITHUB_REF)) or
-                .event != env.GITHUB_EVENT_NAME or .head_sha != env.GITHUB_SHA or .head_branch != env.GITHUB_REF_NAME
-              then error("Producer workflow, event or ref changed")
-              elif .repository.full_name != env.GITHUB_REPOSITORY or .head_repository.full_name != env.GITHUB_REPOSITORY or
-                (.repository.id|tostring) != env.GITHUB_REPOSITORY_ID or .head_repository.id != .repository.id then error("Producer repository changed")
-              else true end' >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$HANDOFF_ID" |
-            jq -e 'if (.id|tostring) != env.HANDOFF_ID or .name != (env.HANDOFF_PREFIX + "-" + env.GITHUB_RUN_ID + "-" + env.HANDOFF_ATTEMPT)
-                then error("Producer artifact ID or name changed")
-              elif .expired != false or (.size_in_bytes|type) != "number" or .size_in_bytes <= 0 then error("Producer artifact is expired or empty")
-              elif .digest != ("sha256:" + env.HANDOFF_DIGEST) then error("Producer artifact digest changed")
-              elif (.workflow_run | (.id|tostring) != env.GITHUB_RUN_ID or .head_sha != env.GITHUB_SHA or .head_branch != env.GITHUB_REF_NAME or
-                (.repository_id|tostring) != env.GITHUB_REPOSITORY_ID or .head_repository_id != .repository_id)
-              then error("Producer artifact belongs to a different run")
-              else true end' >/dev/null
+      - *authenticate-runtime
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: ${{ env.RUNTIME_UV }}
-          enable-cache: false
-          cache-python: false
+        with: *runtime-uv-options
       - name: Download the authenticated runtime bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -273,24 +222,7 @@ jobs:
           digest-mismatch: error
           merge-multiple: true
           path: ${{ runner.temp }}/runtime-bundle
-      - name: Install the producer's exact runtime wheels
-        shell: bash
-        working-directory: ${{ runner.temp }}
-        run: |
-          set -euo pipefail
-          bundle="$RUNNER_TEMP/runtime-bundle"
-          [[ "$RUNTIME_DIGEST" =~ ^[a-f0-9]{64}$ ]] || exit 1
-          [[ "$(sha256sum < "$bundle/runtime.json" | cut -d' ' -f1)" == "$RUNTIME_DIGEST" ]] || exit 1
-          jq -ber '.packages[] | "\(.name)==\(.version) --hash=sha256:\(.sha256)"' "$bundle/runtime.json" |
-            cmp - "$bundle/requirements.txt"
-          python=$(jq -er '.context | (.python | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))) +
-            (if (.abi | test("^(cpython-|cp)[0-9]+[a-z]*t[a-z]*(-|$)")) then "t" else "" end)' "$bundle/runtime.json")
-          uv venv --no-config --managed-python --python "$python" "$RUNNER_TEMP/release-tools"
-          uv pip sync --offline --no-config --no-cache --no-index --no-build --require-hashes --strict --link-mode copy \
-            --find-links "$bundle" --python "$RUNNER_TEMP/release-tools/bin/python" "$bundle/requirements.txt"
-          "$RUNNER_TEMP/release-tools/bin/python" -I -B -m research_repo_tools release runtime verify \
-            --policy "$bundle/runtime.json" --sha256 "$RUNTIME_DIGEST" --environment "$RUNNER_TEMP/release-tools"
-          echo "$RUNNER_TEMP/release-tools/bin" >> "$GITHUB_PATH"
+      - *install-runtime
       - name: Require this retrieval attempt
         shell: bash
         env:
@@ -347,3 +279,35 @@ jobs:
         run: >-
           python -I -B -m research_repo_tools toolchain run --tool cargo --
           research-repo-tools release workflow check-benchmark --directory "$RUNNER_TEMP/incoming-candidate"
+
+  confirm-draft:
+    needs: [runtime, verify]
+    runs-on: ubuntu-24.04
+    # Draft, inventory and tag checks each have a separate retry budget.
+    timeout-minutes: 120
+    permissions:
+      actions: read
+      contents: write
+    env: *runtime-env
+    steps:
+      - *authenticate-runtime
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with: *runtime-uv-options
+      - name: Download the authenticated runtime bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ env.HANDOFF_ID }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: ${{ runner.temp }}/runtime-bundle
+      - *install-runtime
+      - name: Confirm live draft inventory
+        id: confirm
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: ${{ runner.temp }}
+        run: python -I -B -m research_repo_tools release workflow confirm-benchmark --repository 'acgetchell/la-stack'
+
+      - name: Confirm exhausted GitHub read retries
+        if: failure() && steps.confirm.outcome == 'failure' && steps.confirm.outputs.transient_read == 'true'
+        run: echo 'Confirmation stopped after transient GitHub reads exhausted their retries.'

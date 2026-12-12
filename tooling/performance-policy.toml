@@ -5,9 +5,9 @@ minimum-release = [ 0, 5, 2 ]
 library-benchmarks = [ "la_stack_det", "la_stack_det_from_ldlt", "la_stack_det_from_lu", "la_stack_det_via_lu", "la_stack_dot", "la_stack_inf_norm", "la_stack_ldlt", "la_stack_ldlt_solve", "la_stack_lu", "la_stack_lu_solve", "la_stack_norm2_sq", "la_stack_solve_from_ldlt", "la_stack_solve_from_lu" ]
 
 [exact]
-exact_d2 = [ "det", "det_direct", "det_direct_with_errbound", "det_errbound", "det_exact", "det_exact_f64_result", "det_exact_rounded_f64", "det_sign_exact", "solve_exact", "solve_exact_f64_result", "solve_exact_rounded_f64" ]
-exact_d3 = [ "det", "det_direct", "det_direct_with_errbound", "det_errbound", "det_exact", "det_exact_f64_result", "det_exact_rounded_f64", "det_sign_exact", "solve_exact", "solve_exact_f64_result", "solve_exact_rounded_f64" ]
-exact_d4 = [ "det", "det_direct", "det_direct_with_errbound", "det_errbound", "det_exact", "det_exact_f64_result", "det_exact_rounded_f64", "det_sign_exact", "solve_exact", "solve_exact_f64_result", "solve_exact_rounded_f64" ]
+exact_d2 = [ "det", "det_direct", "det_direct_with_errbound", "det_exact", "det_exact_f64_result", "det_exact_rounded_f64", "det_sign_exact", "solve_exact", "solve_exact_f64_result", "solve_exact_rounded_f64" ]
+exact_d3 = [ "det", "det_direct", "det_direct_with_errbound", "det_exact", "det_exact_f64_result", "det_exact_rounded_f64", "det_sign_exact", "solve_exact", "solve_exact_f64_result", "solve_exact_rounded_f64" ]
+exact_d4 = [ "det", "det_direct", "det_direct_with_errbound", "det_exact", "det_exact_f64_result", "det_exact_rounded_f64", "det_sign_exact", "solve_exact", "solve_exact_f64_result", "solve_exact_rounded_f64" ]
 exact_d5 = [ "det", "det_exact", "det_exact_f64_result", "det_exact_rounded_f64", "det_sign_exact", "solve_exact", "solve_exact_f64_result", "solve_exact_rounded_f64" ]
 exact_random_corpus_d2 = [ "det_sign_exact", "det_exact", "solve_exact", "solve_exact_f64_result", "solve_exact_rounded_f64" ]
 exact_random_corpus_d3 = [ "det_sign_exact", "det_exact", "solve_exact", "solve_exact_f64_result", "solve_exact_rounded_f64" ]
@@ -724,7 +724,6 @@ default = [
     "linear_form_d6_prepared/underflow/difference_endpoints",
     "linear_form_d6_prepared/underflow/dot",
     "linear_form_d6_prepared/underflow/dot_endpoints",
-    "public_d2/det_bound",
     "public_d2/det_direct",
     "public_d2/det_with_bound",
     "public_d2/first_asymmetry",
@@ -745,7 +744,6 @@ default = [
     "public_d2/vector_access",
     "public_d2/vector_new",
     "public_d2/vector_zero",
-    "public_d3/det_bound",
     "public_d3/det_direct",
     "public_d3/det_with_bound",
     "public_d3/first_asymmetry",
@@ -766,7 +764,6 @@ default = [
     "public_d3/vector_access",
     "public_d3/vector_new",
     "public_d3/vector_zero",
-    "public_d4/det_bound",
     "public_d4/det_direct",
     "public_d4/det_with_bound",
     "public_d4/first_asymmetry",
@@ -787,9 +784,8 @@ default = [
     "public_d4/vector_access",
     "public_d4/vector_new",
     "public_d4/vector_zero",
-    "public_d5/det_bound",
-    "public_d5/det_direct",
-    "public_d5/det_with_bound",
+    "public_d5/det_direct_unsupported",
+    "public_d5/det_with_bound_unsupported",
     "public_d5/first_asymmetry",
     "public_d5/interval_det",
     "public_d5/interval_matrix_access",
@@ -947,7 +943,6 @@ exact = [
     "exact_d2/det",
     "exact_d2/det_direct",
     "exact_d2/det_direct_with_errbound",
-    "exact_d2/det_errbound",
     "exact_d2/det_exact",
     "exact_d2/det_exact_f64_result",
     "exact_d2/det_exact_rounded_f64",
@@ -958,7 +953,6 @@ exact = [
     "exact_d3/det",
     "exact_d3/det_direct",
     "exact_d3/det_direct_with_errbound",
-    "exact_d3/det_errbound",
     "exact_d3/det_exact",
     "exact_d3/det_exact_f64_result",
     "exact_d3/det_exact_rounded_f64",
@@ -969,7 +963,6 @@ exact = [
     "exact_d4/det",
     "exact_d4/det_direct",
     "exact_d4/det_direct_with_errbound",
-    "exact_d4/det_errbound",
     "exact_d4/det_exact",
     "exact_d4/det_exact_f64_result",
     "exact_d4/det_exact_rounded_f64",

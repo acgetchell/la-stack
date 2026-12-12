@@ -196,7 +196,7 @@ rules:
       include:
         - "/benches/common/exact.rs"
         - "/tests/semgrep/src/project_rules/finite_api_contract.rs"
-    pattern-regex: '(?ms)^\s*pub\s+fn\s+validate_exact_fixture\b(?:(?!\{).|\n){0,500}\)(?!\s*->\s*ValidatedExactInput\s*<)\s*(?:->[^\{]+)?\{' # yamllint disable-line rule:line-length
+    pattern-regex: '(?m)^\s*pub(?:\s*\(\s*(?:crate|super|in\s+[^)]+)\s*\))?\s+fn\s+validate_exact_fixture\b[^{]{0,500}\)(?!\s*->\s*ValidatedExactInput\s*<)\s*(?:->[^{]+)?\{' # yamllint disable-line rule:line-length
 
   - id: la-stack.rust.validated-exact-input-fields-private
     languages:
@@ -213,7 +213,7 @@ rules:
       include:
         - "/benches/common/exact.rs"
         - "/tests/semgrep/src/project_rules/finite_api_contract.rs"
-    pattern-regex: '(?ms)^\s*pub\s+struct\s+ValidatedExactInput\s*(?:<[^>{]*>)?\s*\{(?:(?!^\s*\}).|\n)*^\s*pub(?:\s*\(\s*(?:crate|super|in\s+[^)]+)\s*\))?\s+(?:matrix|rhs)\s*:' # yamllint disable-line rule:line-length
+    pattern-regex: '(?ms)^\s*pub(?:\s*\(\s*(?:crate|super|in\s+[^)]+)\s*\))?\s+struct\s+ValidatedExactInput\s*(?:<[^>{]*>)?\s*\{(?:(?!^\s*\}).)*^\s*pub(?:\s*\(\s*(?:crate|super|in\s+[^)]+)\s*\))?\s+(?:matrix|rhs)\s*:' # yamllint disable-line rule:line-length
 
   - id: la-stack.rust.exact-benchmark-helpers-require-validated-input
     languages:
@@ -607,79 +607,6 @@ rules:
       - pattern-regex: '(?ms)^\s*(?:@echo\s+"?\s*)?just\s+markdown-fix\b[^\n]*(?:\n\s*(?:#[^\n]*)?)*?\n\s*(?:@echo\s+"?\s*)?just\s+markdown-check\b' # yamllint disable-line rule:line-length
       - pattern-regex: '(?ms)^\s*(?:@echo\s+"?\s*)?just\s+toml-fix\b[^\n]*(?:\n\s*(?:#[^\n]*)?)*?\n\s*(?:@echo\s+"?\s*)?just\s+toml-check\b' # yamllint disable-line rule:line-length
       - pattern-regex: '(?ms)^\s*(?:@echo\s+"?\s*)?just\s+shell-fix\b[^\n]*(?:\n\s*(?:#[^\n]*)?)*?\n\s*(?:@echo\s+"?\s*)?just\s+shell-check\b' # yamllint disable-line rule:line-length
-
-  - id: la-stack.github-actions.checkout-persist-credentials-false
-    languages:
-      - regex
-    severity: WARNING
-    message: "Set persist-credentials: false on actions/checkout steps."
-    metadata:
-      category: security
-      rationale: >-
-        Checkout credentials should not remain available to later workflow steps
-        unless a job explicitly needs them.
-    paths:
-      include:
-        - "/.github/workflows/**/*.yml"
-        - "/.github/workflows/**/*.yaml"
-        - "/tests/semgrep/.github/workflows/**/*.yml"
-        - "/tests/semgrep/.github/workflows/**/*.yaml"
-    patterns:
-      - pattern-regex: '(?m)^[ \t]*(?:-[ \t]*)?uses:[ \t]*actions/checkout@[a-fA-F0-9]{40}[^\n]*\n(?!(?:[ \t]*with:\n)?(?:[ \t]{10,}\S[^\n]*\n){0,8}[ \t]{10,}persist-credentials:[ \t]*false\b)' # yamllint disable-line rule:line-length
-
-  - id: la-stack.github-actions.no-pull-request-target
-    languages:
-      - regex
-    severity: WARNING
-    message: "Avoid pull_request_target; use pull_request unless a workflow has a documented security review."
-    metadata:
-      category: security
-      rationale: >-
-        pull_request_target runs with base-repository privileges and is risky
-        for workflows that touch untrusted PR content.
-    paths:
-      include:
-        - "/.github/workflows/**/*.yml"
-        - "/.github/workflows/**/*.yaml"
-        - "/tests/semgrep/.github/workflows/**/*.yml"
-        - "/tests/semgrep/.github/workflows/**/*.yaml"
-    pattern-regex: '(?m)^\s*pull_request_target\s*:'
-
-  - id: la-stack.github-actions.github-script-no-expression-interpolation
-    languages:
-      - regex
-    severity: WARNING
-    message: "Pass GitHub expression values to actions/github-script through env instead of interpolating inside script blocks."
-    metadata:
-      category: security
-      rationale: >-
-        Interpolating GitHub expressions directly into JavaScript can turn
-        workflow context strings into executable code.
-    paths:
-      include:
-        - "/.github/workflows/**/*.yml"
-        - "/.github/workflows/**/*.yaml"
-        - "/tests/semgrep/.github/workflows/**/*.yml"
-        - "/tests/semgrep/.github/workflows/**/*.yaml"
-    patterns:
-      - pattern-regex: '(?ms)^\s*script:\s*\|\n(?:(?!^\s*-\s+(?:name|uses):).)*\$\{\{' # yamllint disable-line rule:line-length
-
-  - id: la-stack.github-actions.uv-sync-locked-in-workflows
-    languages:
-      - regex
-    severity: WARNING
-    message: "Use uv sync --locked in GitHub Actions workflows."
-    metadata:
-      category: reproducibility
-      rationale: "Workflow dependency installs should fail on lockfile drift instead of silently resolving new versions."
-    paths:
-      include:
-        - "/.github/workflows/**/*.yml"
-        - "/.github/workflows/**/*.yaml"
-        - "/tests/semgrep/.github/workflows/**/*.yml"
-        - "/tests/semgrep/.github/workflows/**/*.yaml"
-    patterns:
-      - pattern-regex: '(?m)^\s*(?:run:\s*)?uv\s+sync\b(?![^\n]*\s--locked\b)[^\n]*$' # yamllint disable-line rule:line-length
 
   - id: la-stack.rust.no-silent-conversion-fallbacks
     languages:

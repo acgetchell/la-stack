@@ -22,17 +22,19 @@ use nalgebra::{Const, DimMin, SMatrix, SVector};
 
 use la_stack::{DEFAULT_SINGULAR_TOL, Matrix, Tolerance, Vector};
 
+#[path = "common/baseline_matrix.rs"]
+mod baseline_matrix;
 #[path = "common/bench_utils.rs"]
 mod bench_utils;
 #[path = "common/vs_linalg.rs"]
-pub mod vs_linalg_common;
+mod vs_linalg_common;
 
+use baseline_matrix::{make_matrix_rows, make_vector_array, matrix_entry, vector_entry};
 use bench_utils::OrAbort;
 use vs_linalg_common::{
-    LuSolveScenario, PreparedFaerLuDet, delaunay_scaled_norm, faer_det_from_ldlt, iterative_hypot,
-    make_balanced_dynamic_range_rows, make_ill_conditioned_matrix_rows, make_matrix_rows,
-    make_pivoting_matrix_rows, make_vector_array, matrix_entry, nalgebra_inf_norm, norm_scenarios,
-    validated_lu_solve_input, vector_entry,
+    FaerNormInput, LuSolveScenario, PreparedFaerLuDet, delaunay_scaled_norm, faer_det_from_ldlt,
+    iterative_hypot, make_balanced_dynamic_range_rows, make_ill_conditioned_matrix_rows,
+    make_pivoting_matrix_rows, nalgebra_inf_norm, norm_scenarios, validated_lu_solve_input,
 };
 
 /// Build the deterministic la-stack matrix shared by a benchmark family.
@@ -66,7 +68,7 @@ fn faer_vector<const D: usize>(offset: f64) -> Mat<f64> {
 }
 
 /// Register determinant benchmarks that include factorization work.
-fn register_determinant_benchmarks<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
+fn register_determinants<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
 where
     Const<D>: DimMin<Const<D>, Output = Const<D>>,
 {
@@ -109,7 +111,7 @@ where
 }
 
 /// Register LU, LDLT, and Cholesky factorization benchmarks.
-fn register_factorization_benchmarks<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
+fn register_factorizations<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
 where
     Const<D>: DimMin<Const<D>, Output = Const<D>>,
 {
@@ -169,7 +171,7 @@ where
 }
 
 /// Register solves that include LU factorization work.
-fn register_lu_solve_benchmarks<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
+fn register_lu_solve<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
 where
     Const<D>: DimMin<Const<D>, Output = Const<D>>,
 {
@@ -208,7 +210,7 @@ where
 }
 
 /// Register solves that include LDLT or Cholesky factorization work.
-fn register_ldlt_solve_benchmarks<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>) {
+fn register_ldlt_solve<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>) {
     let a = la_matrix::<D>();
     let rhs = la_vector::<D>(0.0, "la_stack RHS vector construction");
     let na = nalgebra_matrix::<D>();
@@ -248,9 +250,8 @@ fn register_ldlt_solve_benchmarks<const D: usize>(group: &mut BenchmarkGroup<'_,
 }
 
 /// Register solves using precomputed LU factorizations.
-fn register_precomputed_lu_solve_benchmarks<const D: usize>(
-    group: &mut BenchmarkGroup<'_, WallTime>,
-) where
+fn register_solve_from_lu<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
+where
     Const<D>: DimMin<Const<D>, Output = Const<D>>,
 {
     let a = la_matrix::<D>();
@@ -292,9 +293,7 @@ fn register_precomputed_lu_solve_benchmarks<const D: usize>(
 }
 
 /// Register solves using precomputed LDLT or Cholesky factorizations.
-fn register_precomputed_ldlt_solve_benchmarks<const D: usize>(
-    group: &mut BenchmarkGroup<'_, WallTime>,
-) {
+fn register_solve_from_ldlt<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>) {
     let a = la_matrix::<D>();
     let rhs = la_vector::<D>(0.0, "la_stack RHS vector construction");
     let na = nalgebra_matrix::<D>();
@@ -332,9 +331,8 @@ fn register_precomputed_ldlt_solve_benchmarks<const D: usize>(
 }
 
 /// Register determinant queries using precomputed LU factorizations.
-fn register_precomputed_lu_determinant_benchmarks<const D: usize>(
-    group: &mut BenchmarkGroup<'_, WallTime>,
-) where
+fn register_det_from_lu<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
+where
     Const<D>: DimMin<Const<D>, Output = Const<D>>,
 {
     let a = la_matrix::<D>();
@@ -372,9 +370,7 @@ fn register_precomputed_lu_determinant_benchmarks<const D: usize>(
 }
 
 /// Register determinant queries using precomputed LDLT or Cholesky factorizations.
-fn register_precomputed_ldlt_determinant_benchmarks<const D: usize>(
-    group: &mut BenchmarkGroup<'_, WallTime>,
-) {
+fn register_det_from_ldlt<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>) {
     let a = la_matrix::<D>();
     let na = nalgebra_matrix::<D>();
     let fa = faer_matrix::<D>();
@@ -409,7 +405,7 @@ fn register_precomputed_ldlt_determinant_benchmarks<const D: usize>(
 }
 
 /// Register vector dot-product, squared-norm, and Euclidean-norm benchmarks.
-fn register_vector_benchmarks<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>) {
+fn register_vector_ops<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>) {
     let v1 = la_vector::<D>(0.0, "la_stack vector construction");
     let v2 = la_vector::<D>(1.0, "la_stack vector construction");
     let nv1 = nalgebra_vector::<D>(0.0);
@@ -502,7 +498,7 @@ fn register_vector_benchmarks<const D: usize>(group: &mut BenchmarkGroup<'_, Wal
 }
 
 /// Validate and register safe Euclidean-norm kernels across branch and range profiles.
-fn register_norm_scenario_benchmarks<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>) {
+fn register_norm_scenarios<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>) {
     for (scenario, values) in norm_scenarios::<D>() {
         let vector = Vector::try_new(values).or_abort("norm scenario vector construction");
         let la_stack = vector.norm().or_abort("la_stack norm scenario validation");
@@ -549,10 +545,10 @@ fn register_norm_scenario_benchmarks<const D: usize>(group: &mut BenchmarkGroup<
 }
 
 /// Register matrix infinity-norm benchmarks.
-fn register_matrix_norm_benchmarks<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>) {
+fn register_matrix_norm<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>) {
     let a = la_matrix::<D>();
     let na = nalgebra_matrix::<D>();
-    let fa = faer_matrix::<D>();
+    let fa = FaerNormInput::<D>::new(faer_matrix::<D>());
 
     group.bench_function("la_stack_inf_norm", |bencher| {
         bencher.iter(|| {
@@ -570,26 +566,14 @@ fn register_matrix_norm_benchmarks<const D: usize>(group: &mut BenchmarkGroup<'_
 
     group.bench_function("faer_inf_norm", |bencher| {
         bencher.iter(|| {
-            let m = black_box(&fa);
-            let mut max_row_sum = 0.0;
-
-            for r in 0..D {
-                let mut row_sum = 0.0;
-                for c in 0..D {
-                    row_sum += m[(r, c)].abs();
-                }
-                if row_sum > max_row_sum {
-                    max_row_sum = row_sum;
-                }
-            }
-
-            black_box(max_row_sum);
+            let result = black_box(&fa).norm_inf();
+            black_box(result);
         });
     });
 }
 
 /// Register D=8 stress cases that exercise pivoting, conditioning, and scaled products.
-fn register_stress_benchmarks(group: &mut BenchmarkGroup<'_, WallTime>) {
+fn register_stress_cases(group: &mut BenchmarkGroup<'_, WallTime>) {
     let zero_tolerance = Tolerance::try_new(0.0).or_abort("zero benchmark tolerance");
     let pivoting = Matrix::<8>::try_from_rows(make_pivoting_matrix_rows())
         .or_abort("pivoting benchmark matrix construction");
@@ -726,22 +710,22 @@ where
     }
 }
 
-macro_rules! define_vs_linalg_benches_for_dim {
+macro_rules! bench_dimension {
     ($fn_name:ident, $d:literal $(, $register_stress:ident)?) => {
         fn $fn_name(c: &mut Criterion) {
             {
                 let mut group = c.benchmark_group(concat!("d", stringify!($d)));
-                register_determinant_benchmarks::<$d>(&mut group);
-                register_factorization_benchmarks::<$d>(&mut group);
-                register_lu_solve_benchmarks::<$d>(&mut group);
-                register_ldlt_solve_benchmarks::<$d>(&mut group);
-                register_precomputed_lu_solve_benchmarks::<$d>(&mut group);
-                register_precomputed_ldlt_solve_benchmarks::<$d>(&mut group);
-                register_precomputed_lu_determinant_benchmarks::<$d>(&mut group);
-                register_precomputed_ldlt_determinant_benchmarks::<$d>(&mut group);
-                register_vector_benchmarks::<$d>(&mut group);
-                register_norm_scenario_benchmarks::<$d>(&mut group);
-                register_matrix_norm_benchmarks::<$d>(&mut group);
+                register_determinants::<$d>(&mut group);
+                register_factorizations::<$d>(&mut group);
+                register_lu_solve::<$d>(&mut group);
+                register_ldlt_solve::<$d>(&mut group);
+                register_solve_from_lu::<$d>(&mut group);
+                register_solve_from_ldlt::<$d>(&mut group);
+                register_det_from_lu::<$d>(&mut group);
+                register_det_from_ldlt::<$d>(&mut group);
+                register_vector_ops::<$d>(&mut group);
+                register_norm_scenarios::<$d>(&mut group);
+                register_matrix_norm::<$d>(&mut group);
                 $(
                     $register_stress(&mut group);
                 )?
@@ -752,14 +736,14 @@ macro_rules! define_vs_linalg_benches_for_dim {
     };
 }
 
-define_vs_linalg_benches_for_dim!(bench_d2, 2);
-define_vs_linalg_benches_for_dim!(bench_d3, 3);
-define_vs_linalg_benches_for_dim!(bench_d4, 4);
-define_vs_linalg_benches_for_dim!(bench_d5, 5);
-define_vs_linalg_benches_for_dim!(bench_d8, 8, register_stress_benchmarks);
-define_vs_linalg_benches_for_dim!(bench_d16, 16);
-define_vs_linalg_benches_for_dim!(bench_d32, 32);
-define_vs_linalg_benches_for_dim!(bench_d64, 64);
+bench_dimension!(bench_d2, 2);
+bench_dimension!(bench_d3, 3);
+bench_dimension!(bench_d4, 4);
+bench_dimension!(bench_d5, 5);
+bench_dimension!(bench_d8, 8, register_stress_cases);
+bench_dimension!(bench_d16, 16);
+bench_dimension!(bench_d32, 32);
+bench_dimension!(bench_d64, 64);
 
 fn main() {
     let mut c = Criterion::default().configure_from_args();

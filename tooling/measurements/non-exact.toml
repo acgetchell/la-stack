@@ -28,6 +28,7 @@ compatible = [
     "context.tool.rustc",
     "context.tool.cargo",
     "context.tool.just",
+    "context.tool.cargo-fingerprint",
     "context.dependency.criterion",
     "context.dependency.nalgebra",
     "context.dependency.faer",
@@ -43,6 +44,7 @@ baseline-api-compatibility = "none"
 rustc = [ "rustc", "-vV" ]
 cargo = [ "cargo", "--version" ]
 just = [ "just", "--version" ]
+cargo-fingerprint = [ "research-repo-tools", "performance", "cargo-fingerprint" ]
 
 [dependencies]
 criterion = "Cargo.lock"

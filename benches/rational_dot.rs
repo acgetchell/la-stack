@@ -5,6 +5,7 @@
 use std::hint::black_box;
 
 use criterion::Criterion;
+
 use la_stack::{BigInt, BigRational, RationalVector, rational_dot};
 
 #[path = "common/bench_utils.rs"]

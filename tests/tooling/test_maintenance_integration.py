@@ -1,7 +1,6 @@
 """Published maintenance CLI integration with la-stack's actual consumer policy."""
 
 import json
-import os
 import re
 import shlex
 import shutil
@@ -22,7 +21,7 @@ from research_repo_tools.process import run_command
 from research_repo_tools.release_metadata import read_package_info
 from research_repo_tools.selection import select_files
 
-from tests.tooling.support_checkout import REPO_ROOT, copy_repo_files
+from tests.tooling.support_checkout import PYTHON_ENV_FILES, REPO_ROOT, copy_repo_files, fixture_git, installed_python_env
 
 
 @pytest.fixture
@@ -76,7 +75,9 @@ def test_offline_actions_check_rejects_partial_coupled_bumps_without_writes(
 
 
 @pytest.mark.parametrize("mode", ["--dry-run", "--check", "apply"])
-def test_actions_updater_uses_the_checked_scope_and_keeps_allowlist_separate(actions_consumer: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+def test_actions_updater_uses_the_checked_scope_and_keeps_allowlist_separate(
+    actions_consumer: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], mode: str
+) -> None:
     check = actions_arguments("actions-check")
     update = actions_arguments("update-actions", *([] if mode == "apply" else [mode]))
     assert check[2:] == update[2 : len(check)]
@@ -87,11 +88,12 @@ def test_actions_updater_uses_the_checked_scope_and_keeps_allowlist_separate(act
     codeql = {tag for name, tag in policy["actions"].items() if name.startswith("github/codeql-action/")}
     assert len(codeql) == 1
     assert "latest" not in codeql
-    observed: set[str] = set()
+    observed: list[tuple[str, str]] = []
 
     def resolve(action: str, target: str, root: Path) -> tuple[str, str]:
         assert root == actions_consumer
-        observed.add(action)
+        assert policy["actions"][action] == target
+        observed.append(("/".join(action.split("/")[:2]), target))
         if target == "latest":
             return "a" * 40, "v99.0.0"
         assert action in reviewed["actions"]
@@ -103,7 +105,11 @@ def test_actions_updater_uses_the_checked_scope_and_keeps_allowlist_separate(act
     monkeypatch.setattr(action_updates, "resolve", resolve)
     before = snapshot(actions_consumer)
     assert main(["--root", str(actions_consumer), *update]) == (1 if mode == "--check" else 0)
-    assert observed == set(policy["actions"])
+    # CodeQL subactions share one release lookup but each must appear in the update plan.
+    assert Counter(observed) == Counter({("astral-sh/setup-uv", "latest"), ("github/codeql-action", reviewed["tag"])})
+    report = capsys.readouterr().out
+    for action in policy["actions"]:
+        assert f": {action} " in report
     after = snapshot(actions_consumer)
     if mode != "apply":
         assert after == before
@@ -112,6 +118,28 @@ def test_actions_updater_uses_the_checked_scope_and_keeps_allowlist_separate(act
         assert after[".github/actions/setup-tools/action.yml"] != before[".github/actions/setup-tools/action.yml"]
         assert after[".github/workflows/codeql.yml"] != before[".github/workflows/codeql.yml"]
         assert main(["--root", str(actions_consumer), *check]) == 0
+
+
+def test_reviewed_codeql_candidate_updates_the_whole_group(actions_consumer: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Preview and apply the same release across all CodeQL consumers and the offline policy."""
+    tag, commit = "v99.0.0", "a" * 40
+    candidate = ["--candidate", f"github/codeql-action@{tag}={commit}"]
+    monkeypatch.setattr(action_updates, "resolve", lambda *_args: (commit, tag))
+    before = snapshot(actions_consumer)
+    cli = ["--root", str(actions_consumer)]
+    assert main([*cli, *actions_arguments("update-actions", "--dry-run", *candidate)]) == 0
+    assert snapshot(actions_consumer) == before
+    preview = capsys.readouterr().out
+    plan = next(line.removeprefix("Plan ID: ") for line in preview.splitlines() if line.startswith("Plan ID: "))
+    assert main([*cli, *actions_arguments("update-actions", "--apply-plan", plan, *candidate)]) == 0
+    after = snapshot(actions_consumer)
+    policy = tomllib.loads(after[".github/action-updates.toml"].decode("utf-8"))
+    release = policy["consistency"]["releases"][0]
+    assert (release["tag"], release["commit"]) == (tag, commit)
+    assert all(policy["actions"][name] == tag for name in release["actions"])
+    assert policy["actions"]["astral-sh/setup-uv"] == "latest"
+    assert after[".github/actions-allowlist.json"] == before[".github/actions-allowlist.json"]
+    assert main([*cli, *actions_arguments("actions-check")]) == 0
 
 
 @pytest.fixture
@@ -227,7 +255,7 @@ def test_update_recipe_runs_the_installed_cli_with_preview_arguments(consumer: P
         "just",
         ["--justfile", str(wrapper), "--working-directory", str(consumer), "update-version", *args],
         cwd=consumer,
-        env=os.environ | {"UV_NO_SYNC": "1", "UV_PROJECT_ENVIRONMENT": sys.prefix},
+        env=installed_python_env(),
     )
     assert "Cargo.toml" in result.stdout
     assert snapshot(consumer) == before
@@ -258,6 +286,13 @@ def test_semgrep_fixture_recipe_uses_the_published_cli() -> None:
     assert config["config"] == "semgrep.yaml"
     assert config["fixtures"] == "tests/semgrep"
     assert config["namespace"] == "la-stack."
+    assert set(config["shared-rules"]) == {
+        "rrt.github-actions.checkout-persist-credentials-false",
+        "rrt.github-actions.github-script-no-expression-interpolation",
+        "rrt.github-actions.no-pull-request-target",
+        "rrt.github-actions.uv-sync-locked-in-workflows",
+    }
+    assert "research-repo-tools semgrep validate" in dry_run(REPO_ROOT, "semgrep-validate").stderr
     result = dry_run(REPO_ROOT, "semgrep-test")
     assert "uv run --locked --group dev research-repo-tools semgrep check-fixtures" in result.stderr
 
@@ -271,7 +306,7 @@ def test_semgrep_runs_in_the_root_python_315_environment_with_compatible_depende
     overrides = {requirement.name: requirement.specifier for requirement in map(Requirement, root["tool"]["uv"]["override-dependencies"])}
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
     versions = {package["name"]: Version(package["version"]) for package in lock["package"]}
-    assert versions["pywin32"] == Version("312")
+    assert overrides.keys().isdisjoint({"semgrep", "pywin32"})
     for name, vulnerable, patched in (("mcp", "1.29.0", "1.30.0"), ("pyjwt", "2.15.0", "2.15.1")):
         assert Version(vulnerable) not in overrides[name]
         assert Version(patched) in overrides[name]
@@ -287,7 +322,6 @@ def test_semgrep_runs_in_the_root_python_315_environment_with_compatible_depende
     )
     scanners = [package for package in lock["package"] if package["name"] == "semgrep"]
     assert any("none-win_amd64" in wheel["url"] for scanner in scanners for wheel in scanner["wheels"])
-    assert all(Version(scanner["version"]) >= Version("1.188.0") for scanner in scanners)
     assert any("macosx" in wheel["url"] and "_arm64.whl" in wheel["url"] for scanner in scanners for wheel in scanner["wheels"])
     windows = next(package for package in lock["package"] if package["name"] == "pywin32")
     assert any("cp315-cp315-win_amd64" in wheel["url"] for wheel in windows["wheels"])
@@ -299,7 +333,7 @@ def test_semgrep_runs_in_the_root_python_315_environment_with_compatible_depende
     assert verified.path.samefile(production_scanner)
     result = run_command("uv", ["run", "--locked", "--group", "dev", "semgrep", "--disable-version-check", "--version"], cwd=REPO_ROOT)
     assert result.stdout.strip() == verified.version
-    assert verified.version in {scanner["version"] for scanner in scanners}
+    assert {scanner["version"] for scanner in scanners} == {verified.version}
 
 
 def test_python_update_uses_the_unified_environment() -> None:
@@ -311,54 +345,39 @@ def test_python_update_uses_the_unified_environment() -> None:
     assert "uv lock --upgrade" not in result.stderr
 
 
-def test_semgrep_enforces_python_test_policies_at_the_relocated_path(tmp_path: Path) -> None:
-    """Real production path filters still detect violations and allow compliant cases."""
-    copy_repo_files(tmp_path, ".semgrepignore", "semgrep.yaml")
+def test_production_scan_combines_shared_workflow_rules_and_local_python_rules(tmp_path: Path) -> None:
+    """A single scan produces current, paired reports even when real violations block CI."""
+    copy_repo_files(tmp_path, *PYTHON_ENV_FILES, ".semgrepignore", "semgrep.yaml", "justfile", "tests/semgrep/scripts/tests/python_exceptions.py")
+    fixture_git(tmp_path, "init", "--quiet")
     target = tmp_path / "tests/tooling/test_policy.py"
     target.parent.mkdir(parents=True)
-    shutil.copyfile(REPO_ROOT / "tests/semgrep/scripts/tests/python_exceptions.py", target)
-    command = [
-        "uv",
-        "run",
-        "--locked",
-        "--project",
-        str(REPO_ROOT),
-        "semgrep",
-        "--metrics",
-        "off",
-        "--disable-version-check",
-        "--error",
-        "--strict",
-        "--config",
-        "semgrep.yaml",
-        "--json",
-        ".",
-    ]
-    if sys.platform == "linux":
-        # Cap both stack limits in the scanner child, including direct pytest runs.
-        command = [
-            "bash",
-            "-euc",
-            'if [[ "$(ulimit -Hs)" == unlimited ]]; then ulimit -s 1048576; fi; exec "$@"',
-            "semgrep",
-            *command,
-        ]
-    result = run_command(command[0], command[1:], cwd=tmp_path, check=False)
+    shutil.copyfile(tmp_path / "tests/semgrep/scripts/tests/python_exceptions.py", target)
+    workflow = tmp_path / ".github/workflows/unsafe.yaml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("on: [push, pull_request_target]\n", encoding="utf-8", newline="\n")
+    result = run_command("just", ["--no-deps", "semgrep"], cwd=tmp_path, env=installed_python_env(), check=False)
     assert result.returncode == 1, result.stderr
-    report = json.loads(result.stdout)
+    assert main(["--root", str(tmp_path), "semgrep", "check-reports"]) == 0
+    reports = tmp_path / "target/security/semgrep"
+    report = json.loads((reports / "semgrep.json").read_bytes())
     assert report["errors"] == []
     findings = report["results"]
-    assert {Path(finding["path"]).as_posix() for finding in findings} == {"tests/tooling/test_policy.py"}
+    assert {(tmp_path / finding["path"]).resolve() for finding in findings} == {target.resolve(), workflow.resolve()}
+    assert {item["path"] for item in report["input_coverage"]} == {"tests/tooling/test_policy.py", ".github/workflows/unsafe.yaml", "justfile"}
     expected = {
         "la-stack.python.explicit-path-text-encoding-in-tests": 2,
         "la-stack.python.no-adhoc-completedprocess-mock": 4,
         "la-stack.python.no-broad-exception": 2,
+        "rrt.github-actions.no-pull-request-target": 1,
     }
     assert Counter(finding["check_id"] for finding in findings) == expected
+    [run] = json.loads((reports / "semgrep.sarif").read_bytes())["runs"]
+    assert run["automationDetails"]["id"] == "semgrep-repository-rules/"
+    assert Counter(finding["ruleId"] for finding in run["results"]) == expected
 
 
 @pytest.mark.parametrize("output_args", [pytest.param((), id="local"), pytest.param(("--sarif",), id="sarif")])
-def test_semgrep_production_targets_include_tests_and_exclude_rule_fixtures(tmp_path: Path, output_args: tuple[str, ...]) -> None:
+def test_native_semgrep_ignore_includes_tests_and_excludes_rule_fixtures(tmp_path: Path, output_args: tuple[str, ...]) -> None:
     """Exercise both scan formats without Git ignores masking Semgrep exclusions."""
     shutil.copyfile(REPO_ROOT / ".semgrepignore", tmp_path / ".semgrepignore")
     included = {

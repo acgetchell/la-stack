@@ -2,29 +2,34 @@
 
 //! Shared helpers for exact-arithmetic benchmark input generation and tests.
 
-use core::array::{self, from_fn};
-use core::cmp::Ordering;
+use core::array::from_fn;
 use std::fmt::{self, Display};
 use std::num::NonZeroU64;
 
-use la_stack::{LaError, Matrix, UnrepresentableReason, Vector};
-use num_bigint::BigInt;
-use num_rational::BigRational;
-use num_traits::{FromPrimitive, Signed, ToPrimitive, Zero};
+use la_stack::{
+    BigInt, BigRational, ExactF64Conversion, FromPrimitive, LaError, Matrix, Signed, ToPrimitive,
+    UnrepresentableReason, Vector,
+};
 
 use crate::bench_utils::OrAbort;
+use crate::rational_oracle::determinant_sign;
+
+#[path = "baseline_matrix.rs"]
+mod baseline_matrix;
+use baseline_matrix::{make_matrix_rows, make_vector_array};
+#[path = "leibniz.rs"]
+mod leibniz;
+use leibniz::{determinant_leibniz, rational_from_f64};
 
 /// Number of matrices in each deterministic random benchmark corpus.
-pub const RANDOM_INPUT_ARRAY_LEN: usize = 50;
+pub(crate) const RANDOM_INPUT_ARRAY_LEN: usize = 50;
 /// Stable global seed used to derive one random corpus per dimension.
-pub const RANDOM_SEED: [u8; 32] = [0; 32];
+const RANDOM_SEED: [u8; 32] = [0; 32];
 
 /// Configuration errors for exact-arithmetic benchmark input generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ExactBenchConfigError {
+pub(crate) enum ExactBenchConfigError {
     /// The inclusive lower bound was greater than the inclusive upper bound.
-    #[non_exhaustive]
     UnorderedRange {
         /// Inclusive lower bound.
         min: i16,
@@ -48,7 +53,7 @@ impl std::error::Error for ExactBenchConfigError {}
 /// Inclusive integer range used by the fixed-seed exact benchmark generator.
 #[derive(Clone, Copy)]
 #[must_use]
-pub struct I16Range {
+pub(crate) struct I16Range {
     min: i16,
     width: NonZeroU64,
 }
@@ -59,7 +64,7 @@ impl I16Range {
     /// # Errors
     ///
     /// Returns [`ExactBenchConfigError::UnorderedRange`] when `min > max`.
-    pub fn try_new(min: i16, max: i16) -> Result<Self, ExactBenchConfigError> {
+    pub(crate) fn try_new(min: i16, max: i16) -> Result<Self, ExactBenchConfigError> {
         if min > max {
             return Err(ExactBenchConfigError::UnorderedRange { min, max });
         }
@@ -77,13 +82,13 @@ impl I16Range {
 
 /// Deterministic `SplitMix64` generator for reproducible benchmark corpora.
 #[must_use]
-pub struct SplitMix64 {
+pub(crate) struct SplitMix64 {
     state: u64,
 }
 
 impl SplitMix64 {
     /// Initialize the generator with a fixed state.
-    pub const fn new(state: u64) -> Self {
+    pub(crate) const fn new(state: u64) -> Self {
         Self { state }
     }
 
@@ -98,7 +103,7 @@ impl SplitMix64 {
 
     /// Draw a random `i16` inside a validated inclusive range.
     #[must_use]
-    pub fn next_i16(&mut self, range: I16Range) -> i16 {
+    pub(crate) fn next_i16(&mut self, range: I16Range) -> i16 {
         #[expect(
             clippy::cast_possible_truncation,
             reason = "an inclusive i16 range has width at most 65,536, so its modulo offset fits i32"
@@ -117,22 +122,22 @@ impl SplitMix64 {
 /// Matrix/RHS pair used by exact-arithmetic benchmarks and smoke tests.
 #[derive(Clone, Copy)]
 #[must_use]
-pub struct ExactInput<const D: usize> {
+pub(crate) struct ExactInput<const D: usize> {
     /// Finite matrix under test.
-    pub matrix: Matrix<D>,
+    pub(crate) matrix: Matrix<D>,
     /// Finite right-hand side under test.
-    pub rhs: Vector<D>,
+    pub(crate) rhs: Vector<D>,
 }
 
 /// Exact-arithmetic benchmark input whose results have been checked against
 /// independent mathematical oracles.
 ///
-/// Values of this type can only be produced by [`validate_exact_fixture`].
+/// Both [`validate_exact_fixture`] and [`validated_baseline`] check the exact results.
 /// Keeping its fields private prevents Criterion helpers from accidentally
 /// accepting a raw fixture whose preconditions have not been checked.
 #[derive(Clone, Copy)]
 #[must_use]
-pub struct ValidatedExactInput<const D: usize> {
+pub(crate) struct ValidatedExactInput<const D: usize> {
     matrix: Matrix<D>,
     rhs: Vector<D>,
 }
@@ -140,63 +145,22 @@ pub struct ValidatedExactInput<const D: usize> {
 impl<const D: usize> ValidatedExactInput<D> {
     /// Borrow the independently validated benchmark matrix.
     #[must_use]
-    pub const fn matrix(&self) -> &Matrix<D> {
+    pub(crate) const fn matrix(&self) -> &Matrix<D> {
         &self.matrix
     }
 
     /// Return the independently validated benchmark right-hand side.
-    pub const fn rhs(&self) -> Vector<D> {
+    pub(crate) const fn rhs(&self) -> Vector<D> {
         self.rhs
     }
 }
 
-/// Return one matrix entry through the bounds-checked API.
-fn stored_matrix_entry<const D: usize>(matrix: &Matrix<D>, row: usize, col: usize) -> f64 {
-    matrix
-        .get(row, col)
-        .unwrap_or_else(|| panic!("matrix entry ({row}, {col}) is outside dimension {D}"))
-}
-
-/// Return a deterministic, strictly diagonally-dominant matrix entry.
-#[inline]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "benchmark dimensions and indices are small enough to be represented exactly as f64"
-)]
-const fn matrix_entry<const D: usize>(r: usize, c: usize) -> f64 {
-    if r == c {
-        (r as f64).mul_add(1.0e-3, (D as f64) + 1.0)
-    } else {
-        0.1 / ((r + c + 1) as f64)
+/// Build the headline matrix and right-hand side for dimension `D`.
+pub(crate) fn baseline_input<const D: usize>() -> ExactInput<D> {
+    ExactInput {
+        matrix: Matrix::try_from_rows(make_matrix_rows()).or_abort("benchmark matrix construction"),
+        rhs: Vector::try_new(make_vector_array(0.0)).or_abort("benchmark RHS vector construction"),
     }
-}
-
-/// Build the deterministic baseline matrix rows for dimension `D`.
-#[inline]
-#[must_use]
-pub const fn make_matrix_rows<const D: usize>() -> [[f64; D]; D] {
-    let mut rows = [[0.0; D]; D];
-    let mut r = 0;
-    while r < D {
-        let mut c = 0;
-        while c < D {
-            rows[r][c] = matrix_entry::<D>(r, c);
-            c += 1;
-        }
-        r += 1;
-    }
-    rows
-}
-
-/// Build the deterministic baseline right-hand-side vector for dimension `D`.
-#[inline]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "benchmark vector indices are small enough to be represented exactly as f64"
-)]
-#[must_use]
-pub fn make_vector_array<const D: usize>() -> [f64; D] {
-    from_fn(|i| (i as f64) + 1.0)
 }
 
 /// Derive a stable per-dimension seed from the global random benchmark seed.
@@ -213,10 +177,11 @@ fn random_seed_for_dim<const D: usize>() -> u64 {
 
 /// Build a fixed random corpus of finite, strictly diagonally-dominant inputs.
 #[must_use]
-pub fn make_random_input_corpus<const D: usize>() -> [ExactInput<D>; RANDOM_INPUT_ARRAY_LEN] {
+pub(crate) fn make_random_input_corpus<const D: usize>() -> [ExactInput<D>; RANDOM_INPUT_ARRAY_LEN]
+{
     let mut rng = SplitMix64::new(random_seed_for_dim::<D>());
     let entry_range = I16Range::try_new(-10, 10).or_abort("random integer range");
-    array::from_fn(|_| {
+    from_fn(|_| {
         let mut rows = [[0.0; D]; D];
         let mut diag = [0_i16; D];
 
@@ -250,7 +215,7 @@ pub fn make_random_input_corpus<const D: usize>() -> [ExactInput<D>; RANDOM_INPU
 }
 
 /// Build the fixed near-singular 3×3 benchmark input.
-pub fn near_singular_3x3_input() -> ExactInput<3> {
+pub(crate) fn near_singular_3x3_input() -> ExactInput<3> {
     let perturbation = f64::from_bits(0x3CD0_0000_0000_0000); // 2^-50
     ExactInput {
         matrix: Matrix::<3>::try_from_rows([
@@ -265,7 +230,7 @@ pub fn near_singular_3x3_input() -> ExactInput<3> {
 }
 
 /// Build the fixed extreme-magnitude 3×3 benchmark input.
-pub fn large_entries_3x3_input() -> ExactInput<3> {
+pub(crate) fn large_entries_3x3_input() -> ExactInput<3> {
     let big = f64::MAX / 2.0;
     ExactInput {
         matrix: Matrix::<3>::try_from_rows([[big, 1.0, 1.0], [1.0, big, 1.0], [1.0, 1.0, big]])
@@ -279,90 +244,11 @@ pub fn large_entries_3x3_input() -> ExactInput<3> {
     clippy::cast_precision_loss,
     reason = "Hilbert benchmark dimensions and indices are small enough to be represented exactly as f64"
 )]
-pub fn hilbert_input<const D: usize>() -> ExactInput<D> {
+pub(crate) fn hilbert_input<const D: usize>() -> ExactInput<D> {
     let rows = from_fn(|r| from_fn(|c| 1.0 / ((r + c + 1) as f64)));
     ExactInput {
         matrix: Matrix::<D>::try_from_rows(rows).or_abort("Hilbert matrix construction"),
         rhs: Vector::<D>::try_new([1.0; D]).or_abort("Hilbert RHS vector construction"),
-    }
-}
-
-/// Convert one finite binary64 value to its exact rational value independently.
-fn rational_from_f64(value: f64) -> BigRational {
-    let Some(exact) = BigRational::from_f64(value) else {
-        panic!("finite binary64 fixture {value:?} must convert exactly");
-    };
-    exact
-}
-
-/// Return whether one permutation has even parity.
-fn permutation_is_even(perm: &[usize]) -> bool {
-    let mut inversions = 0usize;
-    for i in 0..perm.len() {
-        for j in (i + 1)..perm.len() {
-            if perm[i] > perm[j] {
-                inversions += 1;
-            }
-        }
-    }
-    inversions.is_multiple_of(2)
-}
-
-/// Advance a slice to its next lexicographic permutation.
-fn next_permutation(values: &mut [usize]) -> bool {
-    if values.len() < 2 {
-        return false;
-    }
-
-    let mut pivot = values.len() - 2;
-    loop {
-        if values[pivot] < values[pivot + 1] {
-            break;
-        }
-        if pivot == 0 {
-            return false;
-        }
-        pivot -= 1;
-    }
-
-    let mut successor = values.len() - 1;
-    while values[successor] <= values[pivot] {
-        successor -= 1;
-    }
-    values.swap(pivot, successor);
-    values[(pivot + 1)..].reverse();
-    true
-}
-
-/// Compute a determinant with the independent factorial-time Leibniz formula.
-fn determinant_leibniz<const D: usize>(matrix: &Matrix<D>) -> BigRational {
-    let mut determinant = BigRational::zero();
-    let mut permutation: [usize; D] = from_fn(|index| index);
-
-    loop {
-        let mut term = BigRational::from_integer(BigInt::from(1));
-        for (row, &col) in permutation.iter().enumerate() {
-            term *= rational_from_f64(stored_matrix_entry(matrix, row, col));
-        }
-        if permutation_is_even(&permutation) {
-            determinant += term;
-        } else {
-            determinant -= term;
-        }
-        if !next_permutation(&mut permutation) {
-            break;
-        }
-    }
-
-    determinant
-}
-
-/// Return the exact determinant sign implied by an independent rational value.
-fn determinant_sign(exact: &BigRational) -> i8 {
-    match exact.cmp(&BigRational::zero()) {
-        Ordering::Less => -1,
-        Ordering::Equal => 0,
-        Ordering::Greater => 1,
     }
 }
 
@@ -419,24 +305,6 @@ fn assert_nearest_even_f64(actual: f64, exact: &BigRational) {
     }
 }
 
-/// Check one strict scalar conversion against an independently derived outcome.
-fn assert_strict_scalar(
-    actual: Result<f64, LaError>,
-    exact: &BigRational,
-    expected_index: Option<usize>,
-) {
-    match (actual, expected_strict_f64(exact)) {
-        (Ok(actual), Ok(expected)) => assert_eq!(actual.to_bits(), expected.to_bits()),
-        (Err(LaError::Unrepresentable { index, reason, .. }), Err(expected_reason)) => {
-            assert_eq!(index, expected_index);
-            assert_eq!(reason, expected_reason);
-        }
-        (actual, expected) => {
-            panic!("strict conversion mismatch: actual={actual:?}, expected={expected:?}")
-        }
-    }
-}
-
 /// Check one rounded scalar conversion against the exact rational oracle.
 fn assert_rounded_scalar(actual: Result<f64, LaError>, exact: &BigRational) {
     if exact.abs() < finite_rounding_limit() {
@@ -445,13 +313,13 @@ fn assert_rounded_scalar(actual: Result<f64, LaError>, exact: &BigRational) {
             Err(error) => panic!("finite nearest-even conversion failed: {error}"),
         }
     } else {
-        assert!(matches!(
+        assert_eq!(
             actual,
-            Err(LaError::Unrepresentable {
-                reason: UnrepresentableReason::NotFinite,
-                ..
-            })
-        ));
+            Err(LaError::unrepresentable(
+                None,
+                UnrepresentableReason::NotFinite
+            ))
+        );
     }
 }
 
@@ -477,19 +345,19 @@ fn assert_approximate_determinant(actual: f64, exact: &BigRational, operation: &
     );
 }
 
-/// Validate the floating-point determinant operations used by Criterion.
+/// Validate the exact and floating-point operations on the headline fixture.
 ///
 /// This runs during setup, outside timed closures. The deterministic `det` and
-/// `det_direct` results are compared with the independent Leibniz oracle, and
-/// `det_errbound` must certify the observed direct error. On current revisions,
-/// the paired result must also match the separate determinant and bound calls.
+/// `det_direct` results are compared with the independent Leibniz oracle.
+/// The paired estimate must agree bit for bit with `det_direct`, and its
+/// certified bound must cover the observed error.
 ///
 /// # Panics
 ///
 /// Panics if either floating-point operation fails, falls outside its documented
 /// dimension, or disagrees with the independent exact oracle.
-pub fn validate_f64_determinant_benchmarks<const D: usize>(input: &ValidatedExactInput<D>) {
-    let exact = determinant_leibniz(input.matrix());
+pub(crate) fn validated_baseline<const D: usize>() -> ValidatedExactInput<D> {
+    let (input, exact) = validate_with_determinant(baseline_input::<D>());
     let determinant = input
         .matrix()
         .det()
@@ -500,67 +368,45 @@ pub fn validate_f64_determinant_benchmarks<const D: usize>(input: &ValidatedExac
         .matrix()
         .det_direct()
         .or_abort("direct f64 determinant oracle check");
-    let standalone_bound = input
+    let pair = input
         .matrix()
-        .det_errbound()
-        .or_abort("standalone determinant error-bound oracle check");
+        .det_direct_with_errbound()
+        .or_abort("paired determinant oracle check");
     if D <= 4 {
         let Some(direct) = direct else {
             panic!("det_direct must support benchmark dimension {D}");
         };
-        let Some(standalone_bound) = standalone_bound else {
-            panic!("det_errbound must support benchmark dimension {D}");
+        let Some(pair) = pair else {
+            panic!("the baseline fixture must have a certified D={D} determinant bound");
         };
+        assert_eq!(pair.determinant().to_bits(), direct.to_bits());
         assert_approximate_determinant(direct, &exact, "direct f64 determinant");
         let observed_error = (rational_from_f64(direct) - &exact).abs();
-        let certified_bound = rational_from_f64(standalone_bound);
+        let roundoff_bound = rational_from_f64(pair.absolute_error_bound());
         assert!(
-            observed_error <= certified_bound,
-            "direct determinant error {observed_error} exceeds standalone certified bound {certified_bound}",
+            observed_error <= roundoff_bound,
+            "direct determinant error {observed_error} exceeds roundoff bound {roundoff_bound}",
         );
-
-        {
-            let estimate = input
-                .matrix()
-                .det_direct_with_errbound()
-                .or_abort("combined direct determinant oracle check");
-            let Some(estimate) = estimate else {
-                panic!("the baseline fixture must have a certified D={D} determinant bound");
-            };
-            assert_eq!(estimate.determinant().to_bits(), direct.to_bits());
-            assert_eq!(
-                estimate.absolute_error_bound().to_bits(),
-                standalone_bound.to_bits(),
-            );
-            assert!(
-                estimate.determinant().abs() > estimate.absolute_error_bound(),
-                "the headline D={D} det_sign_exact benchmark must exercise the fast filter",
-            );
-        }
+        assert!(
+            direct.abs() > pair.absolute_error_bound(),
+            "the headline D={D} det_sign_exact benchmark must exercise the fast filter",
+        );
     } else {
         assert!(direct.is_none(), "det_direct unexpectedly supports D={D}");
         assert!(
-            standalone_bound.is_none(),
-            "det_errbound unexpectedly supports D={D}",
-        );
-
-        assert!(
-            input
-                .matrix()
-                .det_direct_with_errbound()
-                .or_abort("combined direct determinant scope check")
-                .is_none(),
-            "combined direct determinant unexpectedly supports D={D}",
+            pair.is_none(),
+            "paired determinant unexpectedly supports D={D}"
         );
     }
+    input
 }
 
 /// Verify `A · x = b` exactly using independently reconstructed binary64 inputs.
 fn assert_exact_residual<const D: usize>(input: &ExactInput<D>, solution: &[BigRational; D]) {
     for row in 0..D {
-        let mut observed = BigRational::zero();
+        let mut observed = BigRational::ZERO;
         for (col, value) in solution.iter().enumerate() {
-            observed += rational_from_f64(stored_matrix_entry(&input.matrix, row, col)) * value;
+            observed += rational_from_f64(input.matrix.as_rows()[row][col]) * value;
         }
         assert_eq!(observed, rational_from_f64(input.rhs.as_array()[row]));
     }
@@ -578,8 +424,17 @@ fn assert_exact_residual<const D: usize>(input: &ExactInput<D>, solution: &[BigR
 ///
 /// Panics when any benchmark operation disagrees with the independent exact
 /// oracle or when a fixture unexpectedly violates an operation precondition.
-pub fn validate_exact_fixture<const D: usize>(input: ExactInput<D>) -> ValidatedExactInput<D> {
-    let determinant = determinant_leibniz(&input.matrix);
+pub(crate) fn validate_exact_fixture<const D: usize>(
+    input: ExactInput<D>,
+) -> ValidatedExactInput<D> {
+    validate_with_determinant(input).0
+}
+
+/// Keep the oracle determinant available for the additional baseline checks.
+fn validate_with_determinant<const D: usize>(
+    input: ExactInput<D>,
+) -> (ValidatedExactInput<D>, BigRational) {
+    let determinant = determinant_leibniz(input.matrix.as_rows());
     assert_eq!(
         input
             .matrix
@@ -588,28 +443,32 @@ pub fn validate_exact_fixture<const D: usize>(input: ExactInput<D>) -> Validated
         determinant
     );
     assert_eq!(
-        input.matrix.det_sign_exact().as_i8(),
+        input.matrix.det_sign_exact(),
         determinant_sign(&determinant)
     );
-    assert_strict_scalar(input.matrix.det_exact_f64(), &determinant, None);
+    assert_eq!(
+        input.matrix.det_exact_f64().map(f64::to_bits),
+        expected_strict_f64(&determinant)
+            .map(f64::to_bits)
+            .map_err(|reason| LaError::unrepresentable(None, reason))
+    );
     assert_rounded_scalar(input.matrix.det_exact_rounded_f64(), &determinant);
 
     let solution = input
         .matrix
         .solve_exact(input.rhs)
         .or_abort("exact solve oracle check");
-    let solution = solution.as_array();
-    assert_exact_residual(&input, solution);
+    let components = solution.as_array();
+    assert_exact_residual(&input, components);
 
-    let strict_solution = input.matrix.solve_exact_f64(input.rhs);
-    let first_failure = solution.iter().enumerate().find_map(|(index, value)| {
+    let first_failure = components.iter().enumerate().find_map(|(index, value)| {
         expected_strict_f64(value)
             .err()
             .map(|reason| (index, reason))
     });
-    match (strict_solution, first_failure) {
+    match (solution.try_to_f64(), first_failure) {
         (Ok(actual), None) => {
-            for (index, exact) in solution.iter().enumerate() {
+            for (index, exact) in components.iter().enumerate() {
                 let Ok(expected) = expected_strict_f64(exact) else {
                     panic!("strict solution component {index} unexpectedly requires rounding");
                 };
@@ -635,15 +494,12 @@ pub fn validate_exact_fixture<const D: usize>(input: ExactInput<D>) -> Validated
     }
 
     let rounding_limit = finite_rounding_limit();
-    let first_rounded_failure = solution
+    let first_rounded_failure = components
         .iter()
         .position(|exact| exact.abs() >= rounding_limit);
-    match (
-        input.matrix.solve_exact_rounded_f64(input.rhs),
-        first_rounded_failure,
-    ) {
+    match (solution.to_rounded_f64(), first_rounded_failure) {
         (Ok(rounded), None) => {
-            for (actual, exact) in rounded.as_array().iter().copied().zip(solution) {
+            for (actual, exact) in rounded.as_array().iter().copied().zip(components) {
                 assert_nearest_even_f64(actual, exact);
             }
         }
@@ -662,8 +518,9 @@ pub fn validate_exact_fixture<const D: usize>(input: ExactInput<D>) -> Validated
         }
     }
 
-    ValidatedExactInput {
+    let validated = ValidatedExactInput {
         matrix: input.matrix,
         rhs: input.rhs,
-    }
+    };
+    (validated, determinant)
 }

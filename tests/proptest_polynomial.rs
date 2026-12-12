@@ -4,28 +4,27 @@
 
 #![cfg(feature = "exact")]
 
-use std::array::from_fn;
+use pastey::paste;
+use proptest::{array, prelude::*};
 
 use la_stack::prelude::*;
-use pastey::paste;
-use proptest::prelude::*;
 
 #[path = "common/proptest_config.rs"]
 mod proptest_config;
+use proptest_config::with_default_cases;
 
 const BUDGET: PolynomialDeterminantBudget = PolynomialDeterminantBudget {
     max_subset_transitions: 1_024,
     max_term_products: 1_000_000,
 };
 
-fn row_scaling<const D: usize>(terms: &[(u8, i16, i16)], scale: i16) {
-    let mut matrix: [[SparsePolynomial; D]; D] = from_fn(|row| {
-        from_fn(|col| {
-            let start = 2 * (row * D + col);
+type Term = (u8, i16, i16);
+
+fn row_scaling<const D: usize>(terms: [[[Term; 2]; D]; D], scale: i16) {
+    let mut matrix = terms.map(|row| {
+        row.map(|cell| {
             SparsePolynomial::try_from_terms(
-                terms[start..start + 2]
-                    .iter()
-                    .map(|&(e, n, d)| (u128::from(e), BigRational::new(n.into(), d.into()))),
+                cell.map(|(e, n, d)| (u128::from(e), BigRational::new(n.into(), d.into()))),
             )
             .unwrap()
         })
@@ -48,13 +47,15 @@ macro_rules! dimension_properties {
     ($d:literal) => {
         paste! {
             proptest! {
-                #![proptest_config(proptest_config::with_default_cases(32))]
+                #![proptest_config(with_default_cases(32))]
                 #[test]
                 fn [<row_scaling_ $d>](
-                    terms in prop::collection::vec((0_u8..6, -4_i16..5, 1_i16..7), 2 * $d * $d),
+                    terms in array::uniform(array::uniform(array::uniform2(
+                        (0_u8..6, -4_i16..5, 1_i16..7)
+                    ))),
                     scale in -3_i16..4,
                 ) {
-                    row_scaling::<$d>(&terms, scale);
+                    row_scaling::<$d>(terms, scale);
                 }
             }
         }

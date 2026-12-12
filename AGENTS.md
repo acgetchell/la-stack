@@ -97,10 +97,11 @@ Favor the invariant over a convenient edit or faster implementation.
   `LaError::Unrepresentable` instead of rounding:
   `UnrepresentableReason::RequiresRounding` means a finite result requires
   rounding; `NotFinite` means no finite `f64` can represent the result.
-  Explicit `*_exact_rounded_f64` methods opt into rounding but still return
-  `NotFinite` when rounding cannot produce a finite value.
+  Use `det_exact_rounded_f64()` or `ExactF64Conversion::to_rounded_f64()`
+  to opt into rounding. Both return `NotFinite` if rounding overflows.
+  Convert the `RationalVector` from `solve_exact()` without repeating the solve.
 - New or changed `f64` operations that accumulate rounding error document
-  an absolute bound (`det_errbound`, `ERR_COEFF_*`) or explicitly state
+  an absolute bound (`det_direct_with_errbound`, `ERR_COEFF_*`) or explicitly state
   that no bound is provided.
 - Non-finite inputs and intermediates surface as `LaError::NonFinite`
   with typed `NonFiniteOrigin` and `NonFiniteLocation` metadata. Computed
