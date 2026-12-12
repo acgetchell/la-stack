@@ -13,6 +13,7 @@ import tomllib
 from collections import ChainMap
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -434,7 +435,8 @@ def test_actual_writer_creates_once_and_retains_exact_draft(
     def observe_receipt(_delay: float) -> None:
         observed.append(receipt.read_bytes())
 
-    monkeypatch.setattr(release_drafts.time, "sleep", observe_receipt)
+    # Subprocess waits may also sleep before the writer creates its receipt.
+    monkeypatch.setattr(release_drafts, "time", SimpleNamespace(sleep=observe_receipt))
     assert run_release_step(script, tmp_path, ("assets", "prepare-authenticated")) == 0
     original = receipt.read_bytes()
     assert observed == [original]
