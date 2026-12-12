@@ -72,6 +72,11 @@ def test_hosted_release_jobs_install_the_runtime_recorded_from_the_lock(filename
                     definition["run"] = re.sub(r" \\\n +|\n +(?=then error\()", " ", definition["run"])
             assert observed == shipped
         if name != producer:
+            steps = jobs[name]["steps"]
+            install = steps.index(actual["Install the producer's exact runtime wheels"])
+            assert any(
+                step.get("uses", "").startswith("astral-sh/setup-uv@") and step["with"]["version"] == "${{ env.RUNTIME_UV }}" for step in steps[:install]
+            ), f"{name} must set up the producer's uv version before installing runtime wheels"
             for key in ("HANDOFF_PREFIX", "HANDOFF_ID", "HANDOFF_DIGEST", "RUNTIME_DIGEST", "RUNTIME_UV"):
                 assert jobs[name]["env"][key] == template[name]["env"][key]
             attempt_output = "validated-attempt" if filename == "prepare-release.yml" else "attempt"

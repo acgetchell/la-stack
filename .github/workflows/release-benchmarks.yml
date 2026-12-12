@@ -144,7 +144,8 @@ jobs:
                 (.repository_id|tostring) != env.GITHUB_REPOSITORY_ID or .head_repository_id != .repository_id)
               then error("Producer artifact belongs to a different run")
               else true end' >/dev/null
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - &setup-runtime-uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ env.RUNTIME_UV }}
           enable-cache: false
@@ -212,6 +213,7 @@ jobs:
           persist-credentials: false
 
       - *authenticate-runtime
+      - *setup-runtime-uv
       - name: Download the authenticated runtime bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -288,6 +290,7 @@ jobs:
     env: *runtime-env
     steps:
       - *authenticate-runtime
+      - *setup-runtime-uv
       - name: Download the authenticated runtime bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
