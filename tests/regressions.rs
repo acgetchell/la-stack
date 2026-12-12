@@ -469,14 +469,37 @@ fn det_direct_with_errbound_skips_inactive_overflowing_minors() -> Result<(), La
     Ok(())
 }
 
+fn check_both_trees_overflow(matrix: &Matrix<2>) {
+    assert_eq!(
+        matrix.det_direct(),
+        Err(LaError::non_finite_computation_scalar(
+            ArithmeticOperation::Determinant
+        ))
+    );
+    assert_eq!(
+        matrix.det_direct_with_errbound(),
+        Err(LaError::non_finite_computation_scalar(
+            ArithmeticOperation::DeterminantErrorBound
+        ))
+    );
+}
+
 #[test]
 fn det_direct_overflow_takes_priority_over_underflow() -> Result<(), LaError> {
-    let matrix = Matrix::<2>::try_from_rows([[1.0e308, 1.0e-308], [1.0e-308, 2.0]])?;
-    let expected = LaError::non_finite_computation_scalar(ArithmeticOperation::Determinant);
-
-    assert_eq!(matrix.det_direct(), Err(expected));
-    assert_eq!(matrix.det_direct_with_errbound(), Err(expected));
-
+    // The off-diagonal product rounds to zero. The diagonal product overflows
+    // in both trees, so the paired API must report the bound failure first.
+    let tiny = f64::from_bits(1);
+    for matrix in [
+        Matrix::try_from_rows([[1.0e308, 1.0e-308], [1.0e-308, 2.0]])?,
+        Matrix::try_from_rows([[f64::MAX, tiny], [tiny, 2.0]])?,
+    ] {
+        check_both_trees_overflow(&matrix);
+        #[cfg(feature = "exact")]
+        assert_eq!(matrix.det_sign_exact(), DeterminantSign::Positive);
+    }
+    let control = Matrix::try_from_rows([[1.0, tiny], [tiny, 2.0]])?;
+    assert_eq!(control.det_direct(), Ok(Some(2.0)));
+    assert_eq!(control.det_direct_with_errbound(), Ok(None));
     Ok(())
 }
 
@@ -522,18 +545,7 @@ fn det_bound_overflow_has_priority_when_both_trees_overflow() -> Result<(), LaEr
     assert_eq!(control.det_direct_with_errbound(), Ok(None));
 
     let matrix = Matrix::try_from_rows([[tiny, f64::MAX], [2.0, 1.0]])?;
-    assert_eq!(
-        matrix.det_direct(),
-        Err(LaError::non_finite_computation_scalar(
-            ArithmeticOperation::Determinant
-        ))
-    );
-    assert_eq!(
-        matrix.det_direct_with_errbound(),
-        Err(LaError::non_finite_computation_scalar(
-            ArithmeticOperation::DeterminantErrorBound
-        ))
-    );
+    check_both_trees_overflow(&matrix);
     #[cfg(feature = "exact")]
     assert_eq!(matrix.det_sign_exact(), DeterminantSign::Negative);
     Ok(())

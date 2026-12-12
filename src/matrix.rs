@@ -1378,7 +1378,8 @@ impl<const D: usize> Matrix<D> {
             cold_path();
             return Ok(None);
         };
-        let bound = match self.det_bound_from_arithmetic(det) {
+        // Classify overflow in both trees before underflow can withhold a certificate.
+        let bound = match self.det_bound_arithmetic::<TRACK_UNDERFLOW>() {
             Ok(bound) => bound,
             Err(error) => return Err(error),
         };
@@ -1388,7 +1389,8 @@ impl<const D: usize> Matrix<D> {
                 ArithmeticOperation::Determinant,
             ));
         }
-        let Some(absolute_error_bound) = bound else {
+        let (true, Some(absolute_error_bound)) = (det.underflow_safe, bound) else {
+            cold_path();
             return Ok(None);
         };
         Ok(Some(DeterminantWithErrorBound {
@@ -1397,16 +1399,10 @@ impl<const D: usize> Matrix<D> {
         }))
     }
 
-    /// Compute a bound after the matching determinant tree has been evaluated.
-    const fn det_bound_from_arithmetic<const TRACK_UNDERFLOW: bool>(
+    /// Evaluate the bound independently of underflow in the determinant tree.
+    const fn det_bound_arithmetic<const TRACK_UNDERFLOW: bool>(
         &self,
-        det: FilterArithmetic<TRACK_UNDERFLOW>,
     ) -> Result<Option<f64>, LaError> {
-        if !det.underflow_safe {
-            cold_path();
-            return Ok(None);
-        }
-
         match D {
             0 | 1 => Self::computed_scalar_result(ArithmeticOperation::DeterminantErrorBound, 0.0),
             2 => {
