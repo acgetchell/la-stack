@@ -27,16 +27,14 @@ _gate-release features="bench,exact": && _readme-input-check
 [private]
 [script("uv", "run", "--locked", "--no-sync", "python", "-I")]
 _readme-input-check:
-    import os
+    import json
     import re
+    import subprocess
     from pathlib import Path
 
-    # These recipes run from the workspace root. Cargo expands this placeholder
-    # before creating the compiler output directory.
-    build_dir = os.environ["CARGO_BUILD_BUILD_DIR"]
-    if "{" in build_dir.replace("{workspace-root}", ""):
-        raise SystemExit("CARGO_BUILD_BUILD_DIR must use a literal path or the {workspace-root} template")
-    root = Path(build_dir.replace("{workspace-root}", str(Path.cwd()))).resolve(strict=True)
+    # Cargo resolves build directory templates and platform-specific cache paths.
+    metadata = subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"])
+    root = Path(json.loads(metadata)["build_directory"]).resolve(strict=True)
     profiles = set()
     files = sorted(root.rglob("la_stack-*.d"))
     if not files:

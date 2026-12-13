@@ -412,16 +412,22 @@ summary covering:
   performance-sensitive work, or why measurement is not applicable.
 
 Use the same machine, toolchain, features, inputs, and benchmark configuration
-for before-and-after measurements. Use the optional local comparison when the
-latest release is v0.6.0 or newer and supports the same harness. Otherwise,
-use the [current benchmark suite](docs/BENCHMARKING.md#benchmark-suites)
-for a current snapshot.
+for before-and-after measurements. If the latest release predates v0.6.0 or
+cannot run the current harness, take a snapshot of the
+[current benchmark suite](docs/BENCHMARKING.md#benchmark-suites).
+
+```bash
+just bench
+```
+
+When the latest release is v0.6.0 or newer and supports the same harness,
+you can compare it directly with the working tree.
 
 ```bash
 just performance-local
 ```
 
-It writes `target/bench-reports/full/report.md` without changing committed
+The comparison writes `target/bench-reports/full/report.md` without changing committed
 release documentation or requiring a version bump. Tracked changes and
 nonignored untracked regular files participate; keep scratch output under
 ignored `target/`. Treat regressions as design feedback. If a

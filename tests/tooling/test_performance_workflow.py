@@ -392,6 +392,27 @@ def test_canonical_readme_selects_absolute_lu_solve_medians() -> None:
     assert {reference["source"] for reference in view["references"]} == {"version", "tag"}
 
 
+@pytest.fixture
+def gate_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Provide an offline Cargo workspace with no cached gate artifacts."""
+    copy_repo_files(tmp_path, *PYTHON_ENV_FILES, "rust-toolchain.toml")
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.delenv("CARGO_BUILD_BUILD_DIR", raising=False)
+    monkeypatch.setenv("CARGO_HOME", str(tmp_path / "cargo home"))
+    monkeypatch.setenv("CARGO_NET_OFFLINE", "true")
+    (tmp_path / "Cargo.toml").write_text(
+        '[package]\nname = "la-stack"\nversion = "0.0.0"\nedition = "2024"\n\n[features]\nbench = []\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    for name in ("src/lib.rs", "tests/column_basis.rs"):
+        source = tmp_path / name
+        source.parent.mkdir()
+        source.touch()
+    run_command("cargo", ["generate-lockfile", "--offline"], cwd=tmp_path)
+    return tmp_path
+
+
 @pytest.mark.parametrize(
     ("failure", "diagnostic"),
     [
@@ -404,13 +425,12 @@ def test_canonical_readme_selects_absolute_lu_solve_medians() -> None:
         ("empty", "missing library input"),
     ],
 )
-def test_input_gate_requires_both_native_profiles(tmp_path: Path, failure: str, diagnostic: str) -> None:
+def test_input_gate_requires_both_native_profiles(gate_workspace: Path, failure: str, diagnostic: str) -> None:
     """Exercise the actual native-Just input guard without compiling or measuring."""
-    copy_repo_files(tmp_path, *PYTHON_ENV_FILES)
     for profile in ("debug", "release"):
         if (failure, profile) in {("missing-bench", "release"), ("missing-gate", "debug")}:
             continue
-        path = tmp_path / "custom build" / profile / "deps/la_stack-abcdef.d"
+        path = gate_workspace / "custom build" / profile / "deps/la_stack-abcdef.d"
         path.parent.mkdir(parents=True)
         data = b"target: src/lib.rs\n"
         if (failure, profile) in {("readme", "release"), ("debug-readme", "debug")}:
@@ -422,8 +442,8 @@ def test_input_gate_requires_both_native_profiles(tmp_path: Path, failure: str, 
         path.write_bytes(data)
     result = run_command(
         "just",
-        ["--no-deps", "--justfile", str(ROOT / "tooling/performance.just"), "--working-directory", str(tmp_path), "_readme-input-check"],
-        cwd=tmp_path,
+        ["--no-deps", "--justfile", str(ROOT / "tooling/performance.just"), "--working-directory", str(gate_workspace), "_readme-input-check"],
+        cwd=gate_workspace,
         env=installed_python_env(CARGO_BUILD_BUILD_DIR="custom build"),
         check=False,
     )
@@ -432,34 +452,29 @@ def test_input_gate_requires_both_native_profiles(tmp_path: Path, failure: str, 
         assert diagnostic in result.stderr
 
 
-@pytest.mark.parametrize("build_dir", [None, "{workspace-root}/custom build"])
-def test_standalone_gate_builds_both_profiles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, build_dir: str | None) -> None:
+@pytest.mark.parametrize(
+    ("build_dir", "output"),
+    [
+        (None, "target/build/intermediates"),
+        ("{workspace-root}/custom build", "custom build"),
+        ("{cargo-cache-home}/custom build/{workspace-path-hash}", "cargo home/custom build"),
+    ],
+)
+def test_standalone_gate_builds_both_profiles(gate_workspace: Path, build_dir: str | None, output: str) -> None:
     """Run the real gate without discovery, cached artifacts, or network dependencies."""
-    copy_repo_files(tmp_path, *PYTHON_ENV_FILES, "rust-toolchain.toml")
-    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
-    if build_dir is None:
-        monkeypatch.delenv("CARGO_BUILD_BUILD_DIR", raising=False)
-    else:
-        monkeypatch.setenv("CARGO_BUILD_BUILD_DIR", build_dir)
-    (tmp_path / "Cargo.toml").write_text(
-        '[package]\nname = "la-stack"\nversion = "0.0.0"\nedition = "2024"\n\n[features]\nbench = []\n',
-        encoding="utf-8",
-        newline="\n",
-    )
-    for name in ("src/lib.rs", "tests/column_basis.rs"):
-        source = tmp_path / name
-        source.parent.mkdir()
-        source.touch()
-    run_command("cargo", ["generate-lockfile", "--offline"], cwd=tmp_path)
-    run_command(
+    env = installed_python_env()
+    if build_dir is not None:
+        env["CARGO_BUILD_BUILD_DIR"] = build_dir
+    result = run_command(
         "just",
-        ["--justfile", str(ROOT / "tooling/performance.just"), "--working-directory", str(tmp_path), "gate-column-basis"],
-        cwd=tmp_path,
-        env=installed_python_env(CARGO_NET_OFFLINE="true"),
+        ["--justfile", str(ROOT / "tooling/performance.just"), "--working-directory", str(gate_workspace), "gate-column-basis"],
+        cwd=gate_workspace,
+        env=env,
+        check=False,
     )
-    output = tmp_path / ("target/build/intermediates" if build_dir is None else "custom build")
+    assert result.returncode == 0, result.stderr
     for profile in ("debug", "release"):
-        assert any(output.rglob(f"{profile}/**/la_stack-*.d"))
+        assert any((gate_workspace / output).rglob(f"{profile}/**/la_stack-*.d"))
 
 
 def test_checkpoint_resume_preserves_completed_scientific_pairs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
