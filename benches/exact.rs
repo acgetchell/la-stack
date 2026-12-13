@@ -51,6 +51,8 @@ mod exact_diagnostics;
 mod rational_bench;
 #[path = "common/rational_oracle.rs"]
 mod rational_oracle;
+#[path = "common/rational_solve.rs"]
+mod rational_solve;
 
 use bench_utils::OrAbort;
 use canonical_conversion::{ConversionKind, canonical_conversion_input};
@@ -61,8 +63,9 @@ use exact_bench::{
 use exact_diagnostics::{
     Det4Kind, EXPONENT_SPREADS, ExponentAxis, exact_det4_input, exponent_spread_input,
 };
-use rational_bench::{RationalInputKind, rational_input, rational_solve_gaussian};
+use rational_bench::{RationalInputKind, rational_input};
 use rational_oracle::rational_determinant_gaussian;
+use rational_solve::rational_solve_gaussian;
 
 /// Exact operation measured by a benchmark group.
 #[derive(Clone, Copy)]

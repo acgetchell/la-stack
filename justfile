@@ -395,17 +395,17 @@ performance-capture *args:
 performance-doc: python-sync
     {{ _run }} uv run --locked research-repo-tools performance promote tooling/performance-report.toml
 
-# Measure tracked and nonignored untracked current inputs against the latest release.
+# Compare the working tree with a compatible latest release from v0.6.0 onward.
 performance-local: _ensure-gh python-sync
-    {{ _run }} uv run --locked research-repo-tools performance measure tooling/measurements/full.toml --mode current-vs-latest --repository acgetchell/la-stack --allow-git-mutations --payload target/bench-reports/full/run.json --manifest target/bench-reports/full/evidence.json --report target/bench-reports/full/report.md
+    {{ _run }} uv run --locked research-repo-tools performance measure tooling/measurements/full.toml --mode current-vs-latest --repository acgetchell/la-stack --payload target/bench-reports/full/run.json --manifest target/bench-reports/full/evidence.json --report target/bench-reports/full/report.md
 
-# Measure the comparison suite while retaining baseline-phase nalgebra/faer context.
+# Compare eight non-exact metrics with current nalgebra and faer timings.
 performance-local-non-exact: _ensure-gh python-sync
-    {{ _run }} uv run --locked research-repo-tools performance measure tooling/measurements/non-exact.toml --mode current-vs-latest --repository acgetchell/la-stack --allow-git-mutations --payload target/bench-reports/non-exact/run.json --manifest target/bench-reports/non-exact/evidence.json --report target/bench-reports/non-exact/report.md
+    {{ _run }} uv run --locked research-repo-tools performance measure tooling/measurements/non-exact.toml --mode current-vs-latest --repository acgetchell/la-stack --payload target/bench-reports/non-exact/run.json --manifest target/bench-reports/non-exact/evidence.json --report target/bench-reports/non-exact/report.md
 
 # Measure two existing tags with the full or non-exact declaration.
 performance-measure current_tag baseline_tag view="full": python-sync
-    {{ _run }} uv run --locked research-repo-tools performance measure {{ quote("tooling/measurements/" + view + ".toml") }} {{ quote(current_tag) }} {{ quote(baseline_tag) }} --allow-git-mutations --payload {{ quote("target/bench-reports/" + view + "/run.json") }} --manifest {{ quote("target/bench-reports/" + view + "/evidence.json") }} --report {{ quote("target/bench-reports/" + view + "/report.md") }}
+    {{ _run }} uv run --locked research-repo-tools performance measure {{ quote("tooling/measurements/" + view + ".toml") }} {{ quote(current_tag) }} {{ quote(baseline_tag) }} --payload {{ quote("target/bench-reports/" + view + "/run.json") }} --manifest {{ quote("target/bench-reports/" + view + "/evidence.json") }} --report {{ quote("target/bench-reports/" + view + "/report.md") }}
 
 # Save independent source assertions; opt in to fetching with --fetch-tags --allow-git-mutations.
 [positional-arguments]
@@ -414,9 +414,9 @@ performance-prepare *args: _ensure-gh python-sync
     set -euo pipefail
     {{ _run }} uv run --locked --no-sync research-repo-tools performance prepare tooling/performance-release.toml "$@"
 
-# Promote the explicitly selected full scratch run; missing inputs never fall back.
+# Promote the release series scratch run; missing inputs never fall back.
 performance-promote: python-sync
-    {{ _run }} uv run --locked research-repo-tools performance promote tooling/performance-report.toml --payload target/bench-reports/full/run.json --manifest target/bench-reports/full/evidence.json
+    {{ _run }} uv run --locked research-repo-tools performance promote tooling/performance-report.toml --payload target/bench-reports/public/run.json --manifest target/bench-reports/public/evidence.json
 
 # Publish the README using preparation, an explicit current series baseline, or a pair.
 [positional-arguments]
@@ -438,12 +438,12 @@ performance-readme *args: python-sync
     {{ _run }} uv run --locked --no-sync research-repo-tools performance readme tooling/performance-release.toml "$@"
 
 # Fetch tags, prepare source assertions, measure, retain, and promote the release report.
-performance-release progress="human" cadence="300" checkpoint="target/bench-reports/full/checkpoint" mode="fresh": _ensure-gh python-sync
+performance-release progress="human" cadence="300" checkpoint="target/bench-reports/public/checkpoint" mode="fresh": _ensure-gh python-sync
     #!/usr/bin/env bash
     set -euo pipefail
-    mkdir -p target/bench-reports/full
+    mkdir -p target/bench-reports/public
     started=$(date +%s)
-    trap 'status=$?; elapsed=$(($(date +%s) - started)); printf "performance-release: %s seconds; exit %s\\n" "$elapsed" "$status" | tee target/bench-reports/full/runtime.txt' EXIT
+    trap 'status=$?; elapsed=$(($(date +%s) - started)); printf "performance-release: %s seconds; exit %s\\n" "$elapsed" "$status" | tee target/bench-reports/public/runtime.txt' EXIT
     args=(--checkpoint {{ quote(checkpoint) }})
     case {{ quote(mode) }} in
         fresh)
@@ -452,14 +452,29 @@ performance-release progress="human" cadence="300" checkpoint="target/bench-repo
         resume) args+=(--resume) ;;
         *) echo "mode must be fresh or resume" >&2; exit 2 ;;
     esac
-    {{ _run }} uv run --locked --no-sync research-repo-tools performance release tooling/performance-release.toml --release-intent --allow-git-mutations --progress {{ quote(progress) }} --progress-cadence {{ quote(cadence) }} "${args[@]}"
+    {{ _run }} uv run --locked --no-sync research-repo-tools performance release tooling/performance-release.toml --release-intent --progress {{ quote(progress) }} --progress-cadence {{ quote(cadence) }} "${args[@]}"
 
 # Revalidate a checkpoint and acquire only eligible missing work, reusing saved preparation.
-performance-resume checkpoint="target/bench-reports/full/checkpoint" progress="human" cadence="300": (performance-release progress cadence checkpoint "resume")
+performance-resume checkpoint="target/bench-reports/public/checkpoint" progress="human" cadence="300": (performance-release progress cadence checkpoint "resume")
 
-# Render a named metric/statistic/axis view from explicitly retained or scratch inputs.
-plot-vs-linalg current_tag current_revision baseline_tag baseline_revision view="lu_solve-median-linear" input="retained": python-sync
-    {{ _run }} uv run --locked research-repo-tools performance publish {{ quote("tooling/plots/" + input + "/" + view + ".toml") }} --artifacts-only --current-release {{ quote(current_tag) }} --current-revision {{ quote(current_revision) }} --baseline-release {{ quote(baseline_tag) }} --baseline-revision {{ quote(baseline_revision) }}
+# Render a current series view or supply a compatible pair for a diagnostic view.
+[positional-arguments]
+plot-vs-linalg current_tag current_revision *args: python-sync
+    #!/usr/bin/env bash
+    set -euo pipefail
+    sources=(--current-release "$1" --current-revision "$2")
+    shift 2
+    if [[ $# -ge 2 && $1 == v* ]]; then
+        sources+=(--baseline-release "$1" --baseline-revision "$2")
+        shift 2
+    fi
+    if [[ $# -gt 2 ]]; then
+        echo "Expected [baseline_tag baseline_revision] [view [input]]." >&2
+        exit 2
+    fi
+    view=${1:-lu_solve-median-linear}
+    input=${2:-retained}
+    {{ _run }} uv run --locked research-repo-tools performance publish "tooling/plots/$input/$view.toml" --artifacts-only "${sources[@]}"
 
 # Verify clean Cargo source packaging with default and exact features, without upload.
 publish-check:

@@ -116,9 +116,9 @@ def assert_scientific_inventory(root: Path) -> None:
 
 def test_configured_inventory_includes_public_workloads_without_peers() -> None:
     assert_scientific_inventory(REPO_ROOT)
-    assert len(CATALOG["release"]["default"]) == 729
-    assert len(CATALOG["release"]["exact"]) == 656
-    assert len(REQUIRED) == 1385
+    assert len(CATALOG["release"]["default"]) == 636
+    assert len(CATALOG["release"]["exact"]) == 437
+    assert len(REQUIRED) == 1073
     assert {"interval_d4/sparse_sign", "interval_det_sign/d4_inconclusive_lifted", "interval_det_sign/d7_conclusive_lifted"} <= REQUIRED
     assert "interval_det_sign/d4_conclusive_lifted" not in REQUIRED | DECLARED
     assert "d5/la_stack_det" in REQUIRED
@@ -135,11 +135,13 @@ def test_configured_inventory_includes_public_workloads_without_peers() -> None:
         "public_d4/interval_det",
         "public_d4/det_with_bound",
         "interval_d4/sparse_sign",
+        "linear_form_d4/decision_overlap",
         "exact_d3/det_direct_with_errbound",
         "canonical_conversion_dyadic_d3/strict_array",
         "column_basis/8x14/near_dependent",
         "interval_solve_d6/uncertain_dense",
         "polynomial/coincident_lifted/order8/determinant",
+        "polynomial/from_terms",
         "rational_dot/large/d22/slice",
     ],
 )

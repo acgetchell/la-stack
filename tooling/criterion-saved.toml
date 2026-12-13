@@ -1,4 +1,4 @@
-# Exact saved-byte verification for the hosted la-stack-only acquisition policy.
+# Verify the raw bytes of a local la-stack-only Criterion baseline.
 schema = 1
 saved-sample = "last"
 inventory = "target/release-benchmark-inventory.json"
@@ -6,183 +6,79 @@ required = [
     "angle_d3/dense/borrowed_slice",
     "angle_d3/dense/construct_then_angle",
     "angle_d3/dense/prepared_vector",
-    "angle_d3/dense_antipodal/borrowed_slice",
-    "angle_d3/dense_antipodal/construct_then_angle",
     "angle_d3/dense_antipodal/prepared_vector",
-    "angle_d3/dense_identical/borrowed_slice",
-    "angle_d3/dense_identical/construct_then_angle",
     "angle_d3/dense_identical/prepared_vector",
-    "angle_d3/dense_varied/borrowed_slice",
-    "angle_d3/dense_varied/construct_then_angle",
     "angle_d3/dense_varied/prepared_vector",
-    "angle_d3/maximum_small_angle/borrowed_slice",
-    "angle_d3/maximum_small_angle/construct_then_angle",
     "angle_d3/maximum_small_angle/prepared_vector",
-    "angle_d3/mixed_scale/borrowed_slice",
-    "angle_d3/mixed_scale/construct_then_angle",
     "angle_d3/mixed_scale/prepared_vector",
-    "angle_d3/near_antipodal/borrowed_slice",
-    "angle_d3/near_antipodal/construct_then_angle",
     "angle_d3/near_antipodal/prepared_vector",
-    "angle_d3/near_parallel/borrowed_slice",
-    "angle_d3/near_parallel/construct_then_angle",
     "angle_d3/near_parallel/prepared_vector",
-    "angle_d3/sparse_adjacent/borrowed_slice",
-    "angle_d3/sparse_adjacent/construct_then_angle",
     "angle_d3/sparse_adjacent/prepared_vector",
-    "angle_d3/sparse_alternating/borrowed_slice",
-    "angle_d3/sparse_alternating/construct_then_angle",
     "angle_d3/sparse_alternating/prepared_vector",
-    "angle_d3/sparse_antipodal/borrowed_slice",
-    "angle_d3/sparse_antipodal/construct_then_angle",
     "angle_d3/sparse_antipodal/prepared_vector",
-    "angle_d3/sparse_identical/borrowed_slice",
-    "angle_d3/sparse_identical/construct_then_angle",
     "angle_d3/sparse_identical/prepared_vector",
     "angle_d3/subnormal/borrowed_slice",
     "angle_d3/subnormal/construct_then_angle",
     "angle_d3/subnormal/prepared_vector",
-    "angle_d3/subnormal_axes/borrowed_slice",
-    "angle_d3/subnormal_axes/construct_then_angle",
     "angle_d3/subnormal_axes/prepared_vector",
     "angle_d4/dense/borrowed_slice",
     "angle_d4/dense/construct_then_angle",
     "angle_d4/dense/prepared_vector",
-    "angle_d4/dense_antipodal/borrowed_slice",
-    "angle_d4/dense_antipodal/construct_then_angle",
     "angle_d4/dense_antipodal/prepared_vector",
-    "angle_d4/dense_identical/borrowed_slice",
-    "angle_d4/dense_identical/construct_then_angle",
     "angle_d4/dense_identical/prepared_vector",
-    "angle_d4/dense_varied/borrowed_slice",
-    "angle_d4/dense_varied/construct_then_angle",
     "angle_d4/dense_varied/prepared_vector",
-    "angle_d4/maximum_small_angle/borrowed_slice",
-    "angle_d4/maximum_small_angle/construct_then_angle",
     "angle_d4/maximum_small_angle/prepared_vector",
-    "angle_d4/mixed_scale/borrowed_slice",
-    "angle_d4/mixed_scale/construct_then_angle",
     "angle_d4/mixed_scale/prepared_vector",
-    "angle_d4/near_antipodal/borrowed_slice",
-    "angle_d4/near_antipodal/construct_then_angle",
     "angle_d4/near_antipodal/prepared_vector",
-    "angle_d4/near_parallel/borrowed_slice",
-    "angle_d4/near_parallel/construct_then_angle",
     "angle_d4/near_parallel/prepared_vector",
-    "angle_d4/sparse_adjacent/borrowed_slice",
-    "angle_d4/sparse_adjacent/construct_then_angle",
     "angle_d4/sparse_adjacent/prepared_vector",
-    "angle_d4/sparse_alternating/borrowed_slice",
-    "angle_d4/sparse_alternating/construct_then_angle",
     "angle_d4/sparse_alternating/prepared_vector",
-    "angle_d4/sparse_antipodal/borrowed_slice",
-    "angle_d4/sparse_antipodal/construct_then_angle",
     "angle_d4/sparse_antipodal/prepared_vector",
-    "angle_d4/sparse_identical/borrowed_slice",
-    "angle_d4/sparse_identical/construct_then_angle",
     "angle_d4/sparse_identical/prepared_vector",
     "angle_d4/subnormal/borrowed_slice",
     "angle_d4/subnormal/construct_then_angle",
     "angle_d4/subnormal/prepared_vector",
-    "angle_d4/subnormal_axes/borrowed_slice",
-    "angle_d4/subnormal_axes/construct_then_angle",
     "angle_d4/subnormal_axes/prepared_vector",
     "angle_d5/dense/borrowed_slice",
     "angle_d5/dense/construct_then_angle",
     "angle_d5/dense/prepared_vector",
-    "angle_d5/dense_antipodal/borrowed_slice",
-    "angle_d5/dense_antipodal/construct_then_angle",
     "angle_d5/dense_antipodal/prepared_vector",
-    "angle_d5/dense_identical/borrowed_slice",
-    "angle_d5/dense_identical/construct_then_angle",
     "angle_d5/dense_identical/prepared_vector",
-    "angle_d5/dense_varied/borrowed_slice",
-    "angle_d5/dense_varied/construct_then_angle",
     "angle_d5/dense_varied/prepared_vector",
-    "angle_d5/maximum_small_angle/borrowed_slice",
-    "angle_d5/maximum_small_angle/construct_then_angle",
     "angle_d5/maximum_small_angle/prepared_vector",
-    "angle_d5/mixed_scale/borrowed_slice",
-    "angle_d5/mixed_scale/construct_then_angle",
     "angle_d5/mixed_scale/prepared_vector",
-    "angle_d5/near_antipodal/borrowed_slice",
-    "angle_d5/near_antipodal/construct_then_angle",
     "angle_d5/near_antipodal/prepared_vector",
-    "angle_d5/near_parallel/borrowed_slice",
-    "angle_d5/near_parallel/construct_then_angle",
     "angle_d5/near_parallel/prepared_vector",
-    "angle_d5/sparse_adjacent/borrowed_slice",
-    "angle_d5/sparse_adjacent/construct_then_angle",
     "angle_d5/sparse_adjacent/prepared_vector",
-    "angle_d5/sparse_alternating/borrowed_slice",
-    "angle_d5/sparse_alternating/construct_then_angle",
     "angle_d5/sparse_alternating/prepared_vector",
-    "angle_d5/sparse_antipodal/borrowed_slice",
-    "angle_d5/sparse_antipodal/construct_then_angle",
     "angle_d5/sparse_antipodal/prepared_vector",
-    "angle_d5/sparse_identical/borrowed_slice",
-    "angle_d5/sparse_identical/construct_then_angle",
     "angle_d5/sparse_identical/prepared_vector",
     "angle_d5/subnormal/borrowed_slice",
     "angle_d5/subnormal/construct_then_angle",
     "angle_d5/subnormal/prepared_vector",
-    "angle_d5/subnormal_axes/borrowed_slice",
-    "angle_d5/subnormal_axes/construct_then_angle",
     "angle_d5/subnormal_axes/prepared_vector",
     "angle_d6/dense/borrowed_slice",
     "angle_d6/dense/construct_then_angle",
     "angle_d6/dense/prepared_vector",
-    "angle_d6/dense_antipodal/borrowed_slice",
-    "angle_d6/dense_antipodal/construct_then_angle",
     "angle_d6/dense_antipodal/prepared_vector",
-    "angle_d6/dense_identical/borrowed_slice",
-    "angle_d6/dense_identical/construct_then_angle",
     "angle_d6/dense_identical/prepared_vector",
-    "angle_d6/dense_varied/borrowed_slice",
-    "angle_d6/dense_varied/construct_then_angle",
     "angle_d6/dense_varied/prepared_vector",
-    "angle_d6/maximum_small_angle/borrowed_slice",
-    "angle_d6/maximum_small_angle/construct_then_angle",
     "angle_d6/maximum_small_angle/prepared_vector",
-    "angle_d6/mixed_scale/borrowed_slice",
-    "angle_d6/mixed_scale/construct_then_angle",
     "angle_d6/mixed_scale/prepared_vector",
-    "angle_d6/near_antipodal/borrowed_slice",
-    "angle_d6/near_antipodal/construct_then_angle",
     "angle_d6/near_antipodal/prepared_vector",
-    "angle_d6/near_parallel/borrowed_slice",
-    "angle_d6/near_parallel/construct_then_angle",
     "angle_d6/near_parallel/prepared_vector",
-    "angle_d6/sparse_adjacent/borrowed_slice",
-    "angle_d6/sparse_adjacent/construct_then_angle",
     "angle_d6/sparse_adjacent/prepared_vector",
-    "angle_d6/sparse_alternating/borrowed_slice",
-    "angle_d6/sparse_alternating/construct_then_angle",
     "angle_d6/sparse_alternating/prepared_vector",
-    "angle_d6/sparse_antipodal/borrowed_slice",
-    "angle_d6/sparse_antipodal/construct_then_angle",
     "angle_d6/sparse_antipodal/prepared_vector",
-    "angle_d6/sparse_identical/borrowed_slice",
-    "angle_d6/sparse_identical/construct_then_angle",
     "angle_d6/sparse_identical/prepared_vector",
     "angle_d6/subnormal/borrowed_slice",
     "angle_d6/subnormal/construct_then_angle",
     "angle_d6/subnormal/prepared_vector",
-    "angle_d6/subnormal_axes/borrowed_slice",
-    "angle_d6/subnormal_axes/construct_then_angle",
     "angle_d6/subnormal_axes/prepared_vector",
-    "canonical_conversion_below_overflow_d2/rounded_array",
-    "canonical_conversion_below_overflow_d2/rounded_result",
-    "canonical_conversion_below_overflow_d2/strict_array",
-    "canonical_conversion_below_overflow_d2/strict_result",
     "canonical_conversion_below_overflow_d3/rounded_array",
     "canonical_conversion_below_overflow_d3/rounded_result",
     "canonical_conversion_below_overflow_d3/strict_array",
     "canonical_conversion_below_overflow_d3/strict_result",
-    "canonical_conversion_below_overflow_d4/rounded_array",
-    "canonical_conversion_below_overflow_d4/rounded_result",
-    "canonical_conversion_below_overflow_d4/strict_array",
-    "canonical_conversion_below_overflow_d4/strict_result",
     "canonical_conversion_below_overflow_d5/rounded_array",
     "canonical_conversion_below_overflow_d5/rounded_result",
     "canonical_conversion_below_overflow_d5/strict_array",
@@ -203,34 +99,18 @@ required = [
     "canonical_conversion_dyadic_d5/rounded_result",
     "canonical_conversion_dyadic_d5/strict_array",
     "canonical_conversion_dyadic_d5/strict_result",
-    "canonical_conversion_min_subnormal_d2/rounded_array",
-    "canonical_conversion_min_subnormal_d2/rounded_result",
-    "canonical_conversion_min_subnormal_d2/strict_array",
-    "canonical_conversion_min_subnormal_d2/strict_result",
     "canonical_conversion_min_subnormal_d3/rounded_array",
     "canonical_conversion_min_subnormal_d3/rounded_result",
     "canonical_conversion_min_subnormal_d3/strict_array",
     "canonical_conversion_min_subnormal_d3/strict_result",
-    "canonical_conversion_min_subnormal_d4/rounded_array",
-    "canonical_conversion_min_subnormal_d4/rounded_result",
-    "canonical_conversion_min_subnormal_d4/strict_array",
-    "canonical_conversion_min_subnormal_d4/strict_result",
     "canonical_conversion_min_subnormal_d5/rounded_array",
     "canonical_conversion_min_subnormal_d5/rounded_result",
     "canonical_conversion_min_subnormal_d5/strict_array",
     "canonical_conversion_min_subnormal_d5/strict_result",
-    "canonical_conversion_negative_underflow_d2/rounded_array",
-    "canonical_conversion_negative_underflow_d2/rounded_result",
-    "canonical_conversion_negative_underflow_d2/strict_array",
-    "canonical_conversion_negative_underflow_d2/strict_result",
     "canonical_conversion_negative_underflow_d3/rounded_array",
     "canonical_conversion_negative_underflow_d3/rounded_result",
     "canonical_conversion_negative_underflow_d3/strict_array",
     "canonical_conversion_negative_underflow_d3/strict_result",
-    "canonical_conversion_negative_underflow_d4/rounded_array",
-    "canonical_conversion_negative_underflow_d4/rounded_result",
-    "canonical_conversion_negative_underflow_d4/strict_array",
-    "canonical_conversion_negative_underflow_d4/strict_result",
     "canonical_conversion_negative_underflow_d5/rounded_array",
     "canonical_conversion_negative_underflow_d5/rounded_result",
     "canonical_conversion_negative_underflow_d5/strict_array",
@@ -251,50 +131,26 @@ required = [
     "canonical_conversion_non_dyadic_d5/rounded_result",
     "canonical_conversion_non_dyadic_d5/strict_array",
     "canonical_conversion_non_dyadic_d5/strict_result",
-    "canonical_conversion_overflow_midpoint_d2/rounded_array",
-    "canonical_conversion_overflow_midpoint_d2/rounded_result",
-    "canonical_conversion_overflow_midpoint_d2/strict_array",
-    "canonical_conversion_overflow_midpoint_d2/strict_result",
     "canonical_conversion_overflow_midpoint_d3/rounded_array",
     "canonical_conversion_overflow_midpoint_d3/rounded_result",
     "canonical_conversion_overflow_midpoint_d3/strict_array",
     "canonical_conversion_overflow_midpoint_d3/strict_result",
-    "canonical_conversion_overflow_midpoint_d4/rounded_array",
-    "canonical_conversion_overflow_midpoint_d4/rounded_result",
-    "canonical_conversion_overflow_midpoint_d4/strict_array",
-    "canonical_conversion_overflow_midpoint_d4/strict_result",
     "canonical_conversion_overflow_midpoint_d5/rounded_array",
     "canonical_conversion_overflow_midpoint_d5/rounded_result",
     "canonical_conversion_overflow_midpoint_d5/strict_array",
     "canonical_conversion_overflow_midpoint_d5/strict_result",
-    "canonical_conversion_wide1024_d2/rounded_array",
-    "canonical_conversion_wide1024_d2/rounded_result",
-    "canonical_conversion_wide1024_d2/strict_array",
-    "canonical_conversion_wide1024_d2/strict_result",
     "canonical_conversion_wide1024_d3/rounded_array",
     "canonical_conversion_wide1024_d3/rounded_result",
     "canonical_conversion_wide1024_d3/strict_array",
     "canonical_conversion_wide1024_d3/strict_result",
-    "canonical_conversion_wide1024_d4/rounded_array",
-    "canonical_conversion_wide1024_d4/rounded_result",
-    "canonical_conversion_wide1024_d4/strict_array",
-    "canonical_conversion_wide1024_d4/strict_result",
     "canonical_conversion_wide1024_d5/rounded_array",
     "canonical_conversion_wide1024_d5/rounded_result",
     "canonical_conversion_wide1024_d5/strict_array",
     "canonical_conversion_wide1024_d5/strict_result",
-    "canonical_conversion_wide256_d2/rounded_array",
-    "canonical_conversion_wide256_d2/rounded_result",
-    "canonical_conversion_wide256_d2/strict_array",
-    "canonical_conversion_wide256_d2/strict_result",
     "canonical_conversion_wide256_d3/rounded_array",
     "canonical_conversion_wide256_d3/rounded_result",
     "canonical_conversion_wide256_d3/strict_array",
     "canonical_conversion_wide256_d3/strict_result",
-    "canonical_conversion_wide256_d4/rounded_array",
-    "canonical_conversion_wide256_d4/rounded_result",
-    "canonical_conversion_wide256_d4/strict_array",
-    "canonical_conversion_wide256_d4/strict_result",
     "canonical_conversion_wide256_d5/rounded_array",
     "canonical_conversion_wide256_d5/rounded_result",
     "canonical_conversion_wide256_d5/strict_array",
@@ -768,6 +624,9 @@ required = [
     "linear_form_d3_prepared/underflow/difference_endpoints",
     "linear_form_d3_prepared/underflow/dot",
     "linear_form_d3_prepared/underflow/dot_endpoints",
+    "linear_form_d4/decision_above",
+    "linear_form_d4/decision_below",
+    "linear_form_d4/decision_overlap",
     "linear_form_d4/dot_bounded_inconclusive",
     "linear_form_d4/dot_bounded_well_separated",
     "linear_form_d4/dot_difference_bounded_inconclusive",
@@ -859,6 +718,7 @@ required = [
     "polynomial/coincident_lifted/order6/determinant",
     "polynomial/coincident_lifted/order7/determinant",
     "polynomial/coincident_lifted/order8/determinant",
+    "polynomial/from_terms",
     "public_d2/det_direct",
     "public_d2/det_with_bound",
     "public_d2/first_asymmetry",
@@ -1097,20 +957,12 @@ required = [
     "rational_solve/dense/dyadic_d2/adapter",
     "rational_solve/dense/dyadic_d2/construct",
     "rational_solve/dense/dyadic_d2/prepared",
-    "rational_solve/dense/dyadic_d3/adapter",
-    "rational_solve/dense/dyadic_d3/construct",
     "rational_solve/dense/dyadic_d3/prepared",
     "rational_solve/dense/dyadic_d4/adapter",
     "rational_solve/dense/dyadic_d4/construct",
     "rational_solve/dense/dyadic_d4/prepared",
-    "rational_solve/dense/dyadic_d5/adapter",
-    "rational_solve/dense/dyadic_d5/construct",
     "rational_solve/dense/dyadic_d5/prepared",
-    "rational_solve/dense/dyadic_d6/adapter",
-    "rational_solve/dense/dyadic_d6/construct",
     "rational_solve/dense/dyadic_d6/prepared",
-    "rational_solve/dense/dyadic_d7/adapter",
-    "rational_solve/dense/dyadic_d7/construct",
     "rational_solve/dense/dyadic_d7/prepared",
     "rational_solve/dense/dyadic_d8/adapter",
     "rational_solve/dense/dyadic_d8/construct",
@@ -1118,20 +970,12 @@ required = [
     "rational_solve/dense/rational_d2/adapter",
     "rational_solve/dense/rational_d2/construct",
     "rational_solve/dense/rational_d2/prepared",
-    "rational_solve/dense/rational_d3/adapter",
-    "rational_solve/dense/rational_d3/construct",
     "rational_solve/dense/rational_d3/prepared",
     "rational_solve/dense/rational_d4/adapter",
     "rational_solve/dense/rational_d4/construct",
     "rational_solve/dense/rational_d4/prepared",
-    "rational_solve/dense/rational_d5/adapter",
-    "rational_solve/dense/rational_d5/construct",
     "rational_solve/dense/rational_d5/prepared",
-    "rational_solve/dense/rational_d6/adapter",
-    "rational_solve/dense/rational_d6/construct",
     "rational_solve/dense/rational_d6/prepared",
-    "rational_solve/dense/rational_d7/adapter",
-    "rational_solve/dense/rational_d7/construct",
     "rational_solve/dense/rational_d7/prepared",
     "rational_solve/dense/rational_d8/adapter",
     "rational_solve/dense/rational_d8/construct",
@@ -1139,20 +983,12 @@ required = [
     "rational_solve/diagonal/dyadic_d2/adapter",
     "rational_solve/diagonal/dyadic_d2/construct",
     "rational_solve/diagonal/dyadic_d2/prepared",
-    "rational_solve/diagonal/dyadic_d3/adapter",
-    "rational_solve/diagonal/dyadic_d3/construct",
     "rational_solve/diagonal/dyadic_d3/prepared",
     "rational_solve/diagonal/dyadic_d4/adapter",
     "rational_solve/diagonal/dyadic_d4/construct",
     "rational_solve/diagonal/dyadic_d4/prepared",
-    "rational_solve/diagonal/dyadic_d5/adapter",
-    "rational_solve/diagonal/dyadic_d5/construct",
     "rational_solve/diagonal/dyadic_d5/prepared",
-    "rational_solve/diagonal/dyadic_d6/adapter",
-    "rational_solve/diagonal/dyadic_d6/construct",
     "rational_solve/diagonal/dyadic_d6/prepared",
-    "rational_solve/diagonal/dyadic_d7/adapter",
-    "rational_solve/diagonal/dyadic_d7/construct",
     "rational_solve/diagonal/dyadic_d7/prepared",
     "rational_solve/diagonal/dyadic_d8/adapter",
     "rational_solve/diagonal/dyadic_d8/construct",
@@ -1160,233 +996,85 @@ required = [
     "rational_solve/diagonal/rational_d2/adapter",
     "rational_solve/diagonal/rational_d2/construct",
     "rational_solve/diagonal/rational_d2/prepared",
-    "rational_solve/diagonal/rational_d3/adapter",
-    "rational_solve/diagonal/rational_d3/construct",
     "rational_solve/diagonal/rational_d3/prepared",
     "rational_solve/diagonal/rational_d4/adapter",
     "rational_solve/diagonal/rational_d4/construct",
     "rational_solve/diagonal/rational_d4/prepared",
-    "rational_solve/diagonal/rational_d5/adapter",
-    "rational_solve/diagonal/rational_d5/construct",
     "rational_solve/diagonal/rational_d5/prepared",
-    "rational_solve/diagonal/rational_d6/adapter",
-    "rational_solve/diagonal/rational_d6/construct",
     "rational_solve/diagonal/rational_d6/prepared",
-    "rational_solve/diagonal/rational_d7/adapter",
-    "rational_solve/diagonal/rational_d7/construct",
     "rational_solve/diagonal/rational_d7/prepared",
     "rational_solve/diagonal/rational_d8/adapter",
     "rational_solve/diagonal/rational_d8/construct",
     "rational_solve/diagonal/rational_d8/prepared",
-    "rational_solve/lower/dyadic_d2/adapter",
-    "rational_solve/lower/dyadic_d2/construct",
     "rational_solve/lower/dyadic_d2/prepared",
-    "rational_solve/lower/dyadic_d3/adapter",
-    "rational_solve/lower/dyadic_d3/construct",
     "rational_solve/lower/dyadic_d3/prepared",
-    "rational_solve/lower/dyadic_d4/adapter",
-    "rational_solve/lower/dyadic_d4/construct",
     "rational_solve/lower/dyadic_d4/prepared",
-    "rational_solve/lower/dyadic_d5/adapter",
-    "rational_solve/lower/dyadic_d5/construct",
     "rational_solve/lower/dyadic_d5/prepared",
-    "rational_solve/lower/dyadic_d6/adapter",
-    "rational_solve/lower/dyadic_d6/construct",
     "rational_solve/lower/dyadic_d6/prepared",
-    "rational_solve/lower/dyadic_d7/adapter",
-    "rational_solve/lower/dyadic_d7/construct",
     "rational_solve/lower/dyadic_d7/prepared",
-    "rational_solve/lower/dyadic_d8/adapter",
-    "rational_solve/lower/dyadic_d8/construct",
     "rational_solve/lower/dyadic_d8/prepared",
-    "rational_solve/lower/rational_d2/adapter",
-    "rational_solve/lower/rational_d2/construct",
     "rational_solve/lower/rational_d2/prepared",
-    "rational_solve/lower/rational_d3/adapter",
-    "rational_solve/lower/rational_d3/construct",
     "rational_solve/lower/rational_d3/prepared",
-    "rational_solve/lower/rational_d4/adapter",
-    "rational_solve/lower/rational_d4/construct",
     "rational_solve/lower/rational_d4/prepared",
-    "rational_solve/lower/rational_d5/adapter",
-    "rational_solve/lower/rational_d5/construct",
     "rational_solve/lower/rational_d5/prepared",
-    "rational_solve/lower/rational_d6/adapter",
-    "rational_solve/lower/rational_d6/construct",
     "rational_solve/lower/rational_d6/prepared",
-    "rational_solve/lower/rational_d7/adapter",
-    "rational_solve/lower/rational_d7/construct",
     "rational_solve/lower/rational_d7/prepared",
-    "rational_solve/lower/rational_d8/adapter",
-    "rational_solve/lower/rational_d8/construct",
     "rational_solve/lower/rational_d8/prepared",
-    "rational_solve/permuted_lower/dyadic_d2/adapter",
-    "rational_solve/permuted_lower/dyadic_d2/construct",
     "rational_solve/permuted_lower/dyadic_d2/prepared",
-    "rational_solve/permuted_lower/dyadic_d3/adapter",
-    "rational_solve/permuted_lower/dyadic_d3/construct",
     "rational_solve/permuted_lower/dyadic_d3/prepared",
-    "rational_solve/permuted_lower/dyadic_d4/adapter",
-    "rational_solve/permuted_lower/dyadic_d4/construct",
     "rational_solve/permuted_lower/dyadic_d4/prepared",
-    "rational_solve/permuted_lower/dyadic_d5/adapter",
-    "rational_solve/permuted_lower/dyadic_d5/construct",
     "rational_solve/permuted_lower/dyadic_d5/prepared",
-    "rational_solve/permuted_lower/dyadic_d6/adapter",
-    "rational_solve/permuted_lower/dyadic_d6/construct",
     "rational_solve/permuted_lower/dyadic_d6/prepared",
-    "rational_solve/permuted_lower/dyadic_d7/adapter",
-    "rational_solve/permuted_lower/dyadic_d7/construct",
     "rational_solve/permuted_lower/dyadic_d7/prepared",
-    "rational_solve/permuted_lower/dyadic_d8/adapter",
-    "rational_solve/permuted_lower/dyadic_d8/construct",
     "rational_solve/permuted_lower/dyadic_d8/prepared",
-    "rational_solve/permuted_lower/rational_d2/adapter",
-    "rational_solve/permuted_lower/rational_d2/construct",
     "rational_solve/permuted_lower/rational_d2/prepared",
-    "rational_solve/permuted_lower/rational_d3/adapter",
-    "rational_solve/permuted_lower/rational_d3/construct",
     "rational_solve/permuted_lower/rational_d3/prepared",
-    "rational_solve/permuted_lower/rational_d4/adapter",
-    "rational_solve/permuted_lower/rational_d4/construct",
     "rational_solve/permuted_lower/rational_d4/prepared",
-    "rational_solve/permuted_lower/rational_d5/adapter",
-    "rational_solve/permuted_lower/rational_d5/construct",
     "rational_solve/permuted_lower/rational_d5/prepared",
-    "rational_solve/permuted_lower/rational_d6/adapter",
-    "rational_solve/permuted_lower/rational_d6/construct",
     "rational_solve/permuted_lower/rational_d6/prepared",
-    "rational_solve/permuted_lower/rational_d7/adapter",
-    "rational_solve/permuted_lower/rational_d7/construct",
     "rational_solve/permuted_lower/rational_d7/prepared",
-    "rational_solve/permuted_lower/rational_d8/adapter",
-    "rational_solve/permuted_lower/rational_d8/construct",
     "rational_solve/permuted_lower/rational_d8/prepared",
-    "rational_solve/permuted_upper/dyadic_d2/adapter",
-    "rational_solve/permuted_upper/dyadic_d2/construct",
     "rational_solve/permuted_upper/dyadic_d2/prepared",
-    "rational_solve/permuted_upper/dyadic_d3/adapter",
-    "rational_solve/permuted_upper/dyadic_d3/construct",
     "rational_solve/permuted_upper/dyadic_d3/prepared",
-    "rational_solve/permuted_upper/dyadic_d4/adapter",
-    "rational_solve/permuted_upper/dyadic_d4/construct",
     "rational_solve/permuted_upper/dyadic_d4/prepared",
-    "rational_solve/permuted_upper/dyadic_d5/adapter",
-    "rational_solve/permuted_upper/dyadic_d5/construct",
     "rational_solve/permuted_upper/dyadic_d5/prepared",
-    "rational_solve/permuted_upper/dyadic_d6/adapter",
-    "rational_solve/permuted_upper/dyadic_d6/construct",
     "rational_solve/permuted_upper/dyadic_d6/prepared",
-    "rational_solve/permuted_upper/dyadic_d7/adapter",
-    "rational_solve/permuted_upper/dyadic_d7/construct",
     "rational_solve/permuted_upper/dyadic_d7/prepared",
-    "rational_solve/permuted_upper/dyadic_d8/adapter",
-    "rational_solve/permuted_upper/dyadic_d8/construct",
     "rational_solve/permuted_upper/dyadic_d8/prepared",
-    "rational_solve/permuted_upper/rational_d2/adapter",
-    "rational_solve/permuted_upper/rational_d2/construct",
     "rational_solve/permuted_upper/rational_d2/prepared",
-    "rational_solve/permuted_upper/rational_d3/adapter",
-    "rational_solve/permuted_upper/rational_d3/construct",
     "rational_solve/permuted_upper/rational_d3/prepared",
-    "rational_solve/permuted_upper/rational_d4/adapter",
-    "rational_solve/permuted_upper/rational_d4/construct",
     "rational_solve/permuted_upper/rational_d4/prepared",
-    "rational_solve/permuted_upper/rational_d5/adapter",
-    "rational_solve/permuted_upper/rational_d5/construct",
     "rational_solve/permuted_upper/rational_d5/prepared",
-    "rational_solve/permuted_upper/rational_d6/adapter",
-    "rational_solve/permuted_upper/rational_d6/construct",
     "rational_solve/permuted_upper/rational_d6/prepared",
-    "rational_solve/permuted_upper/rational_d7/adapter",
-    "rational_solve/permuted_upper/rational_d7/construct",
     "rational_solve/permuted_upper/rational_d7/prepared",
-    "rational_solve/permuted_upper/rational_d8/adapter",
-    "rational_solve/permuted_upper/rational_d8/construct",
     "rational_solve/permuted_upper/rational_d8/prepared",
-    "rational_solve/sparse/dyadic_d2/adapter",
-    "rational_solve/sparse/dyadic_d2/construct",
     "rational_solve/sparse/dyadic_d2/prepared",
-    "rational_solve/sparse/dyadic_d3/adapter",
-    "rational_solve/sparse/dyadic_d3/construct",
     "rational_solve/sparse/dyadic_d3/prepared",
-    "rational_solve/sparse/dyadic_d4/adapter",
-    "rational_solve/sparse/dyadic_d4/construct",
     "rational_solve/sparse/dyadic_d4/prepared",
-    "rational_solve/sparse/dyadic_d5/adapter",
-    "rational_solve/sparse/dyadic_d5/construct",
     "rational_solve/sparse/dyadic_d5/prepared",
-    "rational_solve/sparse/dyadic_d6/adapter",
-    "rational_solve/sparse/dyadic_d6/construct",
     "rational_solve/sparse/dyadic_d6/prepared",
-    "rational_solve/sparse/dyadic_d7/adapter",
-    "rational_solve/sparse/dyadic_d7/construct",
     "rational_solve/sparse/dyadic_d7/prepared",
-    "rational_solve/sparse/dyadic_d8/adapter",
-    "rational_solve/sparse/dyadic_d8/construct",
     "rational_solve/sparse/dyadic_d8/prepared",
-    "rational_solve/sparse/rational_d2/adapter",
-    "rational_solve/sparse/rational_d2/construct",
     "rational_solve/sparse/rational_d2/prepared",
-    "rational_solve/sparse/rational_d3/adapter",
-    "rational_solve/sparse/rational_d3/construct",
     "rational_solve/sparse/rational_d3/prepared",
-    "rational_solve/sparse/rational_d4/adapter",
-    "rational_solve/sparse/rational_d4/construct",
     "rational_solve/sparse/rational_d4/prepared",
-    "rational_solve/sparse/rational_d5/adapter",
-    "rational_solve/sparse/rational_d5/construct",
     "rational_solve/sparse/rational_d5/prepared",
-    "rational_solve/sparse/rational_d6/adapter",
-    "rational_solve/sparse/rational_d6/construct",
     "rational_solve/sparse/rational_d6/prepared",
-    "rational_solve/sparse/rational_d7/adapter",
-    "rational_solve/sparse/rational_d7/construct",
     "rational_solve/sparse/rational_d7/prepared",
-    "rational_solve/sparse/rational_d8/adapter",
-    "rational_solve/sparse/rational_d8/construct",
     "rational_solve/sparse/rational_d8/prepared",
-    "rational_solve/upper/dyadic_d2/adapter",
-    "rational_solve/upper/dyadic_d2/construct",
     "rational_solve/upper/dyadic_d2/prepared",
-    "rational_solve/upper/dyadic_d3/adapter",
-    "rational_solve/upper/dyadic_d3/construct",
     "rational_solve/upper/dyadic_d3/prepared",
-    "rational_solve/upper/dyadic_d4/adapter",
-    "rational_solve/upper/dyadic_d4/construct",
     "rational_solve/upper/dyadic_d4/prepared",
-    "rational_solve/upper/dyadic_d5/adapter",
-    "rational_solve/upper/dyadic_d5/construct",
     "rational_solve/upper/dyadic_d5/prepared",
-    "rational_solve/upper/dyadic_d6/adapter",
-    "rational_solve/upper/dyadic_d6/construct",
     "rational_solve/upper/dyadic_d6/prepared",
-    "rational_solve/upper/dyadic_d7/adapter",
-    "rational_solve/upper/dyadic_d7/construct",
     "rational_solve/upper/dyadic_d7/prepared",
-    "rational_solve/upper/dyadic_d8/adapter",
-    "rational_solve/upper/dyadic_d8/construct",
     "rational_solve/upper/dyadic_d8/prepared",
-    "rational_solve/upper/rational_d2/adapter",
-    "rational_solve/upper/rational_d2/construct",
     "rational_solve/upper/rational_d2/prepared",
-    "rational_solve/upper/rational_d3/adapter",
-    "rational_solve/upper/rational_d3/construct",
     "rational_solve/upper/rational_d3/prepared",
-    "rational_solve/upper/rational_d4/adapter",
-    "rational_solve/upper/rational_d4/construct",
     "rational_solve/upper/rational_d4/prepared",
-    "rational_solve/upper/rational_d5/adapter",
-    "rational_solve/upper/rational_d5/construct",
     "rational_solve/upper/rational_d5/prepared",
-    "rational_solve/upper/rational_d6/adapter",
-    "rational_solve/upper/rational_d6/construct",
     "rational_solve/upper/rational_d6/prepared",
-    "rational_solve/upper/rational_d7/adapter",
-    "rational_solve/upper/rational_d7/construct",
     "rational_solve/upper/rational_d7/prepared",
-    "rational_solve/upper/rational_d8/adapter",
-    "rational_solve/upper/rational_d8/construct",
     "rational_solve/upper/rational_d8/prepared",
 ]
 raw-files = [ "benchmark.json", "estimates.json", "sample.json", "tukey.json" ]
@@ -1491,6 +1179,7 @@ unit = "ns"
 "polynomial/coincident_lifted/order6/determinant" = "polynomial_coincident_lifted_order6/determinant"
 "polynomial/coincident_lifted/order7/determinant" = "polynomial_coincident_lifted_order7/determinant"
 "polynomial/coincident_lifted/order8/determinant" = "polynomial_coincident_lifted_order8/determinant"
+"polynomial/from_terms" = "polynomial/from_terms"
 "rational_dot/cancellation/d14/prepared" = "rational_dot_cancellation_d14/prepared"
 "rational_dot/cancellation/d14/slice" = "rational_dot_cancellation_d14/slice"
 "rational_dot/cancellation/d2/prepared" = "rational_dot_cancellation_d2/prepared"
@@ -1548,183 +1237,79 @@ unit = "ns"
 "angle_d3/dense/borrowed_slice" = "angle_d3_dense/borrowed_slice"
 "angle_d3/dense/construct_then_angle" = "angle_d3_dense/construct_then_angle"
 "angle_d3/dense/prepared_vector" = "angle_d3_dense/prepared_vector"
-"angle_d3/dense_antipodal/borrowed_slice" = "angle_d3_dense_antipodal/borrowed_slice"
-"angle_d3/dense_antipodal/construct_then_angle" = "angle_d3_dense_antipodal/construct_then_angle"
 "angle_d3/dense_antipodal/prepared_vector" = "angle_d3_dense_antipodal/prepared_vector"
-"angle_d3/dense_identical/borrowed_slice" = "angle_d3_dense_identical/borrowed_slice"
-"angle_d3/dense_identical/construct_then_angle" = "angle_d3_dense_identical/construct_then_angle"
 "angle_d3/dense_identical/prepared_vector" = "angle_d3_dense_identical/prepared_vector"
-"angle_d3/dense_varied/borrowed_slice" = "angle_d3_dense_varied/borrowed_slice"
-"angle_d3/dense_varied/construct_then_angle" = "angle_d3_dense_varied/construct_then_angle"
 "angle_d3/dense_varied/prepared_vector" = "angle_d3_dense_varied/prepared_vector"
-"angle_d3/maximum_small_angle/borrowed_slice" = "angle_d3_maximum_small_angle/borrowed_slice"
-"angle_d3/maximum_small_angle/construct_then_angle" = "angle_d3_maximum_small_angle/construct_then_angle"
 "angle_d3/maximum_small_angle/prepared_vector" = "angle_d3_maximum_small_angle/prepared_vector"
-"angle_d3/mixed_scale/borrowed_slice" = "angle_d3_mixed_scale/borrowed_slice"
-"angle_d3/mixed_scale/construct_then_angle" = "angle_d3_mixed_scale/construct_then_angle"
 "angle_d3/mixed_scale/prepared_vector" = "angle_d3_mixed_scale/prepared_vector"
-"angle_d3/near_antipodal/borrowed_slice" = "angle_d3_near_antipodal/borrowed_slice"
-"angle_d3/near_antipodal/construct_then_angle" = "angle_d3_near_antipodal/construct_then_angle"
 "angle_d3/near_antipodal/prepared_vector" = "angle_d3_near_antipodal/prepared_vector"
-"angle_d3/near_parallel/borrowed_slice" = "angle_d3_near_parallel/borrowed_slice"
-"angle_d3/near_parallel/construct_then_angle" = "angle_d3_near_parallel/construct_then_angle"
 "angle_d3/near_parallel/prepared_vector" = "angle_d3_near_parallel/prepared_vector"
-"angle_d3/sparse_adjacent/borrowed_slice" = "angle_d3_sparse_adjacent/borrowed_slice"
-"angle_d3/sparse_adjacent/construct_then_angle" = "angle_d3_sparse_adjacent/construct_then_angle"
 "angle_d3/sparse_adjacent/prepared_vector" = "angle_d3_sparse_adjacent/prepared_vector"
-"angle_d3/sparse_alternating/borrowed_slice" = "angle_d3_sparse_alternating/borrowed_slice"
-"angle_d3/sparse_alternating/construct_then_angle" = "angle_d3_sparse_alternating/construct_then_angle"
 "angle_d3/sparse_alternating/prepared_vector" = "angle_d3_sparse_alternating/prepared_vector"
-"angle_d3/sparse_antipodal/borrowed_slice" = "angle_d3_sparse_antipodal/borrowed_slice"
-"angle_d3/sparse_antipodal/construct_then_angle" = "angle_d3_sparse_antipodal/construct_then_angle"
 "angle_d3/sparse_antipodal/prepared_vector" = "angle_d3_sparse_antipodal/prepared_vector"
-"angle_d3/sparse_identical/borrowed_slice" = "angle_d3_sparse_identical/borrowed_slice"
-"angle_d3/sparse_identical/construct_then_angle" = "angle_d3_sparse_identical/construct_then_angle"
 "angle_d3/sparse_identical/prepared_vector" = "angle_d3_sparse_identical/prepared_vector"
 "angle_d3/subnormal/borrowed_slice" = "angle_d3_subnormal/borrowed_slice"
 "angle_d3/subnormal/construct_then_angle" = "angle_d3_subnormal/construct_then_angle"
 "angle_d3/subnormal/prepared_vector" = "angle_d3_subnormal/prepared_vector"
-"angle_d3/subnormal_axes/borrowed_slice" = "angle_d3_subnormal_axes/borrowed_slice"
-"angle_d3/subnormal_axes/construct_then_angle" = "angle_d3_subnormal_axes/construct_then_angle"
 "angle_d3/subnormal_axes/prepared_vector" = "angle_d3_subnormal_axes/prepared_vector"
 "angle_d4/dense/borrowed_slice" = "angle_d4_dense/borrowed_slice"
 "angle_d4/dense/construct_then_angle" = "angle_d4_dense/construct_then_angle"
 "angle_d4/dense/prepared_vector" = "angle_d4_dense/prepared_vector"
-"angle_d4/dense_antipodal/borrowed_slice" = "angle_d4_dense_antipodal/borrowed_slice"
-"angle_d4/dense_antipodal/construct_then_angle" = "angle_d4_dense_antipodal/construct_then_angle"
 "angle_d4/dense_antipodal/prepared_vector" = "angle_d4_dense_antipodal/prepared_vector"
-"angle_d4/dense_identical/borrowed_slice" = "angle_d4_dense_identical/borrowed_slice"
-"angle_d4/dense_identical/construct_then_angle" = "angle_d4_dense_identical/construct_then_angle"
 "angle_d4/dense_identical/prepared_vector" = "angle_d4_dense_identical/prepared_vector"
-"angle_d4/dense_varied/borrowed_slice" = "angle_d4_dense_varied/borrowed_slice"
-"angle_d4/dense_varied/construct_then_angle" = "angle_d4_dense_varied/construct_then_angle"
 "angle_d4/dense_varied/prepared_vector" = "angle_d4_dense_varied/prepared_vector"
-"angle_d4/maximum_small_angle/borrowed_slice" = "angle_d4_maximum_small_angle/borrowed_slice"
-"angle_d4/maximum_small_angle/construct_then_angle" = "angle_d4_maximum_small_angle/construct_then_angle"
 "angle_d4/maximum_small_angle/prepared_vector" = "angle_d4_maximum_small_angle/prepared_vector"
-"angle_d4/mixed_scale/borrowed_slice" = "angle_d4_mixed_scale/borrowed_slice"
-"angle_d4/mixed_scale/construct_then_angle" = "angle_d4_mixed_scale/construct_then_angle"
 "angle_d4/mixed_scale/prepared_vector" = "angle_d4_mixed_scale/prepared_vector"
-"angle_d4/near_antipodal/borrowed_slice" = "angle_d4_near_antipodal/borrowed_slice"
-"angle_d4/near_antipodal/construct_then_angle" = "angle_d4_near_antipodal/construct_then_angle"
 "angle_d4/near_antipodal/prepared_vector" = "angle_d4_near_antipodal/prepared_vector"
-"angle_d4/near_parallel/borrowed_slice" = "angle_d4_near_parallel/borrowed_slice"
-"angle_d4/near_parallel/construct_then_angle" = "angle_d4_near_parallel/construct_then_angle"
 "angle_d4/near_parallel/prepared_vector" = "angle_d4_near_parallel/prepared_vector"
-"angle_d4/sparse_adjacent/borrowed_slice" = "angle_d4_sparse_adjacent/borrowed_slice"
-"angle_d4/sparse_adjacent/construct_then_angle" = "angle_d4_sparse_adjacent/construct_then_angle"
 "angle_d4/sparse_adjacent/prepared_vector" = "angle_d4_sparse_adjacent/prepared_vector"
-"angle_d4/sparse_alternating/borrowed_slice" = "angle_d4_sparse_alternating/borrowed_slice"
-"angle_d4/sparse_alternating/construct_then_angle" = "angle_d4_sparse_alternating/construct_then_angle"
 "angle_d4/sparse_alternating/prepared_vector" = "angle_d4_sparse_alternating/prepared_vector"
-"angle_d4/sparse_antipodal/borrowed_slice" = "angle_d4_sparse_antipodal/borrowed_slice"
-"angle_d4/sparse_antipodal/construct_then_angle" = "angle_d4_sparse_antipodal/construct_then_angle"
 "angle_d4/sparse_antipodal/prepared_vector" = "angle_d4_sparse_antipodal/prepared_vector"
-"angle_d4/sparse_identical/borrowed_slice" = "angle_d4_sparse_identical/borrowed_slice"
-"angle_d4/sparse_identical/construct_then_angle" = "angle_d4_sparse_identical/construct_then_angle"
 "angle_d4/sparse_identical/prepared_vector" = "angle_d4_sparse_identical/prepared_vector"
 "angle_d4/subnormal/borrowed_slice" = "angle_d4_subnormal/borrowed_slice"
 "angle_d4/subnormal/construct_then_angle" = "angle_d4_subnormal/construct_then_angle"
 "angle_d4/subnormal/prepared_vector" = "angle_d4_subnormal/prepared_vector"
-"angle_d4/subnormal_axes/borrowed_slice" = "angle_d4_subnormal_axes/borrowed_slice"
-"angle_d4/subnormal_axes/construct_then_angle" = "angle_d4_subnormal_axes/construct_then_angle"
 "angle_d4/subnormal_axes/prepared_vector" = "angle_d4_subnormal_axes/prepared_vector"
 "angle_d5/dense/borrowed_slice" = "angle_d5_dense/borrowed_slice"
 "angle_d5/dense/construct_then_angle" = "angle_d5_dense/construct_then_angle"
 "angle_d5/dense/prepared_vector" = "angle_d5_dense/prepared_vector"
-"angle_d5/dense_antipodal/borrowed_slice" = "angle_d5_dense_antipodal/borrowed_slice"
-"angle_d5/dense_antipodal/construct_then_angle" = "angle_d5_dense_antipodal/construct_then_angle"
 "angle_d5/dense_antipodal/prepared_vector" = "angle_d5_dense_antipodal/prepared_vector"
-"angle_d5/dense_identical/borrowed_slice" = "angle_d5_dense_identical/borrowed_slice"
-"angle_d5/dense_identical/construct_then_angle" = "angle_d5_dense_identical/construct_then_angle"
 "angle_d5/dense_identical/prepared_vector" = "angle_d5_dense_identical/prepared_vector"
-"angle_d5/dense_varied/borrowed_slice" = "angle_d5_dense_varied/borrowed_slice"
-"angle_d5/dense_varied/construct_then_angle" = "angle_d5_dense_varied/construct_then_angle"
 "angle_d5/dense_varied/prepared_vector" = "angle_d5_dense_varied/prepared_vector"
-"angle_d5/maximum_small_angle/borrowed_slice" = "angle_d5_maximum_small_angle/borrowed_slice"
-"angle_d5/maximum_small_angle/construct_then_angle" = "angle_d5_maximum_small_angle/construct_then_angle"
 "angle_d5/maximum_small_angle/prepared_vector" = "angle_d5_maximum_small_angle/prepared_vector"
-"angle_d5/mixed_scale/borrowed_slice" = "angle_d5_mixed_scale/borrowed_slice"
-"angle_d5/mixed_scale/construct_then_angle" = "angle_d5_mixed_scale/construct_then_angle"
 "angle_d5/mixed_scale/prepared_vector" = "angle_d5_mixed_scale/prepared_vector"
-"angle_d5/near_antipodal/borrowed_slice" = "angle_d5_near_antipodal/borrowed_slice"
-"angle_d5/near_antipodal/construct_then_angle" = "angle_d5_near_antipodal/construct_then_angle"
 "angle_d5/near_antipodal/prepared_vector" = "angle_d5_near_antipodal/prepared_vector"
-"angle_d5/near_parallel/borrowed_slice" = "angle_d5_near_parallel/borrowed_slice"
-"angle_d5/near_parallel/construct_then_angle" = "angle_d5_near_parallel/construct_then_angle"
 "angle_d5/near_parallel/prepared_vector" = "angle_d5_near_parallel/prepared_vector"
-"angle_d5/sparse_adjacent/borrowed_slice" = "angle_d5_sparse_adjacent/borrowed_slice"
-"angle_d5/sparse_adjacent/construct_then_angle" = "angle_d5_sparse_adjacent/construct_then_angle"
 "angle_d5/sparse_adjacent/prepared_vector" = "angle_d5_sparse_adjacent/prepared_vector"
-"angle_d5/sparse_alternating/borrowed_slice" = "angle_d5_sparse_alternating/borrowed_slice"
-"angle_d5/sparse_alternating/construct_then_angle" = "angle_d5_sparse_alternating/construct_then_angle"
 "angle_d5/sparse_alternating/prepared_vector" = "angle_d5_sparse_alternating/prepared_vector"
-"angle_d5/sparse_antipodal/borrowed_slice" = "angle_d5_sparse_antipodal/borrowed_slice"
-"angle_d5/sparse_antipodal/construct_then_angle" = "angle_d5_sparse_antipodal/construct_then_angle"
 "angle_d5/sparse_antipodal/prepared_vector" = "angle_d5_sparse_antipodal/prepared_vector"
-"angle_d5/sparse_identical/borrowed_slice" = "angle_d5_sparse_identical/borrowed_slice"
-"angle_d5/sparse_identical/construct_then_angle" = "angle_d5_sparse_identical/construct_then_angle"
 "angle_d5/sparse_identical/prepared_vector" = "angle_d5_sparse_identical/prepared_vector"
 "angle_d5/subnormal/borrowed_slice" = "angle_d5_subnormal/borrowed_slice"
 "angle_d5/subnormal/construct_then_angle" = "angle_d5_subnormal/construct_then_angle"
 "angle_d5/subnormal/prepared_vector" = "angle_d5_subnormal/prepared_vector"
-"angle_d5/subnormal_axes/borrowed_slice" = "angle_d5_subnormal_axes/borrowed_slice"
-"angle_d5/subnormal_axes/construct_then_angle" = "angle_d5_subnormal_axes/construct_then_angle"
 "angle_d5/subnormal_axes/prepared_vector" = "angle_d5_subnormal_axes/prepared_vector"
 "angle_d6/dense/borrowed_slice" = "angle_d6_dense/borrowed_slice"
 "angle_d6/dense/construct_then_angle" = "angle_d6_dense/construct_then_angle"
 "angle_d6/dense/prepared_vector" = "angle_d6_dense/prepared_vector"
-"angle_d6/dense_antipodal/borrowed_slice" = "angle_d6_dense_antipodal/borrowed_slice"
-"angle_d6/dense_antipodal/construct_then_angle" = "angle_d6_dense_antipodal/construct_then_angle"
 "angle_d6/dense_antipodal/prepared_vector" = "angle_d6_dense_antipodal/prepared_vector"
-"angle_d6/dense_identical/borrowed_slice" = "angle_d6_dense_identical/borrowed_slice"
-"angle_d6/dense_identical/construct_then_angle" = "angle_d6_dense_identical/construct_then_angle"
 "angle_d6/dense_identical/prepared_vector" = "angle_d6_dense_identical/prepared_vector"
-"angle_d6/dense_varied/borrowed_slice" = "angle_d6_dense_varied/borrowed_slice"
-"angle_d6/dense_varied/construct_then_angle" = "angle_d6_dense_varied/construct_then_angle"
 "angle_d6/dense_varied/prepared_vector" = "angle_d6_dense_varied/prepared_vector"
-"angle_d6/maximum_small_angle/borrowed_slice" = "angle_d6_maximum_small_angle/borrowed_slice"
-"angle_d6/maximum_small_angle/construct_then_angle" = "angle_d6_maximum_small_angle/construct_then_angle"
 "angle_d6/maximum_small_angle/prepared_vector" = "angle_d6_maximum_small_angle/prepared_vector"
-"angle_d6/mixed_scale/borrowed_slice" = "angle_d6_mixed_scale/borrowed_slice"
-"angle_d6/mixed_scale/construct_then_angle" = "angle_d6_mixed_scale/construct_then_angle"
 "angle_d6/mixed_scale/prepared_vector" = "angle_d6_mixed_scale/prepared_vector"
-"angle_d6/near_antipodal/borrowed_slice" = "angle_d6_near_antipodal/borrowed_slice"
-"angle_d6/near_antipodal/construct_then_angle" = "angle_d6_near_antipodal/construct_then_angle"
 "angle_d6/near_antipodal/prepared_vector" = "angle_d6_near_antipodal/prepared_vector"
-"angle_d6/near_parallel/borrowed_slice" = "angle_d6_near_parallel/borrowed_slice"
-"angle_d6/near_parallel/construct_then_angle" = "angle_d6_near_parallel/construct_then_angle"
 "angle_d6/near_parallel/prepared_vector" = "angle_d6_near_parallel/prepared_vector"
-"angle_d6/sparse_adjacent/borrowed_slice" = "angle_d6_sparse_adjacent/borrowed_slice"
-"angle_d6/sparse_adjacent/construct_then_angle" = "angle_d6_sparse_adjacent/construct_then_angle"
 "angle_d6/sparse_adjacent/prepared_vector" = "angle_d6_sparse_adjacent/prepared_vector"
-"angle_d6/sparse_alternating/borrowed_slice" = "angle_d6_sparse_alternating/borrowed_slice"
-"angle_d6/sparse_alternating/construct_then_angle" = "angle_d6_sparse_alternating/construct_then_angle"
 "angle_d6/sparse_alternating/prepared_vector" = "angle_d6_sparse_alternating/prepared_vector"
-"angle_d6/sparse_antipodal/borrowed_slice" = "angle_d6_sparse_antipodal/borrowed_slice"
-"angle_d6/sparse_antipodal/construct_then_angle" = "angle_d6_sparse_antipodal/construct_then_angle"
 "angle_d6/sparse_antipodal/prepared_vector" = "angle_d6_sparse_antipodal/prepared_vector"
-"angle_d6/sparse_identical/borrowed_slice" = "angle_d6_sparse_identical/borrowed_slice"
-"angle_d6/sparse_identical/construct_then_angle" = "angle_d6_sparse_identical/construct_then_angle"
 "angle_d6/sparse_identical/prepared_vector" = "angle_d6_sparse_identical/prepared_vector"
 "angle_d6/subnormal/borrowed_slice" = "angle_d6_subnormal/borrowed_slice"
 "angle_d6/subnormal/construct_then_angle" = "angle_d6_subnormal/construct_then_angle"
 "angle_d6/subnormal/prepared_vector" = "angle_d6_subnormal/prepared_vector"
-"angle_d6/subnormal_axes/borrowed_slice" = "angle_d6_subnormal_axes/borrowed_slice"
-"angle_d6/subnormal_axes/construct_then_angle" = "angle_d6_subnormal_axes/construct_then_angle"
 "angle_d6/subnormal_axes/prepared_vector" = "angle_d6_subnormal_axes/prepared_vector"
-"canonical_conversion_below_overflow_d2/rounded_array" = "canonical_conversion_below_overflow_d2/rounded_array"
-"canonical_conversion_below_overflow_d2/rounded_result" = "canonical_conversion_below_overflow_d2/rounded_result"
-"canonical_conversion_below_overflow_d2/strict_array" = "canonical_conversion_below_overflow_d2/strict_array"
-"canonical_conversion_below_overflow_d2/strict_result" = "canonical_conversion_below_overflow_d2/strict_result"
 "canonical_conversion_below_overflow_d3/rounded_array" = "canonical_conversion_below_overflow_d3/rounded_array"
 "canonical_conversion_below_overflow_d3/rounded_result" = "canonical_conversion_below_overflow_d3/rounded_result"
 "canonical_conversion_below_overflow_d3/strict_array" = "canonical_conversion_below_overflow_d3/strict_array"
 "canonical_conversion_below_overflow_d3/strict_result" = "canonical_conversion_below_overflow_d3/strict_result"
-"canonical_conversion_below_overflow_d4/rounded_array" = "canonical_conversion_below_overflow_d4/rounded_array"
-"canonical_conversion_below_overflow_d4/rounded_result" = "canonical_conversion_below_overflow_d4/rounded_result"
-"canonical_conversion_below_overflow_d4/strict_array" = "canonical_conversion_below_overflow_d4/strict_array"
-"canonical_conversion_below_overflow_d4/strict_result" = "canonical_conversion_below_overflow_d4/strict_result"
 "canonical_conversion_below_overflow_d5/rounded_array" = "canonical_conversion_below_overflow_d5/rounded_array"
 "canonical_conversion_below_overflow_d5/rounded_result" = "canonical_conversion_below_overflow_d5/rounded_result"
 "canonical_conversion_below_overflow_d5/strict_array" = "canonical_conversion_below_overflow_d5/strict_array"
@@ -1745,34 +1330,18 @@ unit = "ns"
 "canonical_conversion_dyadic_d5/rounded_result" = "canonical_conversion_dyadic_d5/rounded_result"
 "canonical_conversion_dyadic_d5/strict_array" = "canonical_conversion_dyadic_d5/strict_array"
 "canonical_conversion_dyadic_d5/strict_result" = "canonical_conversion_dyadic_d5/strict_result"
-"canonical_conversion_min_subnormal_d2/rounded_array" = "canonical_conversion_min_subnormal_d2/rounded_array"
-"canonical_conversion_min_subnormal_d2/rounded_result" = "canonical_conversion_min_subnormal_d2/rounded_result"
-"canonical_conversion_min_subnormal_d2/strict_array" = "canonical_conversion_min_subnormal_d2/strict_array"
-"canonical_conversion_min_subnormal_d2/strict_result" = "canonical_conversion_min_subnormal_d2/strict_result"
 "canonical_conversion_min_subnormal_d3/rounded_array" = "canonical_conversion_min_subnormal_d3/rounded_array"
 "canonical_conversion_min_subnormal_d3/rounded_result" = "canonical_conversion_min_subnormal_d3/rounded_result"
 "canonical_conversion_min_subnormal_d3/strict_array" = "canonical_conversion_min_subnormal_d3/strict_array"
 "canonical_conversion_min_subnormal_d3/strict_result" = "canonical_conversion_min_subnormal_d3/strict_result"
-"canonical_conversion_min_subnormal_d4/rounded_array" = "canonical_conversion_min_subnormal_d4/rounded_array"
-"canonical_conversion_min_subnormal_d4/rounded_result" = "canonical_conversion_min_subnormal_d4/rounded_result"
-"canonical_conversion_min_subnormal_d4/strict_array" = "canonical_conversion_min_subnormal_d4/strict_array"
-"canonical_conversion_min_subnormal_d4/strict_result" = "canonical_conversion_min_subnormal_d4/strict_result"
 "canonical_conversion_min_subnormal_d5/rounded_array" = "canonical_conversion_min_subnormal_d5/rounded_array"
 "canonical_conversion_min_subnormal_d5/rounded_result" = "canonical_conversion_min_subnormal_d5/rounded_result"
 "canonical_conversion_min_subnormal_d5/strict_array" = "canonical_conversion_min_subnormal_d5/strict_array"
 "canonical_conversion_min_subnormal_d5/strict_result" = "canonical_conversion_min_subnormal_d5/strict_result"
-"canonical_conversion_negative_underflow_d2/rounded_array" = "canonical_conversion_negative_underflow_d2/rounded_array"
-"canonical_conversion_negative_underflow_d2/rounded_result" = "canonical_conversion_negative_underflow_d2/rounded_result"
-"canonical_conversion_negative_underflow_d2/strict_array" = "canonical_conversion_negative_underflow_d2/strict_array"
-"canonical_conversion_negative_underflow_d2/strict_result" = "canonical_conversion_negative_underflow_d2/strict_result"
 "canonical_conversion_negative_underflow_d3/rounded_array" = "canonical_conversion_negative_underflow_d3/rounded_array"
 "canonical_conversion_negative_underflow_d3/rounded_result" = "canonical_conversion_negative_underflow_d3/rounded_result"
 "canonical_conversion_negative_underflow_d3/strict_array" = "canonical_conversion_negative_underflow_d3/strict_array"
 "canonical_conversion_negative_underflow_d3/strict_result" = "canonical_conversion_negative_underflow_d3/strict_result"
-"canonical_conversion_negative_underflow_d4/rounded_array" = "canonical_conversion_negative_underflow_d4/rounded_array"
-"canonical_conversion_negative_underflow_d4/rounded_result" = "canonical_conversion_negative_underflow_d4/rounded_result"
-"canonical_conversion_negative_underflow_d4/strict_array" = "canonical_conversion_negative_underflow_d4/strict_array"
-"canonical_conversion_negative_underflow_d4/strict_result" = "canonical_conversion_negative_underflow_d4/strict_result"
 "canonical_conversion_negative_underflow_d5/rounded_array" = "canonical_conversion_negative_underflow_d5/rounded_array"
 "canonical_conversion_negative_underflow_d5/rounded_result" = "canonical_conversion_negative_underflow_d5/rounded_result"
 "canonical_conversion_negative_underflow_d5/strict_array" = "canonical_conversion_negative_underflow_d5/strict_array"
@@ -1793,50 +1362,26 @@ unit = "ns"
 "canonical_conversion_non_dyadic_d5/rounded_result" = "canonical_conversion_non_dyadic_d5/rounded_result"
 "canonical_conversion_non_dyadic_d5/strict_array" = "canonical_conversion_non_dyadic_d5/strict_array"
 "canonical_conversion_non_dyadic_d5/strict_result" = "canonical_conversion_non_dyadic_d5/strict_result"
-"canonical_conversion_overflow_midpoint_d2/rounded_array" = "canonical_conversion_overflow_midpoint_d2/rounded_array"
-"canonical_conversion_overflow_midpoint_d2/rounded_result" = "canonical_conversion_overflow_midpoint_d2/rounded_result"
-"canonical_conversion_overflow_midpoint_d2/strict_array" = "canonical_conversion_overflow_midpoint_d2/strict_array"
-"canonical_conversion_overflow_midpoint_d2/strict_result" = "canonical_conversion_overflow_midpoint_d2/strict_result"
 "canonical_conversion_overflow_midpoint_d3/rounded_array" = "canonical_conversion_overflow_midpoint_d3/rounded_array"
 "canonical_conversion_overflow_midpoint_d3/rounded_result" = "canonical_conversion_overflow_midpoint_d3/rounded_result"
 "canonical_conversion_overflow_midpoint_d3/strict_array" = "canonical_conversion_overflow_midpoint_d3/strict_array"
 "canonical_conversion_overflow_midpoint_d3/strict_result" = "canonical_conversion_overflow_midpoint_d3/strict_result"
-"canonical_conversion_overflow_midpoint_d4/rounded_array" = "canonical_conversion_overflow_midpoint_d4/rounded_array"
-"canonical_conversion_overflow_midpoint_d4/rounded_result" = "canonical_conversion_overflow_midpoint_d4/rounded_result"
-"canonical_conversion_overflow_midpoint_d4/strict_array" = "canonical_conversion_overflow_midpoint_d4/strict_array"
-"canonical_conversion_overflow_midpoint_d4/strict_result" = "canonical_conversion_overflow_midpoint_d4/strict_result"
 "canonical_conversion_overflow_midpoint_d5/rounded_array" = "canonical_conversion_overflow_midpoint_d5/rounded_array"
 "canonical_conversion_overflow_midpoint_d5/rounded_result" = "canonical_conversion_overflow_midpoint_d5/rounded_result"
 "canonical_conversion_overflow_midpoint_d5/strict_array" = "canonical_conversion_overflow_midpoint_d5/strict_array"
 "canonical_conversion_overflow_midpoint_d5/strict_result" = "canonical_conversion_overflow_midpoint_d5/strict_result"
-"canonical_conversion_wide1024_d2/rounded_array" = "canonical_conversion_wide1024_d2/rounded_array"
-"canonical_conversion_wide1024_d2/rounded_result" = "canonical_conversion_wide1024_d2/rounded_result"
-"canonical_conversion_wide1024_d2/strict_array" = "canonical_conversion_wide1024_d2/strict_array"
-"canonical_conversion_wide1024_d2/strict_result" = "canonical_conversion_wide1024_d2/strict_result"
 "canonical_conversion_wide1024_d3/rounded_array" = "canonical_conversion_wide1024_d3/rounded_array"
 "canonical_conversion_wide1024_d3/rounded_result" = "canonical_conversion_wide1024_d3/rounded_result"
 "canonical_conversion_wide1024_d3/strict_array" = "canonical_conversion_wide1024_d3/strict_array"
 "canonical_conversion_wide1024_d3/strict_result" = "canonical_conversion_wide1024_d3/strict_result"
-"canonical_conversion_wide1024_d4/rounded_array" = "canonical_conversion_wide1024_d4/rounded_array"
-"canonical_conversion_wide1024_d4/rounded_result" = "canonical_conversion_wide1024_d4/rounded_result"
-"canonical_conversion_wide1024_d4/strict_array" = "canonical_conversion_wide1024_d4/strict_array"
-"canonical_conversion_wide1024_d4/strict_result" = "canonical_conversion_wide1024_d4/strict_result"
 "canonical_conversion_wide1024_d5/rounded_array" = "canonical_conversion_wide1024_d5/rounded_array"
 "canonical_conversion_wide1024_d5/rounded_result" = "canonical_conversion_wide1024_d5/rounded_result"
 "canonical_conversion_wide1024_d5/strict_array" = "canonical_conversion_wide1024_d5/strict_array"
 "canonical_conversion_wide1024_d5/strict_result" = "canonical_conversion_wide1024_d5/strict_result"
-"canonical_conversion_wide256_d2/rounded_array" = "canonical_conversion_wide256_d2/rounded_array"
-"canonical_conversion_wide256_d2/rounded_result" = "canonical_conversion_wide256_d2/rounded_result"
-"canonical_conversion_wide256_d2/strict_array" = "canonical_conversion_wide256_d2/strict_array"
-"canonical_conversion_wide256_d2/strict_result" = "canonical_conversion_wide256_d2/strict_result"
 "canonical_conversion_wide256_d3/rounded_array" = "canonical_conversion_wide256_d3/rounded_array"
 "canonical_conversion_wide256_d3/rounded_result" = "canonical_conversion_wide256_d3/rounded_result"
 "canonical_conversion_wide256_d3/strict_array" = "canonical_conversion_wide256_d3/strict_array"
 "canonical_conversion_wide256_d3/strict_result" = "canonical_conversion_wide256_d3/strict_result"
-"canonical_conversion_wide256_d4/rounded_array" = "canonical_conversion_wide256_d4/rounded_array"
-"canonical_conversion_wide256_d4/rounded_result" = "canonical_conversion_wide256_d4/rounded_result"
-"canonical_conversion_wide256_d4/strict_array" = "canonical_conversion_wide256_d4/strict_array"
-"canonical_conversion_wide256_d4/strict_result" = "canonical_conversion_wide256_d4/strict_result"
 "canonical_conversion_wide256_d5/rounded_array" = "canonical_conversion_wide256_d5/rounded_array"
 "canonical_conversion_wide256_d5/rounded_result" = "canonical_conversion_wide256_d5/rounded_result"
 "canonical_conversion_wide256_d5/strict_array" = "canonical_conversion_wide256_d5/strict_array"
@@ -2220,6 +1765,9 @@ unit = "ns"
 "linear_form_d3_prepared/underflow/difference_endpoints" = "linear_form_d3_prepared/underflow_difference_endpoints"
 "linear_form_d3_prepared/underflow/dot" = "linear_form_d3_prepared/underflow_dot"
 "linear_form_d3_prepared/underflow/dot_endpoints" = "linear_form_d3_prepared/underflow_dot_endpoints"
+"linear_form_d4/decision_above" = "linear_form_d4/decision_above"
+"linear_form_d4/decision_below" = "linear_form_d4/decision_below"
+"linear_form_d4/decision_overlap" = "linear_form_d4/decision_overlap"
 "linear_form_d4/dot_bounded_inconclusive" = "linear_form_d4/dot_bounded_inconclusive"
 "linear_form_d4/dot_bounded_well_separated" = "linear_form_d4/dot_bounded_well_separated"
 "linear_form_d4/dot_difference_bounded_inconclusive" = "linear_form_d4/dot_difference_bounded_inconclusive"
@@ -2484,20 +2032,12 @@ unit = "ns"
 "rational_solve/dense/dyadic_d2/adapter" = "rational_solve_dense_dyadic_d2/adapter"
 "rational_solve/dense/dyadic_d2/construct" = "rational_solve_dense_dyadic_d2/construct"
 "rational_solve/dense/dyadic_d2/prepared" = "rational_solve_dense_dyadic_d2/prepared"
-"rational_solve/dense/dyadic_d3/adapter" = "rational_solve_dense_dyadic_d3/adapter"
-"rational_solve/dense/dyadic_d3/construct" = "rational_solve_dense_dyadic_d3/construct"
 "rational_solve/dense/dyadic_d3/prepared" = "rational_solve_dense_dyadic_d3/prepared"
 "rational_solve/dense/dyadic_d4/adapter" = "rational_solve_dense_dyadic_d4/adapter"
 "rational_solve/dense/dyadic_d4/construct" = "rational_solve_dense_dyadic_d4/construct"
 "rational_solve/dense/dyadic_d4/prepared" = "rational_solve_dense_dyadic_d4/prepared"
-"rational_solve/dense/dyadic_d5/adapter" = "rational_solve_dense_dyadic_d5/adapter"
-"rational_solve/dense/dyadic_d5/construct" = "rational_solve_dense_dyadic_d5/construct"
 "rational_solve/dense/dyadic_d5/prepared" = "rational_solve_dense_dyadic_d5/prepared"
-"rational_solve/dense/dyadic_d6/adapter" = "rational_solve_dense_dyadic_d6/adapter"
-"rational_solve/dense/dyadic_d6/construct" = "rational_solve_dense_dyadic_d6/construct"
 "rational_solve/dense/dyadic_d6/prepared" = "rational_solve_dense_dyadic_d6/prepared"
-"rational_solve/dense/dyadic_d7/adapter" = "rational_solve_dense_dyadic_d7/adapter"
-"rational_solve/dense/dyadic_d7/construct" = "rational_solve_dense_dyadic_d7/construct"
 "rational_solve/dense/dyadic_d7/prepared" = "rational_solve_dense_dyadic_d7/prepared"
 "rational_solve/dense/dyadic_d8/adapter" = "rational_solve_dense_dyadic_d8/adapter"
 "rational_solve/dense/dyadic_d8/construct" = "rational_solve_dense_dyadic_d8/construct"
@@ -2505,20 +2045,12 @@ unit = "ns"
 "rational_solve/dense/rational_d2/adapter" = "rational_solve_dense_rational_d2/adapter"
 "rational_solve/dense/rational_d2/construct" = "rational_solve_dense_rational_d2/construct"
 "rational_solve/dense/rational_d2/prepared" = "rational_solve_dense_rational_d2/prepared"
-"rational_solve/dense/rational_d3/adapter" = "rational_solve_dense_rational_d3/adapter"
-"rational_solve/dense/rational_d3/construct" = "rational_solve_dense_rational_d3/construct"
 "rational_solve/dense/rational_d3/prepared" = "rational_solve_dense_rational_d3/prepared"
 "rational_solve/dense/rational_d4/adapter" = "rational_solve_dense_rational_d4/adapter"
 "rational_solve/dense/rational_d4/construct" = "rational_solve_dense_rational_d4/construct"
 "rational_solve/dense/rational_d4/prepared" = "rational_solve_dense_rational_d4/prepared"
-"rational_solve/dense/rational_d5/adapter" = "rational_solve_dense_rational_d5/adapter"
-"rational_solve/dense/rational_d5/construct" = "rational_solve_dense_rational_d5/construct"
 "rational_solve/dense/rational_d5/prepared" = "rational_solve_dense_rational_d5/prepared"
-"rational_solve/dense/rational_d6/adapter" = "rational_solve_dense_rational_d6/adapter"
-"rational_solve/dense/rational_d6/construct" = "rational_solve_dense_rational_d6/construct"
 "rational_solve/dense/rational_d6/prepared" = "rational_solve_dense_rational_d6/prepared"
-"rational_solve/dense/rational_d7/adapter" = "rational_solve_dense_rational_d7/adapter"
-"rational_solve/dense/rational_d7/construct" = "rational_solve_dense_rational_d7/construct"
 "rational_solve/dense/rational_d7/prepared" = "rational_solve_dense_rational_d7/prepared"
 "rational_solve/dense/rational_d8/adapter" = "rational_solve_dense_rational_d8/adapter"
 "rational_solve/dense/rational_d8/construct" = "rational_solve_dense_rational_d8/construct"
@@ -2526,20 +2058,12 @@ unit = "ns"
 "rational_solve/diagonal/dyadic_d2/adapter" = "rational_solve_diagonal_dyadic_d2/adapter"
 "rational_solve/diagonal/dyadic_d2/construct" = "rational_solve_diagonal_dyadic_d2/construct"
 "rational_solve/diagonal/dyadic_d2/prepared" = "rational_solve_diagonal_dyadic_d2/prepared"
-"rational_solve/diagonal/dyadic_d3/adapter" = "rational_solve_diagonal_dyadic_d3/adapter"
-"rational_solve/diagonal/dyadic_d3/construct" = "rational_solve_diagonal_dyadic_d3/construct"
 "rational_solve/diagonal/dyadic_d3/prepared" = "rational_solve_diagonal_dyadic_d3/prepared"
 "rational_solve/diagonal/dyadic_d4/adapter" = "rational_solve_diagonal_dyadic_d4/adapter"
 "rational_solve/diagonal/dyadic_d4/construct" = "rational_solve_diagonal_dyadic_d4/construct"
 "rational_solve/diagonal/dyadic_d4/prepared" = "rational_solve_diagonal_dyadic_d4/prepared"
-"rational_solve/diagonal/dyadic_d5/adapter" = "rational_solve_diagonal_dyadic_d5/adapter"
-"rational_solve/diagonal/dyadic_d5/construct" = "rational_solve_diagonal_dyadic_d5/construct"
 "rational_solve/diagonal/dyadic_d5/prepared" = "rational_solve_diagonal_dyadic_d5/prepared"
-"rational_solve/diagonal/dyadic_d6/adapter" = "rational_solve_diagonal_dyadic_d6/adapter"
-"rational_solve/diagonal/dyadic_d6/construct" = "rational_solve_diagonal_dyadic_d6/construct"
 "rational_solve/diagonal/dyadic_d6/prepared" = "rational_solve_diagonal_dyadic_d6/prepared"
-"rational_solve/diagonal/dyadic_d7/adapter" = "rational_solve_diagonal_dyadic_d7/adapter"
-"rational_solve/diagonal/dyadic_d7/construct" = "rational_solve_diagonal_dyadic_d7/construct"
 "rational_solve/diagonal/dyadic_d7/prepared" = "rational_solve_diagonal_dyadic_d7/prepared"
 "rational_solve/diagonal/dyadic_d8/adapter" = "rational_solve_diagonal_dyadic_d8/adapter"
 "rational_solve/diagonal/dyadic_d8/construct" = "rational_solve_diagonal_dyadic_d8/construct"
@@ -2547,233 +2071,85 @@ unit = "ns"
 "rational_solve/diagonal/rational_d2/adapter" = "rational_solve_diagonal_rational_d2/adapter"
 "rational_solve/diagonal/rational_d2/construct" = "rational_solve_diagonal_rational_d2/construct"
 "rational_solve/diagonal/rational_d2/prepared" = "rational_solve_diagonal_rational_d2/prepared"
-"rational_solve/diagonal/rational_d3/adapter" = "rational_solve_diagonal_rational_d3/adapter"
-"rational_solve/diagonal/rational_d3/construct" = "rational_solve_diagonal_rational_d3/construct"
 "rational_solve/diagonal/rational_d3/prepared" = "rational_solve_diagonal_rational_d3/prepared"
 "rational_solve/diagonal/rational_d4/adapter" = "rational_solve_diagonal_rational_d4/adapter"
 "rational_solve/diagonal/rational_d4/construct" = "rational_solve_diagonal_rational_d4/construct"
 "rational_solve/diagonal/rational_d4/prepared" = "rational_solve_diagonal_rational_d4/prepared"
-"rational_solve/diagonal/rational_d5/adapter" = "rational_solve_diagonal_rational_d5/adapter"
-"rational_solve/diagonal/rational_d5/construct" = "rational_solve_diagonal_rational_d5/construct"
 "rational_solve/diagonal/rational_d5/prepared" = "rational_solve_diagonal_rational_d5/prepared"
-"rational_solve/diagonal/rational_d6/adapter" = "rational_solve_diagonal_rational_d6/adapter"
-"rational_solve/diagonal/rational_d6/construct" = "rational_solve_diagonal_rational_d6/construct"
 "rational_solve/diagonal/rational_d6/prepared" = "rational_solve_diagonal_rational_d6/prepared"
-"rational_solve/diagonal/rational_d7/adapter" = "rational_solve_diagonal_rational_d7/adapter"
-"rational_solve/diagonal/rational_d7/construct" = "rational_solve_diagonal_rational_d7/construct"
 "rational_solve/diagonal/rational_d7/prepared" = "rational_solve_diagonal_rational_d7/prepared"
 "rational_solve/diagonal/rational_d8/adapter" = "rational_solve_diagonal_rational_d8/adapter"
 "rational_solve/diagonal/rational_d8/construct" = "rational_solve_diagonal_rational_d8/construct"
 "rational_solve/diagonal/rational_d8/prepared" = "rational_solve_diagonal_rational_d8/prepared"
-"rational_solve/lower/dyadic_d2/adapter" = "rational_solve_lower_dyadic_d2/adapter"
-"rational_solve/lower/dyadic_d2/construct" = "rational_solve_lower_dyadic_d2/construct"
 "rational_solve/lower/dyadic_d2/prepared" = "rational_solve_lower_dyadic_d2/prepared"
-"rational_solve/lower/dyadic_d3/adapter" = "rational_solve_lower_dyadic_d3/adapter"
-"rational_solve/lower/dyadic_d3/construct" = "rational_solve_lower_dyadic_d3/construct"
 "rational_solve/lower/dyadic_d3/prepared" = "rational_solve_lower_dyadic_d3/prepared"
-"rational_solve/lower/dyadic_d4/adapter" = "rational_solve_lower_dyadic_d4/adapter"
-"rational_solve/lower/dyadic_d4/construct" = "rational_solve_lower_dyadic_d4/construct"
 "rational_solve/lower/dyadic_d4/prepared" = "rational_solve_lower_dyadic_d4/prepared"
-"rational_solve/lower/dyadic_d5/adapter" = "rational_solve_lower_dyadic_d5/adapter"
-"rational_solve/lower/dyadic_d5/construct" = "rational_solve_lower_dyadic_d5/construct"
 "rational_solve/lower/dyadic_d5/prepared" = "rational_solve_lower_dyadic_d5/prepared"
-"rational_solve/lower/dyadic_d6/adapter" = "rational_solve_lower_dyadic_d6/adapter"
-"rational_solve/lower/dyadic_d6/construct" = "rational_solve_lower_dyadic_d6/construct"
 "rational_solve/lower/dyadic_d6/prepared" = "rational_solve_lower_dyadic_d6/prepared"
-"rational_solve/lower/dyadic_d7/adapter" = "rational_solve_lower_dyadic_d7/adapter"
-"rational_solve/lower/dyadic_d7/construct" = "rational_solve_lower_dyadic_d7/construct"
 "rational_solve/lower/dyadic_d7/prepared" = "rational_solve_lower_dyadic_d7/prepared"
-"rational_solve/lower/dyadic_d8/adapter" = "rational_solve_lower_dyadic_d8/adapter"
-"rational_solve/lower/dyadic_d8/construct" = "rational_solve_lower_dyadic_d8/construct"
 "rational_solve/lower/dyadic_d8/prepared" = "rational_solve_lower_dyadic_d8/prepared"
-"rational_solve/lower/rational_d2/adapter" = "rational_solve_lower_rational_d2/adapter"
-"rational_solve/lower/rational_d2/construct" = "rational_solve_lower_rational_d2/construct"
 "rational_solve/lower/rational_d2/prepared" = "rational_solve_lower_rational_d2/prepared"
-"rational_solve/lower/rational_d3/adapter" = "rational_solve_lower_rational_d3/adapter"
-"rational_solve/lower/rational_d3/construct" = "rational_solve_lower_rational_d3/construct"
 "rational_solve/lower/rational_d3/prepared" = "rational_solve_lower_rational_d3/prepared"
-"rational_solve/lower/rational_d4/adapter" = "rational_solve_lower_rational_d4/adapter"
-"rational_solve/lower/rational_d4/construct" = "rational_solve_lower_rational_d4/construct"
 "rational_solve/lower/rational_d4/prepared" = "rational_solve_lower_rational_d4/prepared"
-"rational_solve/lower/rational_d5/adapter" = "rational_solve_lower_rational_d5/adapter"
-"rational_solve/lower/rational_d5/construct" = "rational_solve_lower_rational_d5/construct"
 "rational_solve/lower/rational_d5/prepared" = "rational_solve_lower_rational_d5/prepared"
-"rational_solve/lower/rational_d6/adapter" = "rational_solve_lower_rational_d6/adapter"
-"rational_solve/lower/rational_d6/construct" = "rational_solve_lower_rational_d6/construct"
 "rational_solve/lower/rational_d6/prepared" = "rational_solve_lower_rational_d6/prepared"
-"rational_solve/lower/rational_d7/adapter" = "rational_solve_lower_rational_d7/adapter"
-"rational_solve/lower/rational_d7/construct" = "rational_solve_lower_rational_d7/construct"
 "rational_solve/lower/rational_d7/prepared" = "rational_solve_lower_rational_d7/prepared"
-"rational_solve/lower/rational_d8/adapter" = "rational_solve_lower_rational_d8/adapter"
-"rational_solve/lower/rational_d8/construct" = "rational_solve_lower_rational_d8/construct"
 "rational_solve/lower/rational_d8/prepared" = "rational_solve_lower_rational_d8/prepared"
-"rational_solve/permuted_lower/dyadic_d2/adapter" = "rational_solve_permuted_lower_dyadic_d2/adapter"
-"rational_solve/permuted_lower/dyadic_d2/construct" = "rational_solve_permuted_lower_dyadic_d2/construct"
 "rational_solve/permuted_lower/dyadic_d2/prepared" = "rational_solve_permuted_lower_dyadic_d2/prepared"
-"rational_solve/permuted_lower/dyadic_d3/adapter" = "rational_solve_permuted_lower_dyadic_d3/adapter"
-"rational_solve/permuted_lower/dyadic_d3/construct" = "rational_solve_permuted_lower_dyadic_d3/construct"
 "rational_solve/permuted_lower/dyadic_d3/prepared" = "rational_solve_permuted_lower_dyadic_d3/prepared"
-"rational_solve/permuted_lower/dyadic_d4/adapter" = "rational_solve_permuted_lower_dyadic_d4/adapter"
-"rational_solve/permuted_lower/dyadic_d4/construct" = "rational_solve_permuted_lower_dyadic_d4/construct"
 "rational_solve/permuted_lower/dyadic_d4/prepared" = "rational_solve_permuted_lower_dyadic_d4/prepared"
-"rational_solve/permuted_lower/dyadic_d5/adapter" = "rational_solve_permuted_lower_dyadic_d5/adapter"
-"rational_solve/permuted_lower/dyadic_d5/construct" = "rational_solve_permuted_lower_dyadic_d5/construct"
 "rational_solve/permuted_lower/dyadic_d5/prepared" = "rational_solve_permuted_lower_dyadic_d5/prepared"
-"rational_solve/permuted_lower/dyadic_d6/adapter" = "rational_solve_permuted_lower_dyadic_d6/adapter"
-"rational_solve/permuted_lower/dyadic_d6/construct" = "rational_solve_permuted_lower_dyadic_d6/construct"
 "rational_solve/permuted_lower/dyadic_d6/prepared" = "rational_solve_permuted_lower_dyadic_d6/prepared"
-"rational_solve/permuted_lower/dyadic_d7/adapter" = "rational_solve_permuted_lower_dyadic_d7/adapter"
-"rational_solve/permuted_lower/dyadic_d7/construct" = "rational_solve_permuted_lower_dyadic_d7/construct"
 "rational_solve/permuted_lower/dyadic_d7/prepared" = "rational_solve_permuted_lower_dyadic_d7/prepared"
-"rational_solve/permuted_lower/dyadic_d8/adapter" = "rational_solve_permuted_lower_dyadic_d8/adapter"
-"rational_solve/permuted_lower/dyadic_d8/construct" = "rational_solve_permuted_lower_dyadic_d8/construct"
 "rational_solve/permuted_lower/dyadic_d8/prepared" = "rational_solve_permuted_lower_dyadic_d8/prepared"
-"rational_solve/permuted_lower/rational_d2/adapter" = "rational_solve_permuted_lower_rational_d2/adapter"
-"rational_solve/permuted_lower/rational_d2/construct" = "rational_solve_permuted_lower_rational_d2/construct"
 "rational_solve/permuted_lower/rational_d2/prepared" = "rational_solve_permuted_lower_rational_d2/prepared"
-"rational_solve/permuted_lower/rational_d3/adapter" = "rational_solve_permuted_lower_rational_d3/adapter"
-"rational_solve/permuted_lower/rational_d3/construct" = "rational_solve_permuted_lower_rational_d3/construct"
 "rational_solve/permuted_lower/rational_d3/prepared" = "rational_solve_permuted_lower_rational_d3/prepared"
-"rational_solve/permuted_lower/rational_d4/adapter" = "rational_solve_permuted_lower_rational_d4/adapter"
-"rational_solve/permuted_lower/rational_d4/construct" = "rational_solve_permuted_lower_rational_d4/construct"
 "rational_solve/permuted_lower/rational_d4/prepared" = "rational_solve_permuted_lower_rational_d4/prepared"
-"rational_solve/permuted_lower/rational_d5/adapter" = "rational_solve_permuted_lower_rational_d5/adapter"
-"rational_solve/permuted_lower/rational_d5/construct" = "rational_solve_permuted_lower_rational_d5/construct"
 "rational_solve/permuted_lower/rational_d5/prepared" = "rational_solve_permuted_lower_rational_d5/prepared"
-"rational_solve/permuted_lower/rational_d6/adapter" = "rational_solve_permuted_lower_rational_d6/adapter"
-"rational_solve/permuted_lower/rational_d6/construct" = "rational_solve_permuted_lower_rational_d6/construct"
 "rational_solve/permuted_lower/rational_d6/prepared" = "rational_solve_permuted_lower_rational_d6/prepared"
-"rational_solve/permuted_lower/rational_d7/adapter" = "rational_solve_permuted_lower_rational_d7/adapter"
-"rational_solve/permuted_lower/rational_d7/construct" = "rational_solve_permuted_lower_rational_d7/construct"
 "rational_solve/permuted_lower/rational_d7/prepared" = "rational_solve_permuted_lower_rational_d7/prepared"
-"rational_solve/permuted_lower/rational_d8/adapter" = "rational_solve_permuted_lower_rational_d8/adapter"
-"rational_solve/permuted_lower/rational_d8/construct" = "rational_solve_permuted_lower_rational_d8/construct"
 "rational_solve/permuted_lower/rational_d8/prepared" = "rational_solve_permuted_lower_rational_d8/prepared"
-"rational_solve/permuted_upper/dyadic_d2/adapter" = "rational_solve_permuted_upper_dyadic_d2/adapter"
-"rational_solve/permuted_upper/dyadic_d2/construct" = "rational_solve_permuted_upper_dyadic_d2/construct"
 "rational_solve/permuted_upper/dyadic_d2/prepared" = "rational_solve_permuted_upper_dyadic_d2/prepared"
-"rational_solve/permuted_upper/dyadic_d3/adapter" = "rational_solve_permuted_upper_dyadic_d3/adapter"
-"rational_solve/permuted_upper/dyadic_d3/construct" = "rational_solve_permuted_upper_dyadic_d3/construct"
 "rational_solve/permuted_upper/dyadic_d3/prepared" = "rational_solve_permuted_upper_dyadic_d3/prepared"
-"rational_solve/permuted_upper/dyadic_d4/adapter" = "rational_solve_permuted_upper_dyadic_d4/adapter"
-"rational_solve/permuted_upper/dyadic_d4/construct" = "rational_solve_permuted_upper_dyadic_d4/construct"
 "rational_solve/permuted_upper/dyadic_d4/prepared" = "rational_solve_permuted_upper_dyadic_d4/prepared"
-"rational_solve/permuted_upper/dyadic_d5/adapter" = "rational_solve_permuted_upper_dyadic_d5/adapter"
-"rational_solve/permuted_upper/dyadic_d5/construct" = "rational_solve_permuted_upper_dyadic_d5/construct"
 "rational_solve/permuted_upper/dyadic_d5/prepared" = "rational_solve_permuted_upper_dyadic_d5/prepared"
-"rational_solve/permuted_upper/dyadic_d6/adapter" = "rational_solve_permuted_upper_dyadic_d6/adapter"
-"rational_solve/permuted_upper/dyadic_d6/construct" = "rational_solve_permuted_upper_dyadic_d6/construct"
 "rational_solve/permuted_upper/dyadic_d6/prepared" = "rational_solve_permuted_upper_dyadic_d6/prepared"
-"rational_solve/permuted_upper/dyadic_d7/adapter" = "rational_solve_permuted_upper_dyadic_d7/adapter"
-"rational_solve/permuted_upper/dyadic_d7/construct" = "rational_solve_permuted_upper_dyadic_d7/construct"
 "rational_solve/permuted_upper/dyadic_d7/prepared" = "rational_solve_permuted_upper_dyadic_d7/prepared"
-"rational_solve/permuted_upper/dyadic_d8/adapter" = "rational_solve_permuted_upper_dyadic_d8/adapter"
-"rational_solve/permuted_upper/dyadic_d8/construct" = "rational_solve_permuted_upper_dyadic_d8/construct"
 "rational_solve/permuted_upper/dyadic_d8/prepared" = "rational_solve_permuted_upper_dyadic_d8/prepared"
-"rational_solve/permuted_upper/rational_d2/adapter" = "rational_solve_permuted_upper_rational_d2/adapter"
-"rational_solve/permuted_upper/rational_d2/construct" = "rational_solve_permuted_upper_rational_d2/construct"
 "rational_solve/permuted_upper/rational_d2/prepared" = "rational_solve_permuted_upper_rational_d2/prepared"
-"rational_solve/permuted_upper/rational_d3/adapter" = "rational_solve_permuted_upper_rational_d3/adapter"
-"rational_solve/permuted_upper/rational_d3/construct" = "rational_solve_permuted_upper_rational_d3/construct"
 "rational_solve/permuted_upper/rational_d3/prepared" = "rational_solve_permuted_upper_rational_d3/prepared"
-"rational_solve/permuted_upper/rational_d4/adapter" = "rational_solve_permuted_upper_rational_d4/adapter"
-"rational_solve/permuted_upper/rational_d4/construct" = "rational_solve_permuted_upper_rational_d4/construct"
 "rational_solve/permuted_upper/rational_d4/prepared" = "rational_solve_permuted_upper_rational_d4/prepared"
-"rational_solve/permuted_upper/rational_d5/adapter" = "rational_solve_permuted_upper_rational_d5/adapter"
-"rational_solve/permuted_upper/rational_d5/construct" = "rational_solve_permuted_upper_rational_d5/construct"
 "rational_solve/permuted_upper/rational_d5/prepared" = "rational_solve_permuted_upper_rational_d5/prepared"
-"rational_solve/permuted_upper/rational_d6/adapter" = "rational_solve_permuted_upper_rational_d6/adapter"
-"rational_solve/permuted_upper/rational_d6/construct" = "rational_solve_permuted_upper_rational_d6/construct"
 "rational_solve/permuted_upper/rational_d6/prepared" = "rational_solve_permuted_upper_rational_d6/prepared"
-"rational_solve/permuted_upper/rational_d7/adapter" = "rational_solve_permuted_upper_rational_d7/adapter"
-"rational_solve/permuted_upper/rational_d7/construct" = "rational_solve_permuted_upper_rational_d7/construct"
 "rational_solve/permuted_upper/rational_d7/prepared" = "rational_solve_permuted_upper_rational_d7/prepared"
-"rational_solve/permuted_upper/rational_d8/adapter" = "rational_solve_permuted_upper_rational_d8/adapter"
-"rational_solve/permuted_upper/rational_d8/construct" = "rational_solve_permuted_upper_rational_d8/construct"
 "rational_solve/permuted_upper/rational_d8/prepared" = "rational_solve_permuted_upper_rational_d8/prepared"
-"rational_solve/sparse/dyadic_d2/adapter" = "rational_solve_sparse_dyadic_d2/adapter"
-"rational_solve/sparse/dyadic_d2/construct" = "rational_solve_sparse_dyadic_d2/construct"
 "rational_solve/sparse/dyadic_d2/prepared" = "rational_solve_sparse_dyadic_d2/prepared"
-"rational_solve/sparse/dyadic_d3/adapter" = "rational_solve_sparse_dyadic_d3/adapter"
-"rational_solve/sparse/dyadic_d3/construct" = "rational_solve_sparse_dyadic_d3/construct"
 "rational_solve/sparse/dyadic_d3/prepared" = "rational_solve_sparse_dyadic_d3/prepared"
-"rational_solve/sparse/dyadic_d4/adapter" = "rational_solve_sparse_dyadic_d4/adapter"
-"rational_solve/sparse/dyadic_d4/construct" = "rational_solve_sparse_dyadic_d4/construct"
 "rational_solve/sparse/dyadic_d4/prepared" = "rational_solve_sparse_dyadic_d4/prepared"
-"rational_solve/sparse/dyadic_d5/adapter" = "rational_solve_sparse_dyadic_d5/adapter"
-"rational_solve/sparse/dyadic_d5/construct" = "rational_solve_sparse_dyadic_d5/construct"
 "rational_solve/sparse/dyadic_d5/prepared" = "rational_solve_sparse_dyadic_d5/prepared"
-"rational_solve/sparse/dyadic_d6/adapter" = "rational_solve_sparse_dyadic_d6/adapter"
-"rational_solve/sparse/dyadic_d6/construct" = "rational_solve_sparse_dyadic_d6/construct"
 "rational_solve/sparse/dyadic_d6/prepared" = "rational_solve_sparse_dyadic_d6/prepared"
-"rational_solve/sparse/dyadic_d7/adapter" = "rational_solve_sparse_dyadic_d7/adapter"
-"rational_solve/sparse/dyadic_d7/construct" = "rational_solve_sparse_dyadic_d7/construct"
 "rational_solve/sparse/dyadic_d7/prepared" = "rational_solve_sparse_dyadic_d7/prepared"
-"rational_solve/sparse/dyadic_d8/adapter" = "rational_solve_sparse_dyadic_d8/adapter"
-"rational_solve/sparse/dyadic_d8/construct" = "rational_solve_sparse_dyadic_d8/construct"
 "rational_solve/sparse/dyadic_d8/prepared" = "rational_solve_sparse_dyadic_d8/prepared"
-"rational_solve/sparse/rational_d2/adapter" = "rational_solve_sparse_rational_d2/adapter"
-"rational_solve/sparse/rational_d2/construct" = "rational_solve_sparse_rational_d2/construct"
 "rational_solve/sparse/rational_d2/prepared" = "rational_solve_sparse_rational_d2/prepared"
-"rational_solve/sparse/rational_d3/adapter" = "rational_solve_sparse_rational_d3/adapter"
-"rational_solve/sparse/rational_d3/construct" = "rational_solve_sparse_rational_d3/construct"
 "rational_solve/sparse/rational_d3/prepared" = "rational_solve_sparse_rational_d3/prepared"
-"rational_solve/sparse/rational_d4/adapter" = "rational_solve_sparse_rational_d4/adapter"
-"rational_solve/sparse/rational_d4/construct" = "rational_solve_sparse_rational_d4/construct"
 "rational_solve/sparse/rational_d4/prepared" = "rational_solve_sparse_rational_d4/prepared"
-"rational_solve/sparse/rational_d5/adapter" = "rational_solve_sparse_rational_d5/adapter"
-"rational_solve/sparse/rational_d5/construct" = "rational_solve_sparse_rational_d5/construct"
 "rational_solve/sparse/rational_d5/prepared" = "rational_solve_sparse_rational_d5/prepared"
-"rational_solve/sparse/rational_d6/adapter" = "rational_solve_sparse_rational_d6/adapter"
-"rational_solve/sparse/rational_d6/construct" = "rational_solve_sparse_rational_d6/construct"
 "rational_solve/sparse/rational_d6/prepared" = "rational_solve_sparse_rational_d6/prepared"
-"rational_solve/sparse/rational_d7/adapter" = "rational_solve_sparse_rational_d7/adapter"
-"rational_solve/sparse/rational_d7/construct" = "rational_solve_sparse_rational_d7/construct"
 "rational_solve/sparse/rational_d7/prepared" = "rational_solve_sparse_rational_d7/prepared"
-"rational_solve/sparse/rational_d8/adapter" = "rational_solve_sparse_rational_d8/adapter"
-"rational_solve/sparse/rational_d8/construct" = "rational_solve_sparse_rational_d8/construct"
 "rational_solve/sparse/rational_d8/prepared" = "rational_solve_sparse_rational_d8/prepared"
-"rational_solve/upper/dyadic_d2/adapter" = "rational_solve_upper_dyadic_d2/adapter"
-"rational_solve/upper/dyadic_d2/construct" = "rational_solve_upper_dyadic_d2/construct"
 "rational_solve/upper/dyadic_d2/prepared" = "rational_solve_upper_dyadic_d2/prepared"
-"rational_solve/upper/dyadic_d3/adapter" = "rational_solve_upper_dyadic_d3/adapter"
-"rational_solve/upper/dyadic_d3/construct" = "rational_solve_upper_dyadic_d3/construct"
 "rational_solve/upper/dyadic_d3/prepared" = "rational_solve_upper_dyadic_d3/prepared"
-"rational_solve/upper/dyadic_d4/adapter" = "rational_solve_upper_dyadic_d4/adapter"
-"rational_solve/upper/dyadic_d4/construct" = "rational_solve_upper_dyadic_d4/construct"
 "rational_solve/upper/dyadic_d4/prepared" = "rational_solve_upper_dyadic_d4/prepared"
-"rational_solve/upper/dyadic_d5/adapter" = "rational_solve_upper_dyadic_d5/adapter"
-"rational_solve/upper/dyadic_d5/construct" = "rational_solve_upper_dyadic_d5/construct"
 "rational_solve/upper/dyadic_d5/prepared" = "rational_solve_upper_dyadic_d5/prepared"
-"rational_solve/upper/dyadic_d6/adapter" = "rational_solve_upper_dyadic_d6/adapter"
-"rational_solve/upper/dyadic_d6/construct" = "rational_solve_upper_dyadic_d6/construct"
 "rational_solve/upper/dyadic_d6/prepared" = "rational_solve_upper_dyadic_d6/prepared"
-"rational_solve/upper/dyadic_d7/adapter" = "rational_solve_upper_dyadic_d7/adapter"
-"rational_solve/upper/dyadic_d7/construct" = "rational_solve_upper_dyadic_d7/construct"
 "rational_solve/upper/dyadic_d7/prepared" = "rational_solve_upper_dyadic_d7/prepared"
-"rational_solve/upper/dyadic_d8/adapter" = "rational_solve_upper_dyadic_d8/adapter"
-"rational_solve/upper/dyadic_d8/construct" = "rational_solve_upper_dyadic_d8/construct"
 "rational_solve/upper/dyadic_d8/prepared" = "rational_solve_upper_dyadic_d8/prepared"
-"rational_solve/upper/rational_d2/adapter" = "rational_solve_upper_rational_d2/adapter"
-"rational_solve/upper/rational_d2/construct" = "rational_solve_upper_rational_d2/construct"
 "rational_solve/upper/rational_d2/prepared" = "rational_solve_upper_rational_d2/prepared"
-"rational_solve/upper/rational_d3/adapter" = "rational_solve_upper_rational_d3/adapter"
-"rational_solve/upper/rational_d3/construct" = "rational_solve_upper_rational_d3/construct"
 "rational_solve/upper/rational_d3/prepared" = "rational_solve_upper_rational_d3/prepared"
-"rational_solve/upper/rational_d4/adapter" = "rational_solve_upper_rational_d4/adapter"
-"rational_solve/upper/rational_d4/construct" = "rational_solve_upper_rational_d4/construct"
 "rational_solve/upper/rational_d4/prepared" = "rational_solve_upper_rational_d4/prepared"
-"rational_solve/upper/rational_d5/adapter" = "rational_solve_upper_rational_d5/adapter"
-"rational_solve/upper/rational_d5/construct" = "rational_solve_upper_rational_d5/construct"
 "rational_solve/upper/rational_d5/prepared" = "rational_solve_upper_rational_d5/prepared"
-"rational_solve/upper/rational_d6/adapter" = "rational_solve_upper_rational_d6/adapter"
-"rational_solve/upper/rational_d6/construct" = "rational_solve_upper_rational_d6/construct"
 "rational_solve/upper/rational_d6/prepared" = "rational_solve_upper_rational_d6/prepared"
-"rational_solve/upper/rational_d7/adapter" = "rational_solve_upper_rational_d7/adapter"
-"rational_solve/upper/rational_d7/construct" = "rational_solve_upper_rational_d7/construct"
 "rational_solve/upper/rational_d7/prepared" = "rational_solve_upper_rational_d7/prepared"
-"rational_solve/upper/rational_d8/adapter" = "rational_solve_upper_rational_d8/adapter"
-"rational_solve/upper/rational_d8/construct" = "rational_solve_upper_rational_d8/construct"
 "rational_solve/upper/rational_d8/prepared" = "rational_solve_upper_rational_d8/prepared"
 "public_scalar/tolerance" = "public_scalar/tolerance"
 "public_scalar/interval_new" = "public_scalar/interval_new"

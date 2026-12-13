@@ -411,7 +411,10 @@ summary covering:
   performance-sensitive work, or why measurement is not applicable.
 
 Use the same machine, toolchain, features, inputs, and benchmark configuration
-for before-and-after measurements. The local release comparison is:
+for before-and-after measurements. Use the optional local comparison when the
+latest release is v0.6.0 or newer and supports the same harness. Otherwise,
+use the [current benchmark suite](docs/BENCHMARKING.md#benchmark-suites)
+for a current snapshot.
 
 ```bash
 just performance-local

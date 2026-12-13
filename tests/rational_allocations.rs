@@ -20,6 +20,8 @@ mod bench_utils;
 mod rational_bench;
 #[path = "../benches/common/rational_oracle.rs"]
 mod rational_oracle;
+#[path = "../benches/common/rational_solve.rs"]
+mod rational_solve;
 
 use rational_bench::{RationalInputKind, rational_input};
 

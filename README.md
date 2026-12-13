@@ -576,12 +576,11 @@ Selection coverage:
 
 <!-- BENCHMARKS:END -->
 
-Representative benchmark: `lu_solve` factors the matrix and solves one
-right-hand side. Median time is lower-is-better, and the “Speedup vs
-nalgebra/faer” columns divide each peer's median by the la-stack median
-(above 1× means the recorded la-stack median is lower). These are descriptive
-point-estimate ratios, not statistical significance claims or an aggregate score
-across operations.
+`lu_solve` factors the matrix and solves for one right-hand side. Lower median
+times are better. Where a speedup is shown, it divides the peer median by
+the la-stack median. A value above 1× means the recorded la-stack median was
+lower. This ratio alone cannot establish statistical significance or
+performance across other operations.
 
 Timings count only when the implementation preserves the documented
 correctness guarantees and invariants. Performance claims require comparable
@@ -593,17 +592,15 @@ requires complete canonical-dimension coverage and publishes the CSV, SVG,
 README table, and evidence links together. Original plot-provenance sidecars
 remain available as frozen records.
 
-For the full per-kernel comparison methodology, algorithm citations, input
-construction, and release-comparison workflow details, see
-[docs/BENCHMARKING.md](https://github.com/acgetchell/la-stack/blob/main/docs/BENCHMARKING.md).
-For the current release-to-release performance snapshot, see
-[docs/performance.md](https://github.com/acgetchell/la-stack/blob/main/docs/performance.md).
+Use the [benchmark guide and suite index](https://github.com/acgetchell/la-stack/blob/main/docs/BENCHMARKING.md#benchmark-suites)
+to find an operation, check its inputs and methodology, or reproduce a measurement.
+The [full report](https://github.com/acgetchell/la-stack/blob/main/docs/performance.md)
+includes the recorded estimates and confidence intervals.
 The exact release selection includes rational-input groups for D=2 through D=8,
 covering `RationalMatrix::det_sign`, `det`, and `solve` with Criterion point
-estimates and confidence intervals. New exact comparisons require these groups
-in both baseline and current phases. Only frozen historical reports whose
-baseline predates the rational-input API may retain current-only rows, with a
-coverage note and no cross-release ratio. The benchmark target also provides
+estimates and confidence intervals. The first release in a benchmark series
+reports absolute timings. Cross-release comparisons require matching groups
+on both revisions. Historical reports keep their original coverage notes. The benchmark target also provides
 `BigRational` Gaussian references for optional diagnostics; those reference
 timings are excluded from required release acquisition.
 

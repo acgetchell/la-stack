@@ -1,7 +1,7 @@
 schema = 2
-measurement = "tooling/measurements/full.toml"
+measurement = "benchmark-series/public.toml"
 release = true
 current = "docs/performance.md"
 # Keep current/archive exclusions in both Markdown recipes aligned.
 archive = "docs/performance-runs"
-title = "la-stack complete benchmark measurements"
+title = "la-stack public API timings by workload"

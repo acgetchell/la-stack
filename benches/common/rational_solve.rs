@@ -1,53 +1,52 @@
 #![forbid(unsafe_code)]
 
-//! Captured Delaunay solve shared by structured benchmarks and exact regressions.
+//! Independent elimination for exact solve checks and algorithm diagnostics.
 
-use num_traits::Zero;
+use core::array::from_fn;
 
-use la_stack::BigRational;
+use la_stack::{BigInt, BigRational};
 
-/// Captured Delaunay Gaussian solver with zero-coefficient skips.
-///
-/// From commit 2b7017bb3981babed2aab64826282bb06ac0e312,
-/// `src/geometry/matrix.rs`, lines 215–256. Arithmetic, cloning, and zero skips
-/// are retained; only the function name and visibility differ.
+/// Straightforward cubic rational Gaussian solve reference.
 #[must_use]
-pub(crate) fn legacy_solve(
-    mut matrix: Vec<Vec<BigRational>>,
-    mut rhs: Vec<BigRational>,
-) -> Option<Vec<BigRational>> {
-    let dimension = rhs.len();
-    if matrix.len() != dimension || matrix.iter().any(|row| row.len() != dimension) {
-        return None;
-    }
-    for pivot_col in 0..dimension {
-        let pivot_row = (pivot_col..dimension).find(|&row| !matrix[row][pivot_col].is_zero())?;
+pub(crate) fn rational_solve_gaussian<const D: usize>(
+    mut rows: [[BigRational; D]; D],
+    mut rhs: [BigRational; D],
+) -> Option<[BigRational; D]> {
+    let zero = BigRational::from_integer(BigInt::from(0));
+    for pivot_col in 0..D {
+        let pivot_row = (pivot_col..D).find(|&row| rows[row][pivot_col] != zero)?;
         if pivot_row != pivot_col {
-            matrix.swap(pivot_col, pivot_row);
+            rows.swap(pivot_col, pivot_row);
             rhs.swap(pivot_col, pivot_row);
         }
-        let pivot = matrix[pivot_col][pivot_col].clone();
-        for row in pivot_col + 1..dimension {
-            if matrix[row][pivot_col].is_zero() {
-                continue;
+
+        let (pivot_rows, rows_below) = rows.split_at_mut(pivot_col + 1);
+        let pivot_entries = &pivot_rows[pivot_col];
+        let pivot = &pivot_entries[pivot_col];
+        let (pivot_rhs_entries, rhs_below) = rhs.split_at_mut(pivot_col + 1);
+        let pivot_rhs = &pivot_rhs_entries[pivot_col];
+        for (row_entries, rhs_entry) in rows_below.iter_mut().zip(rhs_below) {
+            let factor = &row_entries[pivot_col] / pivot;
+            for (entry, pivot_entry) in row_entries
+                .iter_mut()
+                .zip(pivot_entries.iter())
+                .skip(pivot_col + 1)
+            {
+                *entry -= &factor * pivot_entry;
             }
-            let factor = matrix[row][pivot_col].clone() / pivot.clone();
-            matrix[row][pivot_col] = BigRational::from_integer(0.into());
-            for column in pivot_col + 1..dimension {
-                matrix[row][column] = matrix[row][column].clone()
-                    - factor.clone() * matrix[pivot_col][column].clone();
-            }
-            rhs[row] = rhs[row].clone() - factor * rhs[pivot_col].clone();
+            let rhs_update = &factor * pivot_rhs;
+            *rhs_entry -= rhs_update;
+            row_entries[pivot_col] = zero.clone();
         }
     }
-    let zero = BigRational::from_integer(0.into());
-    let mut solution = vec![zero; dimension];
-    for row in (0..dimension).rev() {
+
+    let mut solution = from_fn(|_| zero.clone());
+    for row in (0..D).rev() {
         let mut value = rhs[row].clone();
-        for column in row + 1..dimension {
-            value -= matrix[row][column].clone() * solution[column].clone();
+        for (coefficient, component) in rows[row].iter().zip(solution.iter()).skip(row + 1) {
+            value -= coefficient * component;
         }
-        solution[row] = value / matrix[row][row].clone();
+        solution[row] = value / &rows[row][row];
     }
     Some(solution)
 }

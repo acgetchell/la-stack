@@ -14,24 +14,25 @@ from research_repo_tools.just_inspect import dry_run
 from research_repo_tools.process import run_command, run_git_command
 from research_repo_tools.releases import PublishedRelease
 
-from tests.tooling.support_checkout import REPO_ROOT as ROOT, copy_repo_files, fixture_git, installed_python_env
+from tests.tooling.support_checkout import REPO_ROOT as ROOT, copy_repo_files, fixture_git, installed_python_env, use_paired_release
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-INPUTS = "target/bench-reports/release-inputs.json"
+INPUTS = "target/bench-reports/public/release-inputs.json"
 
 
 @pytest.fixture
 def consumer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "consumer with spaces"
     root.mkdir()
-    (root / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.5.4"\n', encoding="utf-8")
+    (root / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.6.2"\n', encoding="utf-8")
     (root / ".gitignore").write_bytes(b"/target/\n")
     copy_repo_files(root, "tooling/measurements/full.toml", "tooling/performance-release.toml")
+    use_paired_release(root)
     fixture_git(root, "init", "--quiet")
-    for tag in ("v0.5.1", "v0.5.2", "v0.5.3", "head"):
-        release = "0.5.4" if tag == "head" else tag.removeprefix("v")
+    for tag in ("v0.5.4", "v0.6.0", "v0.6.1", "head"):
+        release = "0.6.2" if tag == "head" else tag.removeprefix("v")
         (root / "Cargo.toml").write_text(f'[package]\nname = "fixture"\nversion = "{release}"\n', encoding="utf-8", newline="\n")
         fixture_git(root, "add", "Cargo.toml")
         fixture_git(root, "commit", "--allow-empty", "--quiet", "-m", tag)
@@ -54,28 +55,29 @@ def releases(monkeypatch: pytest.MonkeyPatch, *tags: str) -> None:
 def test_preparation_resolves_prospective_head_or_publication_order(
     consumer: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], published: bool
 ) -> None:
-    current = "v0.5.3" if published else "v0.5.4"
+    current = "v0.6.1" if published else "v0.6.2"
     (consumer / "Cargo.toml").write_text(f'[package]\nname = "fixture"\nversion = "{current[1:]}"\n', encoding="utf-8")
-    releases(monkeypatch, *(("v0.5.2", "v0.5.3") if published else ("v0.5.3", "v0.5.2")))
+    releases(monkeypatch, *(("v0.6.0", "v0.6.1") if published else ("v0.6.1", "v0.6.0")))
     before = run_git_command(["--no-pager", "show-ref"], cwd=consumer).stdout
     assert main(["performance", "prepare", "tooling/performance-release.toml"]) == 0
     assert f"Saved preparation: {INPUTS}" in capsys.readouterr().out
     record = performance_release.load_preparation(consumer, settings(consumer))
     assert record.identities == {
-        "current": (current, run_git_command(["--no-pager", "rev-parse", "v0.5.3" if published else "HEAD"], cwd=consumer).stdout.strip()),
-        "baseline": ("v0.5.2", run_git_command(["--no-pager", "rev-parse", "v0.5.2"], cwd=consumer).stdout.strip()),
+        "current": (current, run_git_command(["--no-pager", "rev-parse", "v0.6.1" if published else "HEAD"], cwd=consumer).stdout.strip()),
+        "baseline": ("v0.6.0", run_git_command(["--no-pager", "rev-parse", "v0.6.0"], cwd=consumer).stdout.strip()),
     }
     assert run_git_command(["--no-pager", "show-ref"], cwd=consumer).stdout == before
-    assert not (consumer / "target/bench-reports/full").exists()
+    assert not (consumer / settings(consumer).payload).exists()
+    assert not (consumer / settings(consumer).manifest).exists()
 
 
 @pytest.mark.parametrize("failure", ["empty-history", "provider", "missing-tag", "old-release"])
 def test_failed_preparation_never_writes_partial_assertions(
     consumer: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failure: str
 ) -> None:
-    releases(monkeypatch, *(() if failure == "empty-history" else ("v0.5.1" if failure == "old-release" else "v0.5.3",)))
+    releases(monkeypatch, *(() if failure == "empty-history" else ("v0.5.4" if failure == "old-release" else "v0.6.1",)))
     if failure == "missing-tag":
-        fixture_git(consumer, "tag", "-d", "v0.5.3")
+        fixture_git(consumer, "tag", "-d", "v0.6.1")
     if failure == "provider":
 
         def unavailable(*_args: object, **_kwargs: object) -> tuple[PublishedRelease, ...]:
@@ -87,25 +89,25 @@ def test_failed_preparation_never_writes_partial_assertions(
     expected = {
         "empty-history": "a published stable release is required",
         "provider": "provider unavailable",
-        "missing-tag": "refs/tags/v0.5.3^{commit}",
-        "old-release": "requires v0.5.2 or newer",
+        "missing-tag": "refs/tags/v0.6.1^{commit}",
+        "old-release": "requires v0.6.0 or newer",
     }
     assert expected[failure] in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("changed", ["head", "baseline", "declaration", "package"])
 def test_readme_rejects_stale_preparation_before_publication(consumer: Path, monkeypatch: pytest.MonkeyPatch, changed: str) -> None:
-    releases(monkeypatch, "v0.5.3")
+    releases(monkeypatch, "v0.6.1")
     performance_release.prepare_performance(consumer, settings(consumer))
     if changed == "head":
         fixture_git(consumer, "commit", "--allow-empty", "--quiet", "-m", "later")
     elif changed == "baseline":
-        fixture_git(consumer, "tag", "--force", "v0.5.3", "HEAD")
+        fixture_git(consumer, "tag", "--force", "v0.6.1", "HEAD")
     elif changed == "declaration":
         path = consumer / "tooling/measurements/full.toml"
         path.write_bytes(path.read_bytes() + b"\n# changed\n")
     else:
-        (consumer / "Cargo.toml").write_bytes(b'[package]\nname="fixture"\nversion="0.5.5"\n')
+        (consumer / "Cargo.toml").write_bytes(b'[package]\nname="fixture"\nversion="0.6.3"\n')
     monkeypatch.setattr(performance_release, "published_releases", lambda *_args, **_kwargs: pytest.fail("README must not rediscover"))
     with pytest.raises(ValueError, match="stale preparation"):
         performance_release.load_readme_plan(consumer, settings(consumer))
@@ -122,14 +124,15 @@ def test_invalid_preparation_stops_before_readme_and_measurement(consumer: Path,
     for command in ("readme", "release"):
         assert main(["performance", command, "tooling/performance-release.toml"]) == 1
         assert expected in capsys.readouterr().err
-    assert not (consumer / "target/bench-reports/full").exists()
+    assert not (consumer / settings(consumer).payload).exists()
+    assert not (consumer / settings(consumer).manifest).exists()
 
 
 @pytest.mark.parametrize("owner_kind", ["directory", "file"])
 def test_fresh_acquisition_preserves_existing_owner_with_recovery_guidance(
     consumer: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], owner_kind: str
 ) -> None:
-    releases(monkeypatch, "v0.5.3")
+    releases(monkeypatch, "v0.6.1")
     performance_release.prepare_performance(consumer, settings(consumer))
     owner = consumer.parent / "independent owner"
     if owner_kind == "directory":
@@ -171,7 +174,7 @@ def test_fresh_recipe_preserves_configured_acquisition(consumer: Path, tmp_path:
         "checkpoint": checkpoint / "journal",
     }
     target = retained_paths[retained]
-    target.parent.mkdir(parents=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(b"retained bytes")
     # Run the installed prepare command against the fixture. Retained inputs must stop it before its tag fetch.
     command = ["--no-deps", "--set", "_run", "", "performance-release", "human", "300", "target/custom checkpoint"]
@@ -191,6 +194,7 @@ def test_release_prepares_before_measurement_and_readme_remains_separate() -> No
     assert f'{runner}uv run --locked --no-sync research-repo-tools performance prepare tooling/performance-release.toml "$@"' in preparation
     assert "git fetch" not in preparation
     measurement = dry_run(ROOT, "performance-release").stderr
+    assert measurement.count("--allow-git-mutations") == 1
     assert measurement.count("performance prepare tooling/performance-release.toml --fetch-tags --allow-git-mutations") == 1
     assert measurement.count("--release-intent") == 2
     assert measurement.count("research-repo-tools performance release tooling/performance-release.toml --release-intent") == 1
@@ -287,7 +291,6 @@ def test_release_recipe_stops_on_failure_without_publishing_readme(tmp_path: Pat
                 "release",
                 "tooling/performance-release.toml",
                 "--release-intent",
-                "--allow-git-mutations",
                 "--progress",
                 "human",
                 "--progress-cadence",
@@ -302,4 +305,4 @@ def test_release_recipe_stops_on_failure_without_publishing_readme(tmp_path: Pat
     assert result.returncode == status, result.stderr
     if status:
         assert f"fixture {failed_phase} failure" in result.stderr
-    assert f"exit {status}" in (root / "target/bench-reports/full/runtime.txt").read_text(encoding="utf-8")
+    assert f"exit {status}" in (root / "target/bench-reports/public/runtime.txt").read_text(encoding="utf-8")
