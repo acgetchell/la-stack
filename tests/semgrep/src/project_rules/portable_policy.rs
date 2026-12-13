@@ -83,8 +83,12 @@ fn clippy_allow_fixture() {}
 fn clippy_expect_fixture() {}
 
 // ruleid: la-stack.rust.no-ignored-tests
-#[ignore = "use an explicit slow-test feature"]
+#[ignore = "would bypass both test suites"]
 fn ignored_test_fixture() {}
+
+// ok: la-stack.rust.no-ignored-tests
+#[test]
+fn enabled_test_fixture() {}
 
 // ruleid: la-stack.rust.expect-requires-reason
 #[expect(clippy::too_many_lines)]

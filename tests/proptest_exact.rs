@@ -878,6 +878,14 @@ macro_rules! gen_extreme_exponent_det_filter_proptests {
                                 scale * row.iter().map(|x| x.abs()).fold(1.0, f64::max)
                             });
                             prop_assert!(ceiling.is_infinite(), "spurious overflow: {error:?}");
+                            if $d == 2 {
+                                // Row maxima can share a column. Bound both actual
+                                // products independently, leaving room for rounding.
+                                let entry = |i: usize, j: usize| rational_from_f64(entries[i][j]).abs();
+                                let permanent = entry(0, 0) * entry(1, 1) + entry(0, 1) * entry(1, 0);
+                                prop_assert!(permanent > rational_from_f64(f64::MAX / 2.0),
+                                    "spurious 2D overflow: {error:?}");
+                            }
                             if error == LaError::non_finite_computation_scalar(ArithmeticOperation::Determinant) {
                                 prop_assert_eq!(matrix.det_direct(), Err(error));
                             } else {
@@ -897,6 +905,21 @@ macro_rules! gen_extreme_exponent_det_filter_proptests {
 gen_extreme_exponent_det_filter_proptests!(2);
 gen_extreme_exponent_det_filter_proptests!(3);
 gen_extreme_exponent_det_filter_proptests!(4);
+
+#[test]
+fn determinant_bound_does_not_multiply_same_column_maxima() {
+    let h = 2.0_f64.powi(900);
+    let matrix = Matrix::try_from_rows([[h, 1.0], [h, 2.0]]).unwrap();
+    let pair = matrix
+        .det_direct_with_errbound()
+        .unwrap()
+        .expect("3h is finite");
+    assert_eq!(pair.determinant().to_bits(), h.to_bits());
+    assert_eq!(
+        pair.certified_nonzero_sign(),
+        Some(DeterminantSign::Positive)
+    );
+}
 
 /// Mixed-scale diagonal matrices stress per-row scaling and exponent summation:
 /// zeros, subnormals, tiny normal values, ordinary values, and very large

@@ -462,10 +462,12 @@ performance-resume checkpoint="target/bench-reports/public/checkpoint" progress=
 plot-vs-linalg current_tag current_revision *args: python-sync
     #!/usr/bin/env bash
     set -euo pipefail
-    sources=(--current-release "$1" --current-revision "$2")
+    # RRT compares publication assertions with the recorded, v-prefixed tags.
+    stable='^v?[0-9]+\.[0-9]+\.[0-9]+$'
+    sources=(--current-release "v${1#v}" --current-revision "$2")
     shift 2
-    if [[ $# -ge 2 && $1 == v* ]]; then
-        sources+=(--baseline-release "$1" --baseline-revision "$2")
+    if [[ $# -ge 2 && $1 =~ $stable ]]; then
+        sources+=(--baseline-release "v${1#v}" --baseline-revision "$2")
         shift 2
     fi
     if [[ $# -gt 2 ]]; then

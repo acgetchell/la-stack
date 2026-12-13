@@ -18,12 +18,13 @@ fn register<const D: usize>(c: &mut Criterion) {
     let matrix = Matrix::<D>::identity();
     let rows = *matrix.as_rows();
     let vector = Vector::<D>::try_new([1.0; D]).or_abort("public vector fixture");
-    let tolerance = Tolerance::try_new(0.0).or_abort("public tolerance fixture");
+    let strict = Tolerance::try_new(0.0).or_abort("strict symmetry tolerance");
+    let relative = Tolerance::try_new(1e-12).or_abort("relative symmetry tolerance");
     assert_eq!(matrix.det().or_abort("identity determinant"), 1.0);
-    assert!(matrix.is_symmetric(tolerance).or_abort("identity symmetry"));
+    assert!(matrix.is_symmetric(strict).or_abort("identity symmetry"));
     assert_eq!(
         matrix
-            .first_asymmetry(tolerance)
+            .first_asymmetry(relative)
             .or_abort("identity asymmetry"),
         None
     );
@@ -81,13 +82,13 @@ fn register<const D: usize>(c: &mut Criterion) {
     bench!(
         "is_symmetric",
         black_box(&matrix)
-            .is_symmetric(black_box(tolerance))
+            .is_symmetric(black_box(strict))
             .or_abort("symmetry")
     );
     bench!(
         "first_asymmetry",
         black_box(&matrix)
-            .first_asymmetry(black_box(tolerance))
+            .first_asymmetry(black_box(relative))
             .or_abort("asymmetry")
     );
     bench!(

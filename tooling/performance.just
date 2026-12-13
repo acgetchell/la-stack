@@ -1,6 +1,10 @@
 # Captured native commands run in the measured checkout with its phase environment.
 # Pass "list" to discover Criterion IDs or "test" to exercise cases without timing.
 
+# Standalone gates use the same build layout as the measurement driver.
+export CARGO_TARGET_DIR := env("CARGO_TARGET_DIR", "target/build")
+export CARGO_BUILD_BUILD_DIR := env("CARGO_BUILD_BUILD_DIR", CARGO_TARGET_DIR / "intermediates")
+
 # Cargo runs benches from each package root, including benches/comparison.
 # Resolve the shared output tree before those working directories change.
 export CRITERION_HOME := absolute_path(env("CRITERION_HOME", "target/criterion"))
@@ -14,14 +18,25 @@ angle_cases := '/prepared_vector$|^angle_d[3-6]/(dense|subnormal)/(borrowed_slic
 exact_cases := '^(canonical_conversion_(.*_d[35]|(dyadic|non_dyadic)_d[24])/|exact_(d[2-5]|random_corpus_d[2-5]|near_singular_3x3|large_entries_3x3|hilbert_[45]x[45])/|rational_input_.*d[2-8]/(det_sign_row_cleared_bareiss|det_row_cleared_bareiss|solve_row_cleared_bareiss)$)'
 solve_cases := '/prepared$|^rational_solve/(diagonal|dense)/(dyadic|rational)_d[248]/(construct|adapter)$'
 
+# A standalone gate has no preceding benchmark discovery to build the release library.
+[private]
+_gate-release features="bench,exact": && _readme-input-check
+    cargo build --locked --release --lib --target {{ host_target }} --features {{ quote(features) }}
+
 # Discovery and integration gates must both compile without the generated README.
 [private]
 [script("uv", "run", "--locked", "--no-sync", "python", "-I")]
 _readme-input-check:
+    import os
     import re
     from pathlib import Path
 
-    root = Path("target/build").resolve(strict=True)
+    # These recipes run from the workspace root. Cargo expands this placeholder
+    # before creating the compiler output directory.
+    build_dir = os.environ["CARGO_BUILD_BUILD_DIR"]
+    if "{" in build_dir.replace("{workspace-root}", ""):
+        raise SystemExit("CARGO_BUILD_BUILD_DIR must use a literal path or the {workspace-root} template")
+    root = Path(build_dir.replace("{workspace-root}", str(Path.cwd()))).resolve(strict=True)
     profiles = set()
     files = sorted(root.rglob("la_stack-*.d"))
     if not files:
@@ -51,19 +66,19 @@ core-default mode="measure": (native "vs_linalg" '^d[0-9]+/la_stack_(det.*|dot|i
 
 default-operations mode="measure" sample="": (native "angle" angle_cases "bench" mode sample) (native "gram" '/la_stack$' "bench" mode sample) (native "interval" "" "bench" mode sample) (native "linear_form" "" "bench" mode sample) (native "public_api" "" "bench" mode sample)
 
-gate: && _readme-input-check
+gate: && _gate-release
     cargo test --locked --target {{ host_target }} --workspace --features bench,exact --test vs_linalg_inputs --test exact_bench_config
 
-gate-column-basis: && _readme-input-check
+gate-column-basis: && (_gate-release "bench")
     cargo test --locked --target {{ host_target }} --features bench --test column_basis
 
-gate-interval-solve: && _readme-input-check
+gate-interval-solve: && _gate-release
     cargo test --locked --target {{ host_target }} --features bench,exact --test interval_solve
 
-gate-polynomial: && _readme-input-check
+gate-polynomial: && _gate-release
     cargo test --locked --target {{ host_target }} --features bench,exact --test polynomial_bench_inputs
 
-gate-rational-dot: && _readme-input-check
+gate-rational-dot: && _gate-release
     cargo test --locked --target {{ host_target }} --features bench,exact --test rational_dot
 
 interval-solve mode="measure": (native "interval_solve" "" "bench" mode)

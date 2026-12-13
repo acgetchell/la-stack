@@ -409,7 +409,7 @@ overlap with zero is explicitly inconclusive. This default-feature surface is
 distinct from arbitrary-precision exact arithmetic.
 
 With `features = ["exact"]`, callers can either lift stored binary64 inputs
-losslessly or supply already-exact rational inputs for
+losslessly or supply [already-exact rational inputs][refs-rational-inputs] for
 [exact determinant signs][refs-exact-sign], determinant values, and
 [solves][refs-exact-solve]. Exactness over binary64 input starts at the
 stored values and cannot recover information rounded away before construction.
@@ -616,7 +616,7 @@ expectations are validated outside the timed closures.
 
 ## 🤝 Contributing
 
-See [CONTRIBUTING.md](https://github.com/acgetchell/la-stack/blob/main/CONTRIBUTING.md)
+See [CONTRIBUTING.md][contributing]
 for prerequisite setup, checks and fixes, tests, security scans, and PR preparation.
 Coverage execution belongs in
 [Measuring coverage](https://github.com/acgetchell/la-stack/blob/main/docs/MEASURING_COVERAGE.md).
@@ -639,8 +639,10 @@ For canonical references to the algorithms used by this crate, see
 AI coding assistants should read
 [AGENTS.md](https://github.com/acgetchell/la-stack/blob/main/AGENTS.md)
 before proposing or applying changes. See
-[CONTRIBUTING.md](https://github.com/acgetchell/la-stack/blob/main/CONTRIBUTING.md)
+[CONTRIBUTING.md][contributing]
 for the repository's AI-assisted development note.
+
+[contributing]: https://github.com/acgetchell/la-stack/blob/main/CONTRIBUTING.md
 
 ## 📜 License
 
@@ -663,6 +665,7 @@ BSD 3-Clause License. See [LICENSE](https://github.com/acgetchell/la-stack/blob/
 [refs-det-bound]: https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#absolute-error-bound-for-closed-form-determinants
 [refs-exact-sign]: https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#exact-determinant-sign-adaptive-precision-integer-arithmetic
 [refs-exact-solve]: https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#exact-linear-system-solve-hybrid-bareiss--bigrational
+[refs-rational-inputs]: https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#exact-rational-inputs-and-row-denominator-clearing
 [refs-gram]: https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#gram-matrices-and-geometric-measures
 [refs-interval]: https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#outward-rounded-interval-determinant-sign
 [refs-ldlt]: https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#ldlᵀ-factorization-exactly-symmetric-positive-definite-inputs

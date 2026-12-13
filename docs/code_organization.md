@@ -127,7 +127,8 @@ The [Cargo manifest](../Cargo.toml) owns feature and dependency declarations.
   runnable API examples.
 - Python tests live under `tests/tooling/` and run with pytest through
   `just test-python` or the aggregate validation workflows.
-  `conftest.py` isolates Git settings for each test and its child processes.
+  `conftest.py` isolates Git settings once per pytest worker session.
+  Child processes inherit those settings.
   `support_checkout.py` copies selected inputs and builds disposable Git histories.
   `support_evidence.py` owns shared provider fixtures and the subprocess verifier
   bootstrap. The toolchain integration tests verify the installed supplier against the manifest and lockfile.
@@ -288,9 +289,9 @@ inputs, probes, environment and sampling. Its first run measures only the curren
 revision, including all 16 LU peer cases. `tooling/performance-policy.toml`
 is the independent scientific catalog used by consumer acceptance tests.
 `tooling/measurements/{full,non-exact}.toml` owns optional paired diagnostics.
-Each uses identical cases on both revisions and current peer timings for plots.
-The full plan follows the release inventory. The shorter plan selects only the
-eight operations shared by la-stack, nalgebra and faer.
+Each uses identical cases on both revisions. The full diagnostic follows
+the release inventory and produces a local report. The shorter diagnostic
+selects eight shared operations and plots peers from the current revision.
 The root `dependency-sources.toml` declares Python/Cargo release ownership for
 shared dependency validation and is included in benchmark harness inputs.
 The [archived workload review](archive/development/benchmark-workload-review.md) records the scientific
@@ -300,12 +301,12 @@ The [archived candidate review](archive/development/benchmark-candidate-review.m
 release-ordering and trust review for resume and acquisition reuse. The
 release guide owns the implemented operational procedure.
 
-`tooling/performance-report.toml` binds release eligibility to the full
-measurement declaration and owns the current report and immutable history.
+`tooling/performance-report.toml` binds release eligibility to
+`benchmark-series/public.toml` and owns the current report and immutable history.
 `tooling/performance-readme.toml` declares the canonical README view, formatter,
 freshness checks and tagged evidence links. Static named configurations under
-`tooling/plots/{retained,scratch}/` preserve LU solve with mean/median and
-linear/log choices. `tooling/plots/non-exact/` retains eight diagnostic metrics.
+`tooling/plots/{retained,scratch}/` use that public series for LU solve with
+mean/median and linear/log choices. `tooling/plots/non-exact/` retains eight diagnostic metrics.
 All views require explicit input ownership.
 
 `tooling/performance-release.toml` declares independent preparation storage and

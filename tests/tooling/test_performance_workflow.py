@@ -43,7 +43,7 @@ from research_repo_tools.suite_runs import comparison_incompatibilities, parse_s
 from research_repo_tools.worktrees import capture_snapshot
 
 from tests.tooling.support_checkout import PYTHON_ENV_FILES, REPO_ROOT as ROOT, copy_repo_files, fixture_git, installed_python_env, use_paired_release
-from tests.tooling.support_evidence import REPOSITORY, run_bash_fixture, staged_transfer
+from tests.tooling.support_evidence import REPOSITORY, recorded_arguments, run_bash_fixture, staged_transfer
 from tests.tooling.support_workflow import read_workflow
 
 if TYPE_CHECKING:
@@ -397,6 +397,7 @@ def test_canonical_readme_selects_absolute_lu_solve_medians() -> None:
     [
         ("none", ""),
         ("readme", "benchmark compilation reads README.md"),
+        ("debug-readme", "benchmark compilation reads README.md"),
         ("case-alias", "benchmark compilation reads README.md"),
         ("missing-bench", "missing benchmark-discovery or correctness-gate"),
         ("missing-gate", "missing benchmark-discovery or correctness-gate"),
@@ -409,27 +410,56 @@ def test_input_gate_requires_both_native_profiles(tmp_path: Path, failure: str, 
     for profile in ("debug", "release"):
         if (failure, profile) in {("missing-bench", "release"), ("missing-gate", "debug")}:
             continue
-        path = tmp_path / "target/build" / profile / "deps/la_stack-abcdef.d"
+        path = tmp_path / "custom build" / profile / "deps/la_stack-abcdef.d"
         path.parent.mkdir(parents=True)
         data = b"target: src/lib.rs\n"
-        if profile == "release":
-            if failure == "readme":
-                data += b"src/../README.md:\n"
-            elif failure == "case-alias":
-                data += b"C:\\fixture\\src\\..\\ReadMe.MD:\r\n"
-            elif failure == "empty":
-                data = b""
+        if (failure, profile) in {("readme", "release"), ("debug-readme", "debug")}:
+            data += b"src/../README.md:\n"
+        elif (failure, profile) == ("case-alias", "release"):
+            data += b"C:\\fixture\\src\\..\\ReadMe.MD:\r\n"
+        elif (failure, profile) == ("empty", "release"):
+            data = b""
         path.write_bytes(data)
     result = run_command(
         "just",
         ["--no-deps", "--justfile", str(ROOT / "tooling/performance.just"), "--working-directory", str(tmp_path), "_readme-input-check"],
         cwd=tmp_path,
-        env=ChainMap({"UV_PROJECT_ENVIRONMENT": sys.prefix}, os.environ),
+        env=installed_python_env(CARGO_BUILD_BUILD_DIR="custom build"),
         check=False,
     )
     assert result.returncode == (0 if failure == "none" else 1), result.stderr
     if diagnostic:
         assert diagnostic in result.stderr
+
+
+@pytest.mark.parametrize("build_dir", [None, "{workspace-root}/custom build"])
+def test_standalone_gate_builds_both_profiles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, build_dir: str | None) -> None:
+    """Run the real gate without discovery, cached artifacts, or network dependencies."""
+    copy_repo_files(tmp_path, *PYTHON_ENV_FILES, "rust-toolchain.toml")
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    if build_dir is None:
+        monkeypatch.delenv("CARGO_BUILD_BUILD_DIR", raising=False)
+    else:
+        monkeypatch.setenv("CARGO_BUILD_BUILD_DIR", build_dir)
+    (tmp_path / "Cargo.toml").write_text(
+        '[package]\nname = "la-stack"\nversion = "0.0.0"\nedition = "2024"\n\n[features]\nbench = []\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    for name in ("src/lib.rs", "tests/column_basis.rs"):
+        source = tmp_path / name
+        source.parent.mkdir()
+        source.touch()
+    run_command("cargo", ["generate-lockfile", "--offline"], cwd=tmp_path)
+    run_command(
+        "just",
+        ["--justfile", str(ROOT / "tooling/performance.just"), "--working-directory", str(tmp_path), "gate-column-basis"],
+        cwd=tmp_path,
+        env=installed_python_env(CARGO_NET_OFFLINE="true"),
+    )
+    output = tmp_path / ("target/build/intermediates" if build_dir is None else "custom build")
+    for profile in ("debug", "release"):
+        assert any(output.rglob(f"{profile}/**/la_stack-*.d"))
 
 
 def test_checkpoint_resume_preserves_completed_scientific_pairs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -521,6 +551,40 @@ def test_comparison_recipe_modes(tmp_path: Path, mode: list[str], flags: list[st
         assert {name for name in candidates if re.search(selector, name)} == library | peers
 
 
+@pytest.mark.parametrize(
+    ("recipe_name", "target", "prefixes", "excluded"),
+    [
+        ("default-operations", "angle", ("angle_",), {"angle_d3/dense_varied/borrowed_slice", "angle_d4/dense/prepared_vector_extra"}),
+        (
+            "common-public-exact",
+            "exact",
+            ("canonical_conversion_", "exact_", "rational_input_"),
+            {"canonical_conversion_below_overflow_d2/rounded_result", "exact_d6/det", "rational_input_d2/solve_row_cleared_bareiss_extra"},
+        ),
+        (
+            "common-public-exact",
+            "rational_solve",
+            ("rational_solve/",),
+            {"rational_solve/dense/dyadic_d3/adapter", "rational_solve/diagonal/rational_d8/construct_extra"},
+        ),
+    ],
+)
+def test_public_selectors_match_the_scientific_catalog(tmp_path: Path, recipe_name: str, target: str, prefixes: tuple[str, ...], excluded: set[str]) -> None:
+    """Check the filters passed to Cargo without starting a benchmark."""
+    script = dry_run(ROOT, recipe_name, ["list"], justfile=Path("tooling/performance.just")).stderr
+    result = run_bash_fixture('cargo() { printf "%s\\0" "$@"; }\n' + script, tmp_path)
+    assert result.returncode == 0, result.stderr
+    args = recorded_arguments(result.stdout)
+    position = args.index(target)
+    assert args[position - 1 : position + 2] == ["--bench", target, "--"]
+    selector = args[position + 2]
+    library, _ = scientific_ids()
+    expected = {case for case in library if case.startswith(prefixes)}
+    assert expected
+    assert expected.isdisjoint(excluded)
+    assert {case for case in expected | excluded if re.search(selector, case)} == expected
+
+
 def test_native_recipes_preserve_scientific_gates_and_peer_reuse() -> None:
     justfile = Path("tooling/performance.just")
     plan = declaration(ROOT)
@@ -543,7 +607,9 @@ def test_native_recipes_preserve_scientific_gates_and_peer_reuse() -> None:
                 if f"--bench '{target['name']}'" in measured:
                     measured_targets.add(target["name"])
         gate = dry_run(ROOT, suite.measurement.current.gate[-1], justfile=justfile).stderr
-        assert gate.index("cargo test --locked") < gate.index("benchmark compilation reads README.md")
+        check = gate.index("benchmark compilation reads README.md")
+        assert gate.index("cargo test --locked") < check
+        assert gate.index("cargo build --locked --release --lib") < check
         if suite.name in dedicated_tests:
             assert dedicated_tests[suite.name] in re.findall(r"--test\s+([\w-]+)", gate)
     targets = {
@@ -1012,6 +1078,7 @@ def series_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Pa
 
 
 def prepare_series_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pair: ReleasePair) -> tuple[Path, dict[str, str]]:
+    """Stub dependency checks and return the live tag map shared by all three release API fixtures."""
     _, root = prepared(tmp_path, pair)
     published = {pair.baseline: fixture_git(root, "rev-parse", pair.baseline)}
 
@@ -1246,17 +1313,27 @@ def test_working_tree_inputs_include_nonignored_untracked_consumer_sources(compl
         assert "src/untracked.rs" in json.loads(dict(source.context)["source-inventory"])
 
 
+def assert_matching_measurements(evidence: Evidence) -> None:
+    """Allow only ratio exclusions explained by missing facts on the same host."""
+    hosts = {phase: json.loads(dict(source.context)["host"]) for phase, source in evidence.sources}
+    assert hosts["baseline"] == hosts["current"]
+    missing = {field for field, value in hosts["current"].items() if value is None}
+    expected = {f"{phase} host {field} is unknown" for phase in hosts for field in missing}
+    expected.update(f"context.{field}: differs or is unknown" for field in missing & {"os", "architecture", "cpu"})
+    assert set(ratio_incompatibilities(evidence)) == expected
+
+
 def test_actual_non_exact_measurement_recipe_discovers_and_retains_complete_samples(tmp_path: Path) -> None:
     baseline, root = prepared(tmp_path)
     fixture_git(root, "tag", PAIR.current)
-    asserted = [PAIR.current, resolve_revision(root, "HEAD"), PAIR.baseline, resolve_revision(baseline, "HEAD")]
+    asserted = [PAIR.current, resolve_revision(root, "HEAD"), PAIR.baseline.removeprefix("v"), resolve_revision(baseline, "HEAD")]
     result = recipe(root, "performance-measure", PAIR.current, PAIR.baseline, "non-exact")
     assert result.returncode == 0, result.stdout + result.stderr
     evidence = load_evidence(root / "target/bench-reports/non-exact/run.json", root / "target/bench-reports/non-exact/evidence.json")
     plan = declaration(root, "non-exact")
     assert isinstance(plan, CompleteMeasurementPlan)
     run = validate_run_policy(evidence, plan)
-    assert ratio_incompatibilities(evidence) == ()
+    assert_matching_measurements(evidence)
     assert "context.tool.cargo-fingerprint" in plan.measurement.compatible
     library, peers = scientific_ids("non-exact")
     assert all(set(sample.policy.expected) == library | peers for _phase, sample in run.phases)

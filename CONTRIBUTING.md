@@ -347,9 +347,10 @@ This cache does not replace project builds or validation. See the
 [integration reference](docs/dev/release-flow-integration.md#hosted-ci-stages)
 for graph ownership and release-evidence boundaries.
 
-`la-stack` intentionally has no notebook validation bucket: the repository has
-no notebooks or supported Python binding surface. Add notebook tooling only
-alongside an actual maintained notebook interface rather than speculatively.
+Keep reusable study analysis in Jupyter notebooks under `notebooks/`.
+Criterion owns timing. A notebook can analyze the retained measurements and
+document their provenance. Add RRT's notebook environment and validation
+when the first maintained notebook lands. This repository currently has none.
 
 ## Project References
 

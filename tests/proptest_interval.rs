@@ -405,6 +405,33 @@ fn interval_det_expansion<const D: usize>(
     sum
 }
 
+struct WideMatrix<const D: usize> {
+    lower: [[f64; D]; D],
+    upper: [[f64; D]; D],
+    matrix: IntervalMatrix<D>,
+}
+
+fn wide_matrix<const D: usize>(centers: [[i8; D]; D], radii: [[u8; D]; D]) -> WideMatrix<D> {
+    let endpoints = |sign: i16| {
+        from_fn(|i| {
+            from_fn(|j| f64::from(i16::from(centers[i][j]) + sign * i16::from(radii[i][j] % 3)))
+        })
+    };
+    let lower = endpoints(-1);
+    let upper = endpoints(1);
+    let matrix = IntervalMatrix::from_rows(from_fn(|i| {
+        from_fn(|j| {
+            Interval::try_new(lower[i][j], upper[i][j])
+                .expect("integer endpoints are finite and ordered")
+        })
+    }));
+    WideMatrix {
+        lower,
+        upper,
+        matrix,
+    }
+}
+
 macro_rules! gen_interval_determinant_proptests {
     ($d:literal) => {
         paste! {
@@ -445,25 +472,11 @@ macro_rules! gen_interval_determinant_proptests {
                     raw_radii in any::<[[u8; $d]; $d]>(),
                 ) {
                     let center_rows = f64_rows(raw_rows);
-                    let lower_rows = from_fn(|row| from_fn(|column| {
-                        let center = i16::from(raw_rows[row][column]);
-                        let radius = i16::from(raw_radii[row][column] % 3);
-                        f64::from(center - radius)
-                    }));
-                    let upper_rows = from_fn(|row| from_fn(|column| {
-                        let center = i16::from(raw_rows[row][column]);
-                        let radius = i16::from(raw_radii[row][column] % 3);
-                        f64::from(center + radius)
-                    }));
-                    let interval_rows = from_fn(|row| from_fn(|column| {
-                        Interval::try_new(lower_rows[row][column], upper_rows[row][column])
-                            .expect("integer endpoints are finite and ordered")
-                    }));
-                    let matrix = IntervalMatrix::<$d>::from_rows(interval_rows);
+                    let WideMatrix { lower, upper, matrix } = wide_matrix(raw_rows, raw_radii);
                     let determinant = matrix.det()?;
                     let sign = matrix.det_sign()?;
 
-                    for selected_rows in [&lower_rows, &center_rows, &upper_rows] {
+                    for selected_rows in [&lower, &center_rows, &upper] {
                         let exact = rational_det(selected_rows);
                         assert_determinant_evidence(determinant, sign, &exact)?;
                     }
@@ -488,31 +501,14 @@ proptest! {
         raw_rows in any::<[[i8; 2]; 2]>(),
         raw_radii in any::<[[u8; 2]; 2]>(),
     ) {
-        let lower_rows: [[f64; 2]; 2] = from_fn(|row| from_fn(|column| {
-            let center = i16::from(raw_rows[row][column]);
-            let radius = i16::from(raw_radii[row][column] % 3);
-            f64::from(center - radius)
-        }));
-        let upper_rows: [[f64; 2]; 2] = from_fn(|row| from_fn(|column| {
-            let center = i16::from(raw_rows[row][column]);
-            let radius = i16::from(raw_radii[row][column] % 3);
-            f64::from(center + radius)
-        }));
-        let matrix = IntervalMatrix::<2>::from_rows(from_fn(|row| from_fn(|column| {
-            Interval::try_new(lower_rows[row][column], upper_rows[row][column])
-                .expect("integer endpoints are finite and ordered")
-        })));
+        let WideMatrix { lower, upper, matrix } = wide_matrix(raw_rows, raw_radii);
         let determinant = matrix.det()?;
         let sign = matrix.det_sign()?;
 
         for endpoint_mask in 0_u8..16 {
             let selected_rows: [[f64; 2]; 2] = from_fn(|row| from_fn(|column| {
                 let bit = 1_u8 << (row * 2 + column);
-                if endpoint_mask & bit == 0 {
-                    lower_rows[row][column]
-                } else {
-                    upper_rows[row][column]
-                }
+                if endpoint_mask & bit == 0 { lower[row][column] } else { upper[row][column] }
             }));
             let exact = rational_det(&selected_rows);
             assert_determinant_evidence(determinant, sign, &exact)?;

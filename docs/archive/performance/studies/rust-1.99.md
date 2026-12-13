@@ -140,8 +140,7 @@ directories prevent compiler artifacts from mixing. Tests and builds finish
 before each measurement; timing jobs run serially, with no overlapping audit
 builds or validators. Other desktop activity is not controlled.
 
-The [retained measurement script](rust-1.99/measure.sh) runs from the repository
-root after correctness validation. All five suites use `bench,exact`, 100
+The [measurement script][measure] ran after correctness validation. All five suites use `bench,exact`, 100
 Criterion samples, a one-second warmup, a three-second measurement window,
 95% confidence intervals, and the default 1% noise threshold. Inputs are the
 existing validated fixtures; no construction or correctness assertions are
@@ -199,7 +198,7 @@ isolated copy; both timing runs use that lock with `--locked --offline`.
 Seventeen library cases were selected for longer reverse-order repeats:
 absolute first-pass mean changes of at least 5%, regressions whose interval
 crossed 5%, the noisy D=4 dot row, and the adjacent D=5 LU factorization. All
-eight downstream cases were repeated. The [library repeat commands](rust-1.99/repeat.sh)
+eight downstream cases were repeated. The [library repeat commands][repeat]
 use 100 samples, a two-second warmup, and five seconds of measurement, running
 1.99 before 1.98. This selection rule preserves unfavorable and noisy results.
 
@@ -277,20 +276,22 @@ The precise backend causes of the remaining downstream differences are
 unresolved performance questions. They are accepted migration costs, with
 correctness preserved; this study does not claim that every workload improves.
 
-The [downstream command script](rust-1.99/downstream.sh) accepts an isolated
-Delaunay `Cargo.toml` path and optional `repeat` mode. Reproduce with the
-downstream commit above, resolve the local Cargo patch once, and build both
-compiler/profile combinations before timing. The sibling checkout is not a
-measurement output directory.
+The [downstream script][downstream] used an isolated Delaunay manifest at
+the revision above. Both compiler profiles were built before timing with the
+same Cargo patch. A separate run repeated the measurements in reverse order.
 
 ## Code generation
 
-The retained [probe source](rust-1.99/codegen.rs) exposes thirteen public operations
-without modifying their implementations or timed benchmark closures. Compile it
-against each compiler's `bench,exact` library with `rustc --edition=2024
+The [probe source][probe] exposed thirteen public operations without modifying
+their implementations or timed closures. Both compilers used the matching
+`bench,exact` library and dependency directory with `rustc --edition=2024
 --crate-type=lib --crate-name codegen_audit -Dwarnings -Copt-level=3 -Clto=fat
--Ccodegen-units=1 --emit=asm,llvm-ir`, adding the matching dependency directory
-with `-L dependency=...` and `--extern la_stack=...`.
+-Ccodegen-units=1 --emit=asm,llvm-ir`.
+
+[measure]: https://github.com/acgetchell/la-stack/blob/a7ce9a5413afa8138d2a8b99f658b5752c90d050/docs/archive/performance/studies/rust-1.99/measure.sh
+[repeat]: https://github.com/acgetchell/la-stack/blob/a7ce9a5413afa8138d2a8b99f658b5752c90d050/docs/archive/performance/studies/rust-1.99/repeat.sh
+[downstream]: https://github.com/acgetchell/la-stack/blob/a7ce9a5413afa8138d2a8b99f658b5752c90d050/docs/archive/performance/studies/rust-1.99/downstream.sh
+[probe]: https://github.com/acgetchell/la-stack/blob/a7ce9a5413afa8138d2a8b99f658b5752c90d050/docs/archive/performance/studies/rust-1.99/codegen.rs
 
 Static instruction counts include cold error branches and exclude assembler
 directives. They describe these wrappers, not dynamic instruction counts or a

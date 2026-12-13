@@ -98,13 +98,13 @@ uses Delaunay's default features and its `exact` la-stack dependency, with the
 `perf` profile: optimization level 3, thin LTO, one codegen unit, and line-table
 debug information. No relaxed floating-point or target-CPU flags are used.
 
-The [measurement script](interval-reductions/measure.sh) runs prebuilt binaries
-serially after correctness validation. The maintained helper now resolves input
-directories before changing working directory and saves every invocation's logs
-and raw Criterion data under a fresh `<phase>.*` directory beside the binaries.
-It sets `CRITERION_HOME` separately for each comparison, preserving `new` and
-`change` when later phases run. The original script remains in the unchanged
-evidence archive; these reproduction fixes did not produce the historical tables.
+The study ran prebuilt binaries serially after correctness validation. The
+evidence archive contains the original measurement script. A [later revision][replay]
+resolved input paths before changing directories and isolated each invocation's
+logs and Criterion output. Those replay changes postdate the recorded tables.
+
+[replay]: https://github.com/acgetchell/la-stack/blob/a7ce9a5413afa8138d2a8b99f658b5752c90d050/docs/archive/performance/studies/interval-reductions/measure.sh
+
 Upstream uses 100 samples, a 0.2-second
 warmup, a one-second measurement window, and 10,000 resamples. Downstream uses
 100 samples, a one-second warmup, three seconds of measurement, and 10,000
@@ -143,44 +143,28 @@ patch to both private and adopted source copies before building their
 sampling configuration. The investigation below retains the earlier linear and
 flat measurements that motivated the final zero-product optimization.
 
-Build the upstream binaries with `cargo bench --locked --features bench,exact
---bench interval --bench linear_form --no-run --target-dir <revision-specific-output>`,
-running in each source directory and using the expanded harness for both source
-revisions. Build downstream with `cargo bench --profile perf
+The study built the upstream binaries with `cargo bench --locked --features bench,exact
+--bench interval --bench linear_form --no-run --target-dir <revision-specific-output>`
+in each source directory using the expanded harness for both revisions.
+The downstream build used `cargo bench --profile perf
 --bench cold_path_predicates --bench realization_validation --no-run`, adding
 `--config 'patch.crates-io.la-stack.path="<library-source>"'` for the selected
-library. Preserve separate upstream build directories and save each executable.
+library. The two upstream builds used separate directories and saved executables.
 A pilot that shared an output directory was excluded after symbol inspection
 found the candidate-only integer-fallback symbol in its baseline executable.
-Final baseline binaries must contain no `compare_product_with_rounded_integer`
-symbol; final candidate binaries retain that fallback. The script accepts the
-saved-binary directory, the upstream directory, and the isolated downstream
-directory; its optional fourth
-argument `repeat` runs the downstream reverse-order comparison; `downstream`
-reruns just the downstream suites. The `control` phase runs the extended 3D
-whole-validation comparison with 200 samples. The `confirm`
-phase repeats unfavorable upstream cases and measures the selected downstream
-controls with longer windows. The historical `flat` phase uses separately saved
+The final baseline binaries lacked the `compare_product_with_rounded_integer`
+symbol and the candidates retained it. The `repeat` phase reversed the downstream
+order. The `control` phase extended the 3D whole-validation comparison to 200
+samples. The `confirm` phase repeated unfavorable upstream cases and selected
+downstream controls with longer windows. The `flat` phase used separately saved
 `realization-flat-private` and `realization-flat-after` binaries, each rebuilt
 with the identical [sampling-mode patch](interval-reductions/flat-sampling.patch).
 Their only harness change selects Criterion's `Flat` sampling for narrow-phase
 cases. Fixture construction and correctness assertions remain outside timing.
 
-The helper prints its output directory. Within it, export the preserved data
-using `compare.py` from the evidence archive, running from the repository root:
-
-```sh
-uv run --locked <extracted>/compare.py <measure-output>/upstream-data issue-before
-uv run --locked <extracted>/compare.py <measure-output>/downstream-data private-final
-uv run --locked <extracted>/compare.py <repeat-output>/downstream-repeat-data adopted-repeat reverse
-uv run --locked <extracted>/compare.py <control-output>/control-3d-data control-3d reverse 200
-```
-
-The `downstream` phase also writes `downstream-data`. For `confirm`, export
-`upstream-confirm-data` with `adopted-confirm reverse`, `confirm-forward-data`
-with `confirm-forward`, and `confirm-reverse-data` with `confirm-reverse reverse`.
-The `flat` phase similarly writes `flat-forward-data` and `flat-reverse-data`
-with their matching baseline labels; only the reverse export takes `reverse`.
+The archive's `compare.py` exporter used the corresponding phase labels and
+reversed the comparison direction for reverse-order runs. The linked tables
+below retain the results.
 
 ## Library measurements
 

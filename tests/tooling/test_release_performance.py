@@ -26,7 +26,6 @@ INPUTS = "target/bench-reports/public/release-inputs.json"
 def consumer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "consumer with spaces"
     root.mkdir()
-    (root / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.6.2"\n', encoding="utf-8")
     (root / ".gitignore").write_bytes(b"/target/\n")
     copy_repo_files(root, "tooling/measurements/full.toml", "tooling/performance-release.toml")
     use_paired_release(root)
@@ -35,7 +34,7 @@ def consumer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         release = "0.6.2" if tag == "head" else tag.removeprefix("v")
         (root / "Cargo.toml").write_text(f'[package]\nname = "fixture"\nversion = "{release}"\n', encoding="utf-8", newline="\n")
         fixture_git(root, "add", "Cargo.toml")
-        fixture_git(root, "commit", "--allow-empty", "--quiet", "-m", tag)
+        fixture_git(root, "commit", "--quiet", "-m", tag)
         if tag != "head":
             fixture_git(root, "tag", tag)
     monkeypatch.chdir(root)

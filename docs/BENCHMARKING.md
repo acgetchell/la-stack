@@ -157,7 +157,7 @@ inputs before release acquisition. Only the declared outputs may change afterwar
 | Angles: vector, checked slice, construction followed by angle | `angle`, default, vetted dense/sparse/endpoint fixtures at D=3–6; excludes the control kernel |
 | Certified dot products, affine differences, certificate endpoints and threshold decisions | `linear_form`, default, prepared and projection-batch regimes at D=2–6 |
 | Column bases | `column_basis`, default, 55 square/rectangular, rank-deficient, rescaled and affine cases |
-| Construction, storage access, mutation, symmetry and tolerances | `public_api`, default, D=2–5; accessor rows combine trivial queries; mutations reset a local copy |
+| Construction, storage access, mutation, symmetry and tolerances | `public_api`, default, D=2–5. Accessors combine trivial queries. Mutations reset a local copy. On the identity, `is_symmetric` uses zero tolerance and `first_asymmetry` uses a relative tolerance of 1e-12. |
 | Exact determinant/sign/solve and strict/rounded binary64 APIs | `exact`, exact, fixed/corpus/adversarial inputs at D=2–5 |
 | Exact scalar, array and canonical-vector conversions | `public_api` scalar and `exact` conversions, exact, D=2–5 where applicable, with strict rejection and range boundaries |
 | Gram construction | `gram`, default, square and embedded inputs through coordinate dimension 8; excludes hand-written controls |
@@ -376,9 +376,11 @@ Separate `*_endpoints` cases request both outward endpoints, accounting for
 certificate construction and endpoint derivation together. At D=4 the three
 `decision_*` rows compute a bounded dot product and call `certified_greater_than`.
 They check both decisive outcomes and an overlapping interval before timing.
-Repeated projection batches reuse a common vertex at the origin and after an
-exact translation, with separate construction-only, prepared, and
-construction-inclusive measurements. The original D=4 plain-dot control remains.
+Projection batches share a vertex at the origin or at an exact translation.
+`construction` times only `Vector::try_new` for that vertex. `prepared` times
+the projections with all inputs ready. `with_construction` builds all
+`2D + 2` vectors (the axis, shared vertex and two sets of D vertices) and
+runs the projections. The original D=4 plain-dot control remains.
 Fixture expectations are validated outside the timed closures.
 Release acquisition includes these public certified reduction operations.
 
@@ -629,8 +631,10 @@ the selected statistic from `target/criterion/d{D}/{benchmark}/{sample}/estimate
 The README table reads median estimates and intervals in nanoseconds from validated
 complete-run evidence. Lower is better,
 but point-estimate ratios alone are descriptive and do not establish a
-statistically supported performance difference. Preserve Criterion confidence
-intervals or repeat controlled runs when making a stronger claim.
+statistically supported performance difference. Individual Criterion intervals
+describe uncertainty in each timing. For a stronger claim, repeat controlled
+trials on compatible workloads and estimate a confidence interval for the
+difference or ratio, accounting for any pairing between trials.
 For experimental-design background on controlled repetitions and uncertainty,
 see [REFERENCES.md](../REFERENCES.md) \[13\]; these workflows do not claim to
 implement every recommendation in that study.
@@ -662,8 +666,9 @@ retained for continuity with saved baselines. The current public methods are
 `Vector::norm()`, `Vector::norm_squared()`, and `Matrix::norm_inf()`, which the
 benchmark harness calls directly.
 
-The `norm2` family also measures iterative `f64::hypot` and Delaunay's existing
-dimension-specialized scaled implementation as labeled reference kernels. These
+The `norm2` family also measures iterative `f64::hypot` and a local copy of
+[Delaunay's former scaled norm](https://github.com/acgetchell/delaunay/blob/f7b2182ec93ae4d20237316805aebd271771e5f6/src/geometry/util/norms.rs#L88-L125)
+as labeled reference kernels. These
 adapter timings are benchmark-kernel comparisons, not claims about the speed of
 an identically named public convenience method in every crate. Adapter
 implementations are versioned with the benchmark harness, included in the

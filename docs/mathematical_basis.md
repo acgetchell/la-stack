@@ -784,11 +784,21 @@ overflow, far more than the accumulated relative error for an addressable
 square matrix. Subnormal sums of nonnegative binary64 inputs are exact
 multiples of `2^-1074`.
 
-The approximate symmetry threshold uses `tol × max(1, norm_inf)`. If a row
-sum or the scaled threshold reaches `2^1023` or overflows, the fallback
-sums `tol × |aᵢⱼ|` exactly for each row before rounding and taking the
-maximum with `tol`. This avoids rounding a large finite norm twice and
-can recover a finite tolerance even when the unscaled norm overflows.
+The approximate symmetry threshold uses `tol × max(1, norm_inf)`. Zero
+tolerance compares mirrored entries directly. If the ordinary maximum
+row sum reaches `2^1021`, every positive tolerance uses the same fallback.
+It sums `tol × |aᵢⱼ|` exactly for each row before rounding and taking the
+maximum with `tol`. This avoids rounding a large finite norm twice and can
+recover a finite tolerance even when the unscaled norm overflows.
+
+Switching summation methods as the tolerance grows can lower the computed
+threshold by a few rounding steps. Below `2^1021` each entry is bounded
+by its computed absolute row sum, so every mirrored difference is at most
+`2^1022`. Here the algorithm can switch to exact sums when the ordinary
+scaled threshold reaches `2^1023`. The factor-of-two margin exceeds the
+accumulated rounding error, so either threshold accepts every pair at the
+switch. A larger tolerance therefore preserves acceptance whenever the
+threshold is finite.
 Neither operation supplies a certified absolute error bound in the ordinary range.
 
 Both fallbacks use the same fixed-size accumulator as the
@@ -1055,15 +1065,18 @@ For 64-bit slice lengths the accumulated dot and exterior norm remain below
 roughly `2^567`, with ample overflow headroom. Minors contributing to a
 representable tiny angle stay well above underflow at the enlarged product scale.
 
-Kahan's norm-weighted half-angle formula \[19\], used in Delaunay's spherical
-implementation, was considered and is retained as a benchmark control on valid
-fixtures. General direction normalization can still erase representable tiny
+Kahan's norm-weighted half-angle formula \[19\] is a benchmark control on
+valid fixtures. The [former Delaunay spherical implementation][spherical-angle]
+scaled by radius. The control scales each vector by its maximum magnitude.
+General direction normalization can still erase representable tiny
 angles: with `n = 2^51`, the planar vectors `[n,n-1]` and `[n+1,n]` have
 determinant 1 and dot `2n²`, hence angle `atan(2^-103)`. Dividing each vector by
 its maximum can make the directions identical in binary64. Compensated minors
 avoid that information loss. They also preserve the least positive angle in
 `[1,0]`, `[1,2^-1074]` and the separation of `[2,t]`, `[2,-t]` with
 `t = 2^-1074`; separately dividing the latter small coordinates by 2 loses both.
+
+[spherical-angle]: https://github.com/acgetchell/delaunay/blob/06284cfe4a699cc81bc1aa334524e5dcac438707/src/topology/spaces/spherical.rs#L457-L480
 
 For a positive dot and ratio `r = w / (u·v) ≤ 2^-27`, the implementation
 returns the quotient directly. The alternating arctangent series gives

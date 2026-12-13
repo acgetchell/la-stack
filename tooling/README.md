@@ -238,14 +238,15 @@ both phase definitions in the plan and checks current discovery against
 `benchmark-series.workloads`. All seven native gates and the full inventory of
 1,073 la-stack and 16 LU peer cases remain required. Every case retains 100
 samples, mean and median estimates, 95% intervals and nanosecond units.
-README and LU plots use current observations with versioned peer labels.
+The README and both retained and scratch LU plots use current observations
+from `benchmark-series/public.toml` with versioned peer labels.
 The first publication has no trial selector, previous-tag reference or ratios.
 Hosted release jobs reuse the accepted local acquisition.
 
-The full paired diagnostic runs a single sequential trial. Both diagnostic
-plans require compatible APIs and revisions at v0.6.0 or later. Each measures
-the same cases on both revisions and plots peers from the current revision.
-The non-exact plan covers 192 cases per revision across the eight peer metrics.
+Both paired diagnostics require compatible APIs and revisions at v0.6.0 or
+later. Each measures the same cases on both revisions. The full diagnostic
+produces a local report for one sequential trial. The non-exact diagnostic
+covers 192 cases per revision and plots current peers for eight metrics.
 The shared reporter prints the resolved suite inventory and nominal budget
 before measurement. `performance-release` records elapsed seconds and failure
 status under ignored scratch outputs. The
