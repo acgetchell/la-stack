@@ -78,31 +78,13 @@ macro_rules! gen_matrix_proptests {
                         }
                     }
 
-                    // Out-of-bounds is None.
-                    prop_assert_eq!(m.get($d, 0), None);
-                    prop_assert_eq!(m.get(0, $d), None);
-                    let row_out_of_bounds = matches!(
-                        m.try_get($d, 0),
-                        Err(LaError::IndexOutOfBounds {
-                            row,
-                            col,
-                            dim,
-                            ..
-                        })
-                            if row == $d && col == 0 && dim == $d
-                    );
-                    prop_assert!(row_out_of_bounds);
-                    let col_out_of_bounds = matches!(
-                        m.try_get(0, $d),
-                        Err(LaError::IndexOutOfBounds {
-                            row,
-                            col,
-                            dim,
-                            ..
-                        })
-                            if row == 0 && col == $d && dim == $d
-                    );
-                    prop_assert!(col_out_of_bounds);
+                    for (row, col) in [($d, 0), (0, $d)] {
+                        prop_assert_eq!(m.get(row, col), None);
+                        prop_assert_eq!(
+                            m.try_get(row, col),
+                            Err(LaError::index_out_of_bounds(row, col, $d))
+                        );
+                    }
 
                     prop_assert_eq!(m.into_rows(), rows);
                 }
@@ -136,30 +118,13 @@ macro_rules! gen_matrix_proptests {
                     let mut m = Matrix::<$d>::try_from_rows(rows).unwrap();
                     let original = m;
 
-                    let row_out_of_bounds = matches!(
-                        m.set($d, 0, v),
-                        Err(LaError::IndexOutOfBounds {
-                            row,
-                            col,
-                            dim,
-                            ..
-                        })
-                            if row == $d && col == 0 && dim == $d
-                    );
-                    prop_assert!(row_out_of_bounds);
-                    prop_assert_eq!(m, original);
-                    let col_out_of_bounds = matches!(
-                        m.set(0, $d, v),
-                        Err(LaError::IndexOutOfBounds {
-                            row,
-                            col,
-                            dim,
-                            ..
-                        })
-                            if row == 0 && col == $d && dim == $d
-                    );
-                    prop_assert!(col_out_of_bounds);
-                    prop_assert_eq!(m, original);
+                    for (row, col) in [($d, 0), (0, $d)] {
+                        prop_assert_eq!(
+                            m.set(row, col, v),
+                            Err(LaError::index_out_of_bounds(row, col, $d))
+                        );
+                        prop_assert_eq!(m, original);
+                    }
                 }
 
                 #[test]

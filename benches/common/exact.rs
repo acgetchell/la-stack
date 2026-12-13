@@ -7,7 +7,7 @@ use std::fmt::{self, Display};
 use std::num::NonZeroU64;
 
 use la_stack::{
-    BigInt, BigRational, ExactF64Conversion, FromPrimitive, LaError, Matrix, Signed, ToPrimitive,
+    BigInt, BigRational, ExactF64Conversion, LaError, Matrix, Signed, ToPrimitive,
     UnrepresentableReason, Vector,
 };
 
@@ -19,7 +19,7 @@ mod baseline_matrix;
 use baseline_matrix::{make_matrix_rows, make_vector_array};
 #[path = "leibniz.rs"]
 mod leibniz;
-use leibniz::{determinant_leibniz, rational_from_f64};
+use leibniz::{determinant_leibniz, expected_strict_bits, rational_from_f64};
 
 /// Number of matrices in each deterministic random benchmark corpus.
 pub(crate) const RANDOM_INPUT_ARRAY_LEN: usize = 50;
@@ -252,19 +252,15 @@ pub(crate) fn hilbert_input<const D: usize>() -> ExactInput<D> {
     }
 }
 
-/// Derive the strict finite-binary64 outcome from an independently checked rational.
-fn expected_strict_f64(exact: &BigRational) -> Result<f64, UnrepresentableReason> {
-    let Some(rounded) = exact.to_f64() else {
-        return Err(UnrepresentableReason::NotFinite);
-    };
-    if !rounded.is_finite() {
-        return Err(UnrepresentableReason::NotFinite);
+/// Preserve the first failing component in solution order.
+fn expected_strict_solution_bits<const D: usize>(
+    components: &[BigRational; D],
+) -> Result<[u64; D], LaError> {
+    let mut bits = [0; D];
+    for (index, value) in components.iter().enumerate() {
+        bits[index] = expected_strict_bits(value, Some(index))?;
     }
-    if BigRational::from_f64(rounded).as_ref() == Some(exact) {
-        Ok(rounded)
-    } else {
-        Err(UnrepresentableReason::RequiresRounding)
-    }
+    Ok(bits)
 }
 
 /// Return the exact overflow midpoint for binary64 round-to-nearest.
@@ -448,9 +444,7 @@ fn validate_with_determinant<const D: usize>(
     );
     assert_eq!(
         input.matrix.det_exact_f64().map(f64::to_bits),
-        expected_strict_f64(&determinant)
-            .map(f64::to_bits)
-            .map_err(|reason| LaError::unrepresentable(None, reason))
+        expected_strict_bits(&determinant, None)
     );
     assert_rounded_scalar(input.matrix.det_exact_rounded_f64(), &determinant);
 
@@ -461,37 +455,12 @@ fn validate_with_determinant<const D: usize>(
     let components = solution.as_array();
     assert_exact_residual(&input, components);
 
-    let first_failure = components.iter().enumerate().find_map(|(index, value)| {
-        expected_strict_f64(value)
-            .err()
-            .map(|reason| (index, reason))
-    });
-    match (solution.try_to_f64(), first_failure) {
-        (Ok(actual), None) => {
-            for (index, exact) in components.iter().enumerate() {
-                let Ok(expected) = expected_strict_f64(exact) else {
-                    panic!("strict solution component {index} unexpectedly requires rounding");
-                };
-                assert_eq!(actual.as_array()[index].to_bits(), expected.to_bits());
-            }
-        }
-        (
-            Err(LaError::Unrepresentable {
-                index: Some(index),
-                reason,
-                ..
-            }),
-            Some((expected_index, expected_reason)),
-        ) => {
-            assert_eq!(index, expected_index);
-            assert_eq!(reason, expected_reason);
-        }
-        (actual, expected) => {
-            panic!(
-                "strict exact-solve conversion mismatch: actual={actual:?}, expected={expected:?}"
-            )
-        }
-    }
+    assert_eq!(
+        solution
+            .try_to_f64()
+            .map(|vector| vector.into_array().map(f64::to_bits)),
+        expected_strict_solution_bits(components)
+    );
 
     let rounding_limit = finite_rounding_limit();
     let first_rounded_failure = components

@@ -297,7 +297,7 @@ For final validation of a non-core change, compose each affected surface once:
 - Doctests: `just test-doc` and, when relevant, `just test-doc-exact`
 - Integration tests: `just test-integration`
 - Benchmark inputs or harnesses: `just test-bench-inputs`, `just bench-compile`, or `just test-bench-exact`
-- Examples: `just examples`
+- Run examples with `just examples` and their embedded tests with `just test-rust-ci`.
 
 For individual edited file formats, use these focused checks and formatters:
 
@@ -322,7 +322,7 @@ Python consumer tests with one sequential Rust lane. Use `just --jobs 1 ci` for
 serial execution on a constrained host. Keep benchmark acquisition separate from
 validation so concurrent work does not affect measurements.
 The Rust lane runs `clippy-all-targets` to match the GitHub Clippy SARIF workflow.
-Unit and integration tests still run together once
+Unit tests, integration tests and tests embedded in examples run together
 through the release-profile `test-rust-ci` bucket, and doctests remain separate
 because nextest does not execute them. The test, example, and benchmark buckets
 retain their execution or compile-contract roles because ordinary compilation

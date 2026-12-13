@@ -27,25 +27,10 @@ fn register<const D: usize>(c: &mut Criterion) {
             .or_abort("identity asymmetry"),
         None
     );
-    let direct = matrix.det_direct().or_abort("identity direct determinant");
-    let paired = matrix
-        .det_direct_with_errbound()
-        .or_abort("identity bounded determinant");
-    let (direct_name, paired_name) = if D <= 4 {
-        assert_eq!(direct, Some(1.0));
-        let pair = paired.or_abort("identity must admit a determinant certificate");
-        assert_eq!(pair.determinant().to_bits(), 1.0_f64.to_bits());
-        assert!((0.0..1.0).contains(&pair.absolute_error_bound()));
-        ("det_direct", "det_with_bound")
-    } else {
-        assert_eq!(direct, None);
-        assert_eq!(paired, None);
-        ("det_direct_unsupported", "det_with_bound_unsupported")
-    };
 
     let mut group = c.benchmark_group(format!("public_d{D}"));
     macro_rules! bench {
-        ($name:expr, $expression:expr) => {
+        ($name:literal, $expression:expr) => {
             group.bench_function($name, |b| b.iter(|| black_box($expression)));
         };
     }
@@ -55,18 +40,30 @@ fn register<const D: usize>(c: &mut Criterion) {
     );
     bench!("matrix_zero", Matrix::<D>::zero());
     bench!("matrix_identity", Matrix::<D>::identity());
-    bench!(
-        direct_name,
-        black_box(&matrix)
-            .det_direct()
-            .or_abort("direct determinant")
-    );
-    bench!(paired_name, {
-        black_box(&matrix)
+    if D <= 4 {
+        assert_eq!(matrix.det_direct(), Ok(Some(1.0)));
+        let pair = matrix
             .det_direct_with_errbound()
-            .or_abort("bounded determinant")
-            .map(|value| (value.determinant(), value.absolute_error_bound()))
-    });
+            .or_abort("identity bounded determinant")
+            .or_abort("identity must admit a determinant certificate");
+        assert_eq!(pair.determinant().to_bits(), 1.0_f64.to_bits());
+        assert!((0.0..1.0).contains(&pair.absolute_error_bound()));
+        bench!(
+            "det_direct",
+            black_box(&matrix)
+                .det_direct()
+                .or_abort("direct determinant")
+        );
+        bench!("det_with_bound", {
+            black_box(&matrix)
+                .det_direct_with_errbound()
+                .or_abort("bounded determinant")
+                .map(|value| (value.determinant(), value.absolute_error_bound()))
+        });
+    } else {
+        assert_eq!(matrix.det_direct(), Ok(None));
+        assert_eq!(matrix.det_direct_with_errbound(), Ok(None));
+    }
     bench!(
         "matrix_access",
         (
@@ -244,9 +241,6 @@ fn register_exact<const D: usize>(c: &mut Criterion) {
     group.bench_function("matrix_access", |b| {
         b.iter(|| black_box((black_box(&matrix).as_rows(), black_box(&matrix).get(0, 0))));
     });
-    group.bench_function("matrix_into_rows", |b| {
-        b.iter(|| black_box(matrix.clone()).into_rows());
-    });
     group.bench_function("vector_new", |b| {
         b.iter(|| {
             RationalVector::try_new(black_box(vector.as_array().clone()))
@@ -267,9 +261,6 @@ fn register_exact<const D: usize>(c: &mut Criterion) {
     group.bench_function("vector_zero", |b| b.iter(RationalVector::<D>::zero));
     group.bench_function("vector_access", |b| {
         b.iter(|| black_box((black_box(&vector).as_array(), black_box(&vector).get(0))));
-    });
-    group.bench_function("vector_into_array", |b| {
-        b.iter(|| black_box(vector.clone()).into_array());
     });
     group.finish();
 }

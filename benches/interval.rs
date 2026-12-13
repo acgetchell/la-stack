@@ -147,25 +147,6 @@ fn dimension_benchmarks<const N: usize>(criterion: &mut Criterion) {
     group.finish();
 }
 
-/// Assemble the relative-coordinate lifted matrix for a tetrahedral in-sphere
-/// predicate whose interval determinant is conclusively negative.
-fn conclusive_lifted_4x4() -> Result<IntervalMatrix<4>, LaError> {
-    let x = Interval::try_from_subtraction(0.1, 0.0)?;
-    let y = Interval::try_from_subtraction(0.1, 0.0)?;
-    let z = Interval::try_from_subtraction(0.1, 0.0)?;
-    let lifted = x
-        .try_square()?
-        .try_add(&y.try_square()?)?
-        .try_add(&z.try_square()?)?;
-
-    Ok(IntervalMatrix::from_rows([
-        [Interval::ONE, Interval::ZERO, Interval::ZERO, Interval::ONE],
-        [Interval::ZERO, Interval::ONE, Interval::ZERO, Interval::ONE],
-        [Interval::ZERO, Interval::ZERO, Interval::ONE, Interval::ONE],
-        [x, y, z, lifted],
-    ]))
-}
-
 /// Assemble a lifted boundary case whose final coefficient retains one ULP of
 /// expression uncertainty, forcing an inconclusive interval sign.
 fn inconclusive_lifted_4x4() -> Result<IntervalMatrix<4>, LaError> {
@@ -182,41 +163,13 @@ fn inconclusive_lifted_4x4() -> Result<IntervalMatrix<4>, LaError> {
     ]))
 }
 
-/// Assemble a six-coordinate lifted predicate matrix to exercise the maximum
-/// supported D=7 subset-DP workload.
-fn conclusive_lifted_7x7() -> Result<IntervalMatrix<7>, LaError> {
-    let mut matrix = IntervalMatrix::zero();
-    for index in 0..6 {
-        matrix.set(index, index, Interval::ONE)?;
-        matrix.set(index, 6, Interval::ONE)?;
-    }
-
-    let relative = Interval::try_from_subtraction(0.125, 0.0)?;
-    let square = relative.try_square()?;
-    let mut lifted = Interval::ZERO;
-    for column in 0..6 {
-        matrix.set(6, column, relative)?;
-        lifted = lifted.try_add(&square)?;
-    }
-    matrix.set(6, 6, lifted)?;
-    Ok(matrix)
-}
-
 fn main() {
     let mut criterion = Criterion::default().configure_from_args();
-    let conclusive_4 =
-        conclusive_lifted_4x4().or_abort("conclusive D=4 interval fixture construction");
     let inconclusive_4 =
         inconclusive_lifted_4x4().or_abort("inconclusive D=4 interval fixture construction");
-    let conclusive_7 =
-        conclusive_lifted_7x7().or_abort("conclusive D=7 interval fixture construction");
+    // This dyadic lift has exact squares, unlike the t = 0.1 sparse sign cases.
+    let conclusive_7 = lifted::<7>(0.125).or_abort("conclusive D=7 interval fixture construction");
 
-    assert_eq!(
-        conclusive_4
-            .det_sign()
-            .or_abort("conclusive D=4 interval fixture validation"),
-        IntervalDeterminantSign::Negative,
-    );
     assert_eq!(
         inconclusive_4
             .det_sign()
@@ -238,14 +191,6 @@ fn main() {
     dimension_benchmarks::<7>(&mut criterion);
     {
         let mut group = criterion.benchmark_group("interval_det_sign");
-        group.bench_function("d4_conclusive_lifted", |bencher| {
-            bencher.iter(|| {
-                let sign = black_box(&conclusive_4)
-                    .det_sign()
-                    .or_abort("D=4 conclusive interval determinant");
-                let _ = black_box(sign);
-            });
-        });
         group.bench_function("d4_inconclusive_lifted", |bencher| {
             bencher.iter(|| {
                 let sign = black_box(&inconclusive_4)

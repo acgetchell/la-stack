@@ -504,6 +504,12 @@ pub enum LaError {
         /// Additional units rejected before performing their arithmetic.
         requested: usize,
     },
+    /// A supplied polynomial term has a zero-based position beyond `usize::MAX`.
+    #[non_exhaustive]
+    PolynomialTermIndexOverflow {
+        /// Exponent of the first term whose position cannot be represented.
+        exponent: u128,
+    },
     /// A polynomial product needs an exponent greater than `u128::MAX`.
     #[non_exhaustive]
     PolynomialExponentOverflow {
@@ -1044,6 +1050,10 @@ impl fmt::Display for LaError {
                 f,
                 "polynomial determinant budget exceeded for {work}: limit {limit}, completed {completed}, requested {requested} more"
             ),
+            Self::PolynomialTermIndexOverflow { exponent } => write!(
+                f,
+                "polynomial term index exceeds usize::MAX at exponent {exponent}"
+            ),
             Self::PolynomialExponentOverflow {
                 row,
                 col,
@@ -1161,6 +1171,16 @@ mod tests {
             }
             .to_string(),
             "polynomial determinant budget exceeded for coefficient-pair products: limit 4, completed 4, requested 1 more"
+        );
+        assert_eq!(
+            LaError::PolynomialTermIndexOverflow {
+                exponent: u128::MAX
+            }
+            .to_string(),
+            format!(
+                "polynomial term index exceeds usize::MAX at exponent {}",
+                u128::MAX
+            )
         );
         assert_eq!(
             LaError::PolynomialExponentOverflow {

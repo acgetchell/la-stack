@@ -5,9 +5,9 @@ import os
 import shlex
 import shutil
 import stat
-import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from research_repo_tools.just_inspect import inspect_justfile
@@ -17,15 +17,16 @@ from research_repo_tools.process import run_command
 from tests.tooling.support_checkout import REPO_ROOT, copy_repo_files, fixture_git, installed_python_env
 from tests.tooling.support_workflow import reachable_recipes
 
+if TYPE_CHECKING:
+    import subprocess
+
 
 @pytest.fixture
-def consumer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def consumer(tmp_path: Path) -> Path:
     """Copy the repository recipes and configuration into isolated Git history."""
     root = tmp_path / "reviewer's checkout with spaces"
     root.mkdir()
     copy_repo_files(root, "pyproject.toml", "uv.lock", "AGENTS.md", ".coderabbit.yaml", "justfile")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     run_command("git", ["--no-pager", "init", "--quiet", "--initial-branch=main"], cwd=root)
     fixture_git(root, "commit", "--quiet", "--allow-empty", "-m", "fixture")
     head = resolve_revision(root, "HEAD")
@@ -60,7 +61,8 @@ def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     if os.name == "nt":
         launcher = directory / "coderabbit.cmd"
-        launcher.write_text(f"@echo off\n{subprocess.list2cmdline([sys.executable, str(script)])} %*\n", encoding="utf-8")
+        monkeypatch.setenv("REVIEW_STUB_PYTHON", sys.executable)
+        launcher.write_text('@echo off\n"%REVIEW_STUB_PYTHON%" "%~dp0stub.py" %*\n', encoding="utf-8", newline="\r\n")
     else:
         launcher = directory / "coderabbit"
         interpreter = directory / "python with spaces"

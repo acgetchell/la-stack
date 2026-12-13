@@ -79,13 +79,41 @@ fn matvec<const D: usize>(rows: &[[f64; D]; D], vector: &[f64; D]) -> [f64; D] {
     })
 }
 
+fn assert_lu_residual<const D: usize>(
+    rows: &[[f64; D]; D],
+    x: &[f64; D],
+    rhs: &[f64; D],
+    budget: f64,
+) {
+    assert!(budget.is_finite(), "non-finite residual budget: {budget:e}");
+    for (i, (row, b)) in rows.iter().zip(rhs).enumerate() {
+        let product = row.iter().zip(x).map(|(a, x)| a * x).sum::<f64>();
+        let residual = (product - b).abs();
+        assert!(
+            residual <= budget,
+            "row {i}: residual {residual:e}, budget {budget:e}"
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "non-finite residual budget")]
+fn overflowing_scale_cannot_certify_a_wrong_lu_solution() {
+    let rows = [[0.1, 0.5], [0.0, 2.0]];
+    let rhs = matvec(&rows, &[1.0; 2]);
+    let wrong = [f64::MAX; 2];
+    // Both the second row residual and the normwise scale overflow.
+    let scale = 2.0_f64.mul_add(wrong[1], rhs[1]);
+    assert_lu_residual(&rows, &wrong, &rhs, 8.0 * 2.0 * f64::EPSILON * scale);
+}
+
 fn check_lu<const D: usize>(
     mut rows: [[f64; D]; D],
     determinant: f64,
     det_abs_tol: f64,
     x_true: &[f64; D],
     swap_rows: bool,
-) {
+) -> [f64; D] {
     // A positive margin bounds ||A⁻¹||∞ by its reciprocal. Compute it before
     // the optional row swap, which preserves both infinity norms.
     let mut margin = f64::INFINITY;
@@ -114,20 +142,13 @@ fn check_lu<const D: usize>(
     let b = Vector::try_new(b_arr).unwrap();
     let x = lu.solve(b).unwrap().into_array();
     let norm = |v: &[f64; D]| v.iter().fold(0.0_f64, |largest, x| largest.max(x.abs()));
-    let residual = rows.iter().zip(b_arr).fold(0.0_f64, |largest, (row, b)| {
-        let product = row.iter().zip(x).map(|(a, x)| a * x).sum::<f64>();
-        largest.max((product - b).abs())
-    });
     // Scaled normwise backward error of the *stored* system. The budget
     // allows for factorization, both substitutions, and measuring the
     // residual with an independent unfused dot product at these dimensions.
     let rounding = f64::from(u32::try_from(D).unwrap()) * f64::EPSILON;
     let scale = matrix_norm.mul_add(norm(&x), norm(&b_arr));
     let residual_budget = 8.0 * rounding * scale;
-    assert!(
-        residual <= residual_budget,
-        "{residual:e} > {residual_budget:e}"
-    );
+    assert_lu_residual(&rows, &x, &b_arr, residual_budget);
 
     if margin >= 0.1 * matrix_norm {
         // Here κ∞ ≤ 10. Include rounding from manufacturing b = fl(A x_true)
@@ -138,6 +159,7 @@ fn check_lu<const D: usize>(
             assert_abs_diff_eq!(actual, expected, epsilon = forward_budget);
         }
     }
+    x
 }
 
 #[test]
@@ -145,7 +167,7 @@ fn lu_solve_with_ill_conditioned_rounded_rhs() {
     let rows = lu_product(&[[-0.5; 8]; 8], &[[-0.5; 8]; 8], &[0.1; 8]);
     let nominal = [99.0; 8];
     #[cfg(feature = "exact")]
-    {
+    let reference = {
         let a = Matrix::try_from_rows(rows).unwrap();
         let b = Vector::try_new(matvec(&rows, &nominal)).unwrap();
         let exact = a.solve_exact(b).unwrap();
@@ -153,12 +175,24 @@ fn lu_solve_with_ill_conditioned_rounded_rhs() {
         // 1e-8 forward-error threshold, by about 1.45e-7 in component zero.
         let difference = BigRational::from_integer(99.into()) - &exact.as_array()[0];
         assert!(difference > BigRational::new(1.into(), 100_000_000.into()));
-    }
+        exact.to_rounded_f64().unwrap().into_array()
+    };
     let determinant = 0.1_f64.powi(8);
     // The exact determinant of the stored rows differs from the factor product
     // by 2.3e-12 in relative terms. Allow 1e-11 including LU roundoff.
     for swap_rows in [false, true] {
-        check_lu(rows, determinant, 1e-11 * determinant, &nominal, swap_rows);
+        let actual = check_lu(rows, determinant, 1e-11 * determinant, &nominal, swap_rows);
+        #[cfg(feature = "exact")]
+        {
+            // For this stored system, ‖A‖∞ ‖A⁻¹‖∞ ≈ 3.07e8. One
+            // condition-scaled epsilon sets a fixture-specific threshold.
+            let budget = 3.1e8 * f64::EPSILON * nominal[0];
+            for (value, expected) in actual.into_iter().zip(reference) {
+                assert_abs_diff_eq!(value, expected, epsilon = budget);
+            }
+        }
+        #[cfg(not(feature = "exact"))]
+        let _ = actual;
     }
 }
 

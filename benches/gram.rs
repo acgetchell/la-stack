@@ -96,6 +96,8 @@ fn register<const M: usize, const N: usize>(c: &mut Criterion) {
 fn main() {
     let mut c = Criterion::default().configure_from_args();
     register::<2, 2>(&mut c);
+    // For a single vector the family names describe the entries only.
+    // Every nonzero row here has a full-rank 1×1 Gram matrix.
     register::<1, 2>(&mut c);
     register::<3, 3>(&mut c);
     register::<2, 3>(&mut c);

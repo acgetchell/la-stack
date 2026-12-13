@@ -5,11 +5,42 @@ import shutil
 import sys
 from collections import ChainMap
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from research_repo_tools.process import run_command
 
+if TYPE_CHECKING:
+    import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PYTHON_ENV_FILES = ("pyproject.toml", "uv.lock", ".python-version")
+
+
+def isolate_git_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Remove local Git routing, hook and configuration overrides from fixture processes."""
+    # Git exports these variables to hooks. A child cwd alone cannot override them.
+    for key in (
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_WORK_TREE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_TEMPLATE_DIR",
+        "GIT_GRAFT_FILE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_PREFIX",
+        "GIT_SHALLOW_FILE",
+        "GIT_NAMESPACE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
 def installed_python_env(**overrides: str) -> ChainMap[str, str]:

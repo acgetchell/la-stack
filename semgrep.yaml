@@ -1037,7 +1037,7 @@ rules:
         - "/benches/**/*.rs"
         - "/tests/semgrep/src/project_rules/portable_policy.rs"
     patterns:
-      - pattern-regex: '^\s*#\s*\[\s*expect\s*\([^\]\n]*\)\s*\]'
+      - pattern-regex: '^[ \t]*#\s*!?\s*\[\s*expect\s*\([^\]]*\)\s*\]'
       - pattern-not-regex: '\breason\s*='
 
   - id: la-stack.python.git-stdin-use-shared-helper

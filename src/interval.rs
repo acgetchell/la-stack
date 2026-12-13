@@ -584,18 +584,12 @@ impl Interval {
             Ok(bounds) => bounds,
             Err(error) => return Err(error),
         };
-        let lower = if self.lower <= 0.0 && self.upper >= 0.0 {
+        let lower = if self.contains(0.0) {
             0.0
-        } else if left_square.0 < right_square.0 {
-            left_square.0
         } else {
-            right_square.0
+            left_square.0.min(right_square.0)
         };
-        let upper = if left_square.1 > right_square.1 {
-            left_square.1
-        } else {
-            right_square.1
-        };
+        let upper = left_square.1.max(right_square.1);
         Ok(Self::new_unchecked(lower, upper))
     }
 
@@ -758,16 +752,8 @@ impl Interval {
             Ok(bounds) => bounds,
             Err(error) => return Err(error),
         };
-        let lower = if lower_left.0 < lower_right.0 {
-            lower_left.0
-        } else {
-            lower_right.0
-        };
-        let upper = if upper_left.1 > upper_right.1 {
-            upper_left.1
-        } else {
-            upper_right.1
-        };
+        let lower = lower_left.0.min(lower_right.0);
+        let upper = upper_left.1.max(upper_right.1);
         Ok(Self::new_unchecked(lower, upper))
     }
 
@@ -1365,7 +1351,7 @@ impl<const D: usize> IntervalMatrix<D> {
             Ok(IntervalDeterminantSign::Positive)
         } else if determinant.upper < 0.0 {
             Ok(IntervalDeterminantSign::Negative)
-        } else if determinant.lower == 0.0 && determinant.upper == 0.0 {
+        } else if determinant.is_zero() {
             Ok(IntervalDeterminantSign::Zero)
         } else {
             Ok(IntervalDeterminantSign::Inconclusive)
@@ -1391,6 +1377,7 @@ mod tests {
 
     #[test]
     fn point_and_bounds_enforce_interval_invariants() {
+        assert_eq!(Interval::default(), Interval::ZERO);
         assert_eq!(Interval::point(-0.0).unwrap().lower().to_bits(), 0);
         assert_eq!(Interval::try_new(-0.0, 0.0).unwrap(), Interval::ZERO);
         assert_matches!(
@@ -1794,6 +1781,14 @@ mod tests {
     macro_rules! gen_interval_identity_tests {
         ($d:literal) => {
             paste! {
+                #[test]
+                fn [<default_matrix_contains_only_exact_zeros_ $d d>]() {
+                    assert_eq!(
+                        IntervalMatrix::<$d>::default().into_rows(),
+                        [[Interval::ZERO; $d]; $d]
+                    );
+                }
+
                 #[test]
                 fn [<interval_identity_sign_is_positive_ $d d>]() {
                     let matrix = IntervalMatrix::<$d>::identity();

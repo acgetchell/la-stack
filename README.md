@@ -171,7 +171,7 @@ just
 just examples
 ```
 
-To run the pivoted solve above individually:
+Run another 5×5 pivoted solve with a different matrix and right-hand side.
 
 ```bash
 cargo run --locked --example solve_5x5
@@ -389,9 +389,13 @@ APIs, very different input magnitudes, and a subnormal separation.
 dimensions. Its floating-point paths use [LU with partial pivoting][refs-lu],
 [LDLT without pivoting][refs-ldlt] for exactly symmetric positive-definite matrices, and closed-form
 determinants through D=4. These results remain subject to conditioning and
-binary64 rounding;
-factorization tolerances are rejection thresholds, not accuracy guarantees. For
-D≤4, direct determinants can be paired with a
+binary64 rounding. Factorization tolerances control pivot rejection. For an
+ill-conditioned system, even a small residual can accompany a large solution
+error. Use `solve_exact` with the `exact` feature when you need the exact
+solution of the stored values. Rounding that occurred while forming the inputs
+cannot be reversed.
+
+For D≤4, direct determinants can be paired with a
 [conservative absolute roundoff bound][refs-det-bound] when its range
 preconditions hold. [Fixed-vector dot products and direct affine differences][refs-reductions]
 can likewise return a paired estimate and certified absolute

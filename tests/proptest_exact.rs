@@ -29,7 +29,7 @@ use proptest_config::with_default_cases;
 
 #[path = "../benches/common/leibniz.rs"]
 mod leibniz;
-use leibniz::{determinant_leibniz, rational_from_f64};
+use leibniz::{determinant_leibniz, expected_strict_bits, rational_from_f64};
 
 fn small_nonzero_f64() -> impl Strategy<Value = f64> {
     prop_oneof![(-1000i16..=-1i16), (1i16..=1000i16)].prop_map(|x| f64::from(x) / 10.0)
@@ -117,18 +117,6 @@ fn solve_row_exponent() -> impl Strategy<Value = i32> {
         3 => -20i32..=20i32,
         3 => 300i32..=900i32,
     ]
-}
-
-fn is_unrepresentable<T>(
-    result: &Result<T, LaError>,
-    expected_index: Option<usize>,
-    expected_reason: UnrepresentableReason,
-) -> bool {
-    matches!(
-        result,
-        Err(LaError::Unrepresentable { index, reason, .. })
-            if *index == expected_index && *reason == expected_reason
-    )
 }
 
 /// Multiply `A · x` entirely in `BigRational`, lifting each f64 matrix
@@ -933,40 +921,11 @@ macro_rules! gen_mixed_scale_diagonal_exact_det_proptests {
                     }
                     let m = Matrix::<$d>::try_from_rows(rows).unwrap();
 
-                    let expected_sign = determinant_sign(&expected);
-                    let expected_f64 = expected.to_f64();
-
-                    prop_assert_eq!(m.det_sign_exact(), expected_sign);
-
-                    match expected_f64 {
-                        Some(expected_f64)
-                            if expected_f64.is_finite()
-                                && BigRational::from_f64(expected_f64).as_ref()
-                                    == Some(&expected) =>
-                        {
-                            prop_assert_eq!(
-                                m.det_exact_f64().unwrap().to_bits(),
-                                expected_f64.to_bits()
-                            );
-                        }
-                        Some(expected_f64) if expected_f64.is_finite() => {
-                            let result = m.det_exact_f64();
-                            prop_assert!(is_unrepresentable(
-                                &result,
-                                None,
-                                UnrepresentableReason::RequiresRounding
-                            ));
-                        }
-                        _ => {
-                            let result = m.det_exact_f64();
-                            prop_assert!(is_unrepresentable(
-                                &result,
-                                None,
-                                UnrepresentableReason::NotFinite
-                            ));
-                        }
-                    }
-
+                    prop_assert_eq!(m.det_sign_exact(), determinant_sign(&expected));
+                    prop_assert_eq!(
+                        m.det_exact_f64().map(f64::to_bits),
+                        expected_strict_bits(&expected, None)
+                    );
                     prop_assert_eq!(m.det_exact().unwrap(), expected);
                 }
             }

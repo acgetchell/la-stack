@@ -730,9 +730,9 @@ test-python *args: tools-check python-sync
 test-rust: test-rust-ci test-doc test-doc-exact
     @echo "✅ Rust tests passed"
 
-# Run the ordinary unit and integration suite, including benchmark input tests.
+# Run unit, integration, benchmark input and embedded example tests.
 test-rust-ci: tools-check
-    {{ _run }} cargo nextest run --workspace --release --profile ci --all-features --lib --tests --verbose
+    {{ _run }} cargo nextest run --workspace --release --profile ci --all-features --lib --tests --examples --verbose
 
 # Run the release-only complement of CI's test selection with an expanded property sample.
 test-slow: tools-check

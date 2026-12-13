@@ -120,7 +120,7 @@ canonicalize each quotient to lowest terms with a positive denominator. For row
 For positive operands, `lcm(a, b) = (a / gcd(a, b)) × b`. When a GCD is needed,
 the crate calls `Integer::lcm` on [`u128`](https://docs.rs/num-integer/0.1.47/src/num_integer/lib.rs.html#873)
 if both operands fit in `u64`, and on [`BigInt`](https://docs.rs/num-bigint/0.4.8/src/num_bigint/biguint.rs.html#247)
-otherwise. Both implementations use Stein's binary GCD algorithm and divide
+otherwise. Both implementations use Stein's binary GCD algorithm \[[23]\] and divide
 out the common factor before multiplying.
 
 Determinant multilinearity gives `det(A_int) = (Π s_i) det(A)` \[[12]\]: the
@@ -417,6 +417,9 @@ alphabetized for navigation without renumbering citations.
     *Numerische Mathematik* 18 (1971), 224–242. [DOI](https://doi.org/10.1007/BF01397083)
 22. <a name="ref-22"></a> LAPACK. `DLASSQ`, version 3.8.0. Scaled sum of squares with a running maximum.
     [Reference implementation](https://github.com/Reference-LAPACK/lapack/blob/v3.8.0/SRC/dlassq.f#L138-L146)
+23. <a name="ref-23"></a> Stein, J. "Computational problems associated with Racah algebra."
+    *Journal of Computational Physics* 1.3 (1967), 397–405.
+    [DOI](<https://doi.org/10.1016/0021-9991(67)90047-2>)
 
 [1]: #ref-1
 [2]: #ref-2
@@ -439,3 +442,4 @@ alphabetized for navigation without renumbering citations.
 [20]: #ref-20
 [21]: #ref-21
 [22]: #ref-22
+[23]: #ref-23

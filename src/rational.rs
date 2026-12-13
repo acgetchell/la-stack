@@ -5,9 +5,10 @@
 //! [`RationalMatrix`] and [`RationalVector`] preserve caller-supplied
 //! [`BigRational`] coefficients without a binary64 round trip. Triangular solves
 //! (including row permutations) use direct exact substitution. Determinants
-//! and general solves clear denominators with a positive scale per row, then
-//! reuse the
-//! crate's fraction-free [`BigInt`] Bareiss backend. The positive row scales
+//! and general solves clear denominators with a positive scale per row.
+//! The [`BigInt`] backend expands determinants directly through D=4 and uses
+//! fraction-free Bareiss elimination for larger determinants and general
+//! solves. The positive row scales
 //! preserve determinant sign; determinant values divide by their product; and
 //! general solves apply the same row scale to the matrix and right-hand side.
 //! See `REFERENCES.md` \[7\] for Bareiss elimination and \[12\] for substitution and determinant
@@ -572,7 +573,7 @@ impl<const D: usize> RationalVector<D> {
     /// ```
     #[must_use]
     pub fn dot(&self, rhs: &Self) -> BigRational {
-        dot_products(self.data.iter().zip(&rhs.data))
+        sum_of_products(self.data.iter().zip(&rhs.data))
     }
 
     /// Consume the vector and return its exact backing array.
@@ -635,13 +636,13 @@ pub fn rational_dot(left: &[BigRational], right: &[BigRational]) -> Result<BigRa
             }
         }
     }
-    Ok(dot_products(left.iter().zip(right)))
+    Ok(sum_of_products(left.iter().zip(right)))
 }
 
 /// Both callers establish equal lengths and nonzero denominators before
 /// pairing the operands. Reduce the borrowed integer products once, even
 /// for raw quotients with negative denominators.
-fn dot_products<'a>(
+fn sum_of_products<'a>(
     pairs: impl Iterator<Item = (&'a BigRational, &'a BigRational)>,
 ) -> BigRational {
     let mut sum = BigRational::ZERO;
@@ -710,7 +711,7 @@ fn integer_at_scale(value: &BigRational, scale: &BigInt) -> BigInt {
 ///
 /// The positive scale clears both denominators without changing the sign
 /// of the determinant. Both paths use [`Integer::lcm`] to divide out the
-/// common factor before multiplying.
+/// common factor before multiplying (Stein's binary GCD, REFERENCES.md \[23\]).
 fn least_common_multiple(lhs: BigInt, rhs: &BigInt) -> BigInt {
     // Integer entries and repeated denominators leave the current scale unchanged.
     if rhs.is_one() || lhs == *rhs {
@@ -817,6 +818,10 @@ mod tests {
         assert_eq!(matrix.as_rows()[0][0], ratio(-3, 4));
         assert_eq!(matrix.as_rows()[1][0], ratio(1, 2));
         assert_eq!(matrix.as_rows()[1][1], ratio(2, 3));
+        assert_eq!(
+            matrix.into_rows()[0][1],
+            BigRational::new(BigInt::from(3), BigInt::from(1_u8) << 80_u32)
+        );
     }
 
     #[test]

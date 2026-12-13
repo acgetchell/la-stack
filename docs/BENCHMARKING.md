@@ -112,11 +112,11 @@ for diagnostics.
 
 ### Release acquisition policy
 
-The `public-release-and-paired-lu-peers-v4` policy includes column bases,
+The `public-release-and-paired-lu-peers-v5` policy includes column bases,
 interval division/solves, rational dot products, and polynomial determinants.
-The full la-stack selection has 732 default-feature and 664 exact-feature cases.
+The full la-stack selection has 729 default-feature and 656 exact-feature cases.
 Local `performance-release`, `performance-local`, and full `performance-measure`
-measure all 1,396 cases on both revisions under one captured harness.
+measure all 1,385 cases on both revisions under one captured harness.
 Every supported release provides column bases, interval division/solves, rational
 dot products and polynomial determinants. The full and non-exact declarations
 reject releases before v0.5.2 before native compilation. Every suite is required
@@ -157,18 +157,19 @@ acquisition; only the precise declared outputs may change afterward.
 | Interval arithmetic, assembly, determinant and sign | `interval` and `public_api`, default; scalar edge regimes, storage at D=2–5, sign filters at D=3–7 |
 | Interval division, reciprocal and solve enclosures | `interval_solve`, default, 5 scalar cases and 30 batches at D=1–6, including typed fallback outcomes |
 | LU/LDLT, factorization-inclusive and prepared solves/determinants, norms and dot products | `vs_linalg` la-stack rows, default, D=2–64, with norm scenarios and D=8 stress inputs |
-| Direct determinant alone and paired with its absolute error bound | `public_api` and `exact` measure both operations at D=2–4. At D=5, the two `public_api` rows ending in `_unsupported` measure only the `Ok(None)` dispatch. |
+| Direct determinant alone and paired with its absolute error bound | `public_api` and `exact` measure both operations at D=2–4. At D=5, `public_api` checks both `Ok(None)` results before timing. |
 | Rational construction, storage, mutation, determinant/sign/solve and dispatch | `public_api`, `exact`, `rational_solve`, exact; small/wide inputs and structured dyadic/non-dyadic systems through D=8 |
 | Rational dot products | `rational_dot`, exact, 54 prepared/slice cases at lengths 2–8, 14 and 22 |
 | Sparse polynomial determinants | `polynomial`, exact, 5 coincident lifted fixtures at orders 4–8, including borrowed leading-term extraction |
 
-Default implementations share their constructor's workload. Error factories,
-formatting, enum queries, indexing/dispatch macros and re-exported third-party
-traits are covered by correctness tests or their containing public workflow,
-rather than separate timing rows. Rational ownership-transfer rows include
-cloning a fresh owned input. Fixture generation and independent oracles remain
-outside timing. This map covers public API workflows, rather than every possible
-parameter combination.
+Default implementations share their constructor's workload. Correctness tests
+and surrounding workflows cover error factories, formatting, enum queries,
+indexing/dispatch macros and re-exported third-party traits. Rational constructors
+include the cost of copying entries from a retained input. For consuming storage
+accessors, `tests/rational_allocations.rs` checks that extraction preserves the
+entries and allocates nothing. Cloning a fresh matrix or vector per iteration
+would obscure that guarantee. Fixture generation and independent oracles remain
+outside timing.
 
 Broad peer operations, Gaussian and hand-written reference timings, determinant
 implementation diagnostics and exponent-spread studies remain opt-in. Use
@@ -178,14 +179,20 @@ eight-dimension LU graph; no additional performance page or graph is produced.
 
 The [archived workload review](archive/development/benchmark-workload-review.md) maps required,
 optional and excluded measurements to caller costs, numerical regimes and
-oracles. Astra accepted its no-removal conclusion and recommended a paired LU
+oracles for the earlier inventory. Astra accepted its no-removal conclusion and recommended a paired LU
 suite with current-phase peer comparisons for the availability migration.
 The paired-suite migration implements that decision within the current schema-6
 schedule; historical acquisitions retain their original policy and bytes.
 
+The v5 selection retires eleven rows per revision. Eight rational storage
+extractions and two unsupported determinant queries are checked directly.
+`interval_d4/sparse_sign` owns the prepared conclusive 4×4 lift previously
+also timed as `interval_det_sign/d4_conclusive_lifted`. Both revisions support
+every retained case. Acquire fresh samples for both with the same v5 harness.
+
 The shared reporter prints the discovered case count and nominal timing budget
-before samples are acquired. The plan requires 2,824 measurements and a nominal
-376.5-minute warmup-plus-measurement budget, excluding compilation, gates and analysis.
+before samples are acquired. The plan requires 2,802 measurements and a nominal
+373.6-minute warmup-plus-measurement budget, excluding compilation, gates and analysis.
 `performance-release` records preparation, measurement and promotion elapsed seconds and exit
 status in ignored `target/bench-reports/full/runtime.txt`, including failures.
 The timer starts after Just's prerequisite checks. Use `time just performance-release`
@@ -229,8 +236,8 @@ with `exact`; it never repeats default rows in the exact phase. Dimensionless
 interval and tolerance operations have one shared scalar owner.
 
 For D=5 determinant computation use `d5/la_stack_det`, which includes LU.
-Historical `public_d5/det_direct` and `public_d5/det_with_bound` samples
-also measured unsupported dispatch. Exclude them from determinant timings.
+Historical D=5 direct and bounded rows, including those ending in
+`_unsupported`, measured dispatch alone. Exclude them from determinant timings.
 
 **`angle`** (`benches/angle.rs`) measures unsigned angles in ambient dimensions
 3–6 using dense, nearly parallel, nearly antipodal, mixed-scale, and subnormal
@@ -265,7 +272,7 @@ factorization in the dependency version used here.
 binary64 inputs (`det_exact`, `solve_exact`, `det_sign_exact`, strict `*_result`
 conversions, and lossy `*_rounded_f64` conversions) alongside the f64 `det`
 baseline across D=2–5. At D=2–4 it also measures `det_direct` and
-`det_direct_with_errbound`. The same suite compares row-cleared Bareiss
+`det_direct_with_errbound`. The same suite compares row-cleared integer
 operations with direct `BigRational` Gaussian elimination over already-exact
 rational inputs across D=2–8. Use it to understand exact-arithmetic cost and
 track optimization progress.
@@ -314,7 +321,10 @@ adapter; the legacy Gaussian reference remains a diagnostic.
 **`gram`** (`benches/gram.rs`) compares `gram_matrix` with checked hand-written
 assembly for square and embedded vector sets with coordinate dimensions 2-8.
 The orthogonal, dependent, near-dependent, and mixed-scale fixtures are checked
-against an independent integer matrix-product oracle before timing. Run it with
+against an independent integer matrix-product oracle before timing. For one vector
+in two coordinates, `dependent` and `near_dependent` identify the input families
+`[1, 1]` and `[257, 256]`. Both Gram matrices have rank one and condition number
+one. Run it with
 `cargo bench --locked --features bench --bench gram`. Release acquisition includes the public `gram_matrix` row.
 
 **`interval`** (`benches/interval.rs`) measures the default-feature,
@@ -778,9 +788,10 @@ random-corpus groups, and adversarial-input groups:
   the `decompose_f64 -> BigInt` scaling path.
 - `rational_input_d{2..8}` — already-exact, diagonally-dominant rational
   systems. These compare public `RationalMatrix::det_sign`, `det`, and `solve`
-  calls using row-denominator clearing plus integer Bareiss elimination with
-  straightforward cubic `BigRational` Gaussian determinant and solve
-  references on identical matrices and right-hand sides \[7, 11-12\].
+  calls with cubic `BigRational` Gaussian references on identical matrices
+  and right-hand sides \[7, 11-12\]. After row clearing, determinant and sign
+  use direct integer expansions through D=4. Larger determinants and general
+  solves use Bareiss elimination. The historical `bareiss` IDs cover both paths.
 - `rational_input_wide{256,1024}_d{2..8}` — wide-component rational groups with
   large positive rational row factors. These retain exact solutions and strict
   diagonal dominance while exercising heap-backed numerator and denominator
@@ -888,7 +899,7 @@ or `det_exact_f64_result (vs det_exact_f64)`. Those used the historical lossy
 `*_exact_f64` baseline. New comparisons require matching benchmark identifiers;
 the pre-v0.4.3 name substitutions have been removed.
 
-The default `public-release-and-paired-lu-peers-v4` scope includes canonical exact-arithmetic
+The default `public-release-and-paired-lu-peers-v5` scope includes canonical exact-arithmetic
 groups because their inputs and execution order are fixed across revisions. Historical
 baselines created before the `exact_random_corpus_d*` names were introduced do
 not have comparable full-corpus rows, so those rows appear once both sides of a
@@ -914,7 +925,7 @@ final clean commit, wait for the tag-triggered draft and stage the original arch
 
 ### Starting an approved benchmark series
 
-The existing release history uses paired acquisition. For an approved workload change, put the new declaration in
+The existing release history uses paired acquisition. When earlier releases predate an approved workload, put the new declaration in
 `benchmark-series/<id>.toml`. Use schema 5 for its first participating tag, retain every native scientific gate,
 and declare the suite contracts and complete per-suite case IDs in `benchmark-series.workloads`.
 Select this declaration in the release, report and README configurations. Set the release order to `version`.
@@ -936,7 +947,7 @@ the immutable release identity. Crates.io approval checks the original acceptanc
 
 There is no hosted measurement budget. Local sampling remains 100 samples,
 100,000 resamples, 95% confidence, 3-second warmup and 5-second measurement.
-The 2,824 case observations imply 376.5
+The 2,802 case observations imply 373.6
 minutes of nominal warmup/measurement plus setup; this is a planning estimate,
 not measured runtime or an upper bound. Resume retains completed suite pairs
 inside the single scheduled trial without discarding original provenance.

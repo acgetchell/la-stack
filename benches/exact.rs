@@ -109,8 +109,9 @@ const CORPUS_AND_EXTREME_OPERATIONS: &[ExactOperation] = &[
     ExactOperation::SolveThenRound,
 ];
 
-/// Compare exact-input row clearing and Bareiss elimination with direct
-/// `BigRational` Gaussian elimination.
+/// Compare row-cleared integer arithmetic with `BigRational` Gaussian elimination.
+/// The historical `bareiss` IDs include direct determinant and sign expansions
+/// through D=4. Larger determinants and general solves use Bareiss elimination.
 ///
 /// Both algorithms measure a complete operation on borrowed, accepted input.
 /// The consuming Gaussian references therefore make their required working

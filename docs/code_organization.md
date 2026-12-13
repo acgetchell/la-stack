@@ -91,7 +91,8 @@ The [Cargo manifest](../Cargo.toml) owns feature and dependency declarations.
 - `tests/interval_solve.rs` owns D=1–6 solution and consumer-equation enclosures,
   typed fallback regressions, allocation evidence, and benchmark fixture gates.
   `tests/common/interval_solve_oracle.rs` owns its independent rational
-  Gauss-Jordan oracle; `tests/proptest_interval.rs` checks scalar rounding.
+  Gauss-Jordan oracle. `tests/proptest_interval.rs` checks scalar rounding
+  and determinant enclosures against exact rational values.
 - `tests/bench_utils.rs` checks the shared benchmark helpers' success and panic
   behavior once across the workspace.
 - `tests/proptest_*.rs` covers angles, matrix, vector, factorization, exact, rational,
@@ -104,6 +105,8 @@ The [Cargo manifest](../Cargo.toml) owns feature and dependency declarations.
 - `tests/vector_angles.rs` owns independent analytical angle regressions,
   typed operand/shape errors, and allocation evidence. `tests/angle_bench_inputs.rs`
   runs the independent fixture gates shared with the angle benchmark.
+- `tests/rational_allocations.rs` checks allocation-free storage extraction
+  and records allocation evidence for row clearing and dot products.
 - `tests/rational_structured_solve.rs` checks triangular solves against the
   captured Gaussian reference, exact residuals, and typed singularity metadata
   through D=8, including arbitrary row permutations and wide rational inputs.
@@ -124,6 +127,7 @@ The [Cargo manifest](../Cargo.toml) owns feature and dependency declarations.
   runnable API examples.
 - Python tests live under `tests/tooling/` and run with pytest through
   `just test-python` or the aggregate validation workflows.
+  `conftest.py` isolates Git settings for each test and its child processes.
   `support_checkout.py` copies selected inputs and builds disposable Git histories.
   `support_evidence.py` owns shared provider fixtures and the subprocess verifier
   bootstrap. The toolchain integration tests verify the installed supplier against the manifest and lockfile.
@@ -159,8 +163,10 @@ workloads at D=2–5 where applicable. Kernel operations keep their existing own
 intervals, linear forms, structured rational solves, and nalgebra/faer comparisons. Helpers under
 `benches/common/` own fixture and oracle validation. Each benchmark or test
 imports the private modules it uses. Shared helpers have crate-level visibility.
-`benches/common/leibniz.rs` and `benches/common/rational_oracle.rs` share the
-independent Leibniz and rational Gaussian references with the property tests.
+`benches/common/gaussian.rs` provides the rational Gaussian determinant shared
+by interval properties and the rational checks in `benches/common/rational_oracle.rs`.
+`benches/common/leibniz.rs` shares the independent Leibniz determinant and
+strict binary64 conversion checks between exact properties and benchmark fixtures.
 `benches/common/baseline_matrix.rs` supplies the same diagonally dominant
 matrices and right-hand sides to `exact` and `vs_linalg`. Exact benchmark helpers
 accept only `ValidatedExactInput` after independent validation outside timing.

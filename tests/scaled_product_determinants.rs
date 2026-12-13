@@ -202,6 +202,22 @@ fn direct_triangular_products_preserve_range_in_either_order() -> Result<(), LaE
 }
 
 #[test]
+fn triangular_bound_covers_rounding_when_a_cofactor_underflows() -> Result<(), LaError> {
+    let small = TWO_NEG_800.next_up();
+    let matrix = diagonal_matrix([TWO_POS_800, small, small])?;
+    // Expanding by the first row would round the only contributing minor to zero.
+    assert_eq!((small * small).to_bits(), 0);
+    // The exact product is 2^-800 (1 + 2^-51 + 2^-104).
+    let pair = matrix
+        .det_direct_with_errbound()?
+        .expect("normal diagonal product");
+    assert_eq!(pair.determinant().to_bits(), small.next_up().to_bits());
+    assert!(pair.absolute_error_bound() >= 2.0_f64.powi(-904));
+    assert_eq!(matrix.det_direct()?, Some(pair.determinant()));
+    Ok(())
+}
+
+#[test]
 fn structural_zero_after_overflow_has_an_exact_zero_certificate() -> Result<(), LaError> {
     let matrix = diagonal_matrix([f64::MAX, f64::MAX, 0.0])?;
     assert_eq!(matrix.det_direct(), Ok(Some(0.0)));

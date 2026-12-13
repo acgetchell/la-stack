@@ -241,8 +241,8 @@ suites run their column-basis, rational-dot, interval-solve or polynomial gate
 on every supported revision. The non-exact diagnostic retains its original gate
 and baseline-phase reference libraries.
 
-The release policy measures all 1,396 public la-stack cases at both the current
-revision and the baseline, including every API introduced in v0.5.2.
+The release policy measures 1,385 public la-stack cases at both the current
+revision and the baseline with the same harness.
 The paired LU suite acquires 16 peer cases on each phase alongside
 the matching library cases; README ratios use current-phase observations. Hosted
 release jobs reuse the accepted local acquisition without collecting timings. The full scratch/retained plot selections

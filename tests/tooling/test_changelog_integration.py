@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 from research_repo_tools.cli import main
 from research_repo_tools.just_inspect import dry_run, inspect_justfile
 
-from tests.tooling.support_checkout import REPO_ROOT as ROOT, copy_repo_files, fixture_git
+from tests.tooling.support_checkout import REPO_ROOT as ROOT, copy_repo_files, fixture_git, isolate_git_environment
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -28,7 +28,32 @@ def test_consumer_changelog_policy_uses_the_shared_formatter() -> None:
     assert not (ROOT / "cliff.toml").exists()
 
 
-def test_consumer_generation_preserves_an_authored_dependency_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fixture_git_ignores_an_inherited_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    decoy = tmp_path / "decoy"
+    target = tmp_path / "target"
+    for root in (decoy, target):
+        root.mkdir()
+        fixture_git(root, "init", "--quiet")
+        fixture_git(root, "commit", "--quiet", "--allow-empty", "-m", root.name)
+    head = fixture_git(decoy, "rev-parse", "HEAD")
+    index = decoy / ".git/index"
+    original = index.read_bytes()
+    with monkeypatch.context() as environment:
+        environment.setenv("GIT_DIR", str(decoy / ".git"))
+        environment.setenv("GIT_WORK_TREE", str(decoy))
+        environment.setenv("GIT_INDEX_FILE", str(index))
+        isolate_git_environment(environment)
+        (target / "new").write_bytes(b"fixture")
+        fixture_git(target, "add", "new")
+        fixture_git(target, "commit", "--quiet", "-m", "fixture")
+        fixture_git(target, "tag", "fixture")
+    assert fixture_git(target, "show", "fixture:new") == "fixture"
+    assert fixture_git(decoy, "rev-parse", "HEAD") == head
+    assert fixture_git(decoy, "tag") == ""
+    assert index.read_bytes() == original
+
+
+def test_consumer_generation_preserves_an_authored_dependency_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """Exercise the installed CLI with la-stack's actual formatter and policy."""
     copy_repo_files(tmp_path, "pyproject.toml", "changelog-rumdl.toml", ".python-version", "rust-toolchain.toml")
     fixture_git(tmp_path, "init", "--quiet")
@@ -41,6 +66,12 @@ def test_consumer_generation_preserves_an_authored_dependency_note(tmp_path: Pat
     citation.write_text('version: "0.4.6"\ndate-released: 2000-02-29\n', encoding="utf-8")
     original_citation = citation.read_bytes()
     monkeypatch.chdir(tmp_path)
+    changelog = tmp_path / "CHANGELOG.md"
+    historical = changelog.read_bytes()
+    assert main(["changelog", "generate", "--tag", "v0.4.6", "--dry-run"]) == 0
+    assert "## [0.4.6] - 2000-02-29" in capsys.readouterr().out
+    assert changelog.read_bytes() == historical
+    assert citation.read_bytes() == original_citation
     assert main(["changelog", "generate", "--tag", "v0.4.6"]) == 0
     generated = (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "### Dependencies" in generated
@@ -50,8 +81,6 @@ def test_consumer_generation_preserves_an_authored_dependency_note(tmp_path: Pat
     assert main(["changelog", "generate", "--tag", "v0.4.6"]) == 0
     assert (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8") == generated
     assert citation.read_bytes() == original_citation
-    assert main(["changelog", "generate", "--tag", "v0.4.6", "--dry-run"]) == 0
-    assert (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8") == generated
 
 
 def test_consumer_recipes_and_retained_history(capsys: pytest.CaptureFixture[str]) -> None:
