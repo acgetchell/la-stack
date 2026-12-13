@@ -81,9 +81,31 @@ On the intended branch, resume at [update the metadata](RELEASING.md#13-update-t
 After a partial edit, inspect the working tree and staged diff. Restore a backup or repeat preparation after reconciling the edits. For offline metadata
 preparation, pass the independently confirmed stable tag to `just update-version "$TAG" --previous-release "$PREVIOUS_TAG"`. To deliberately change the
 citation date, use `just update-version "$TAG" --date YYYY-MM-DD`. If the metadata is ready, rerun `just changelog-release "$TAG"` from the prepared branch.
-If generation reports conflicting archived notes, preview RRT’s changelog rebuild and review the historical changes before applying them.
+Once the metadata and generated notes agree, continue with the [release checks](RELEASING.md#15-build-the-dependency-receipts).
 
-Resume with the [release checks](RELEASING.md#15-build-the-dependency-receipts) once the metadata and generated notes agree.
+### Resolve a conflict with archived notes
+
+If generation reports a conflicting retained release, compare the archived entry with the original commits.
+For a renderer change, preview the rebuild on a clean maintenance branch off `main` with full Git history and all tags available.
+Leave off `--tag` so the preview keeps pending changes under `Unreleased`.
+
+```bash
+just tools-run -- research-repo-tools changelog rebuild
+```
+
+Review every affected release, including dates, links and any removed text. If published wording must stay unchanged, follow
+[RRT's published-history instructions][rrt-notes] and skip the rebuild. To adopt the new formatting, apply the reviewed rebuild with the same inputs.
+
+```bash
+just tools-run -- research-repo-tools changelog rebuild --apply
+just tools-run -- research-repo-tools changelog rebuild
+just changelog-check
+just changelog-preview
+```
+
+Before committing a rebuild, confirm that the second preview shows no diff and ordinary generation succeeds.
+The maintenance commit itself will appear under `Unreleased` in the next preview.
+After the maintenance PR merges, [resume release preparation](RELEASING.md#11-prepare-the-environment) with the updated history.
 
 ## Recover the release checks
 
@@ -476,3 +498,4 @@ Native CI and successful approved publication remain separate rollout evidence.
 Once the registration and environment are correct, [dispatch the crates.io workflow](RELEASING.md#215-dispatch-the-cratesio-workflow).
 
 [draft-recovery]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/docs/PREPARING_DRAFTS.md#retry-and-recovery
+[rrt-notes]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/docs/GENERATING_CHANGELOGS.md#preserving-published-notes-when-changing-renderers
