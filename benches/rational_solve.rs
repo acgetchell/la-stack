@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Focused structure-sensitive exact solve measurements, outside release reports.
+//! Structure-sensitive exact solves checked against independent Gaussian elimination.
 
 use std::hint::black_box;
 
@@ -8,6 +8,8 @@ use criterion::Criterion;
 
 #[path = "common/bench_utils.rs"]
 mod bench_utils;
+#[path = "common/rational_solve.rs"]
+mod rational_solve;
 #[path = "common/structured_solve.rs"]
 mod structured_solve;
 
@@ -23,9 +25,6 @@ fn bench_dimension<const D: usize>(criterion: &mut Criterion) {
                 "rational_solve/{}/{coefficients}_d{D}",
                 structure.name()
             ));
-            group.bench_function("legacy", |b| {
-                b.iter(|| black_box(black_box(&input).legacy().or_abort("legacy solve")));
-            });
             group.bench_function("construct", |b| {
                 b.iter(|| black_box(black_box(&input).construct().or_abort("input construction")));
             });

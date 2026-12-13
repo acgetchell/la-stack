@@ -339,7 +339,7 @@ pub(crate) fn iterative_hypot<const D: usize>(values: &[f64; D]) -> f64 {
     values.iter().fold(0.0, |norm, &value| norm.hypot(value))
 }
 
-/// Reproduce the generalized scaled norm currently owned by Delaunay.
+/// Reproduce Delaunay's former dimension-specialized scaled norm.
 ///
 /// D=2 delegates to binary `hypot`; larger dimensions make one pass for the
 /// maximum magnitude and a second pass for the scaled sum of squares.

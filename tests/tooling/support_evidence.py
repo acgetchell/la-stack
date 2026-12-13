@@ -99,6 +99,12 @@ def staged_transfer(target: ReleaseTarget, files: dict[str, bytes]) -> bytes:
     )
 
 
+def recorded_arguments(stdout: str) -> list[str]:
+    """Remove exactly one NUL terminator, preserving empty arguments."""
+    assert stdout.endswith("\0")
+    return stdout[:-1].split("\0")
+
+
 def run_release_step(script: str, directory: Path, command: tuple[str, str], *, expected_arguments: list[str] | None = None) -> int:
     """Execute the workflow's Bash guards and replay its exact arguments with the installed CLI."""
     shell = "python() { printf '%s\\0' \"$@\"; }\n" + script
@@ -107,8 +113,7 @@ def run_release_step(script: str, directory: Path, command: tuple[str, str], *, 
         assert not result.stdout, "workflow invoked the release command before rejecting its inputs"
         sys.stderr.write(result.stderr)
         return result.returncode
-    arguments = result.stdout.split("\0")
-    assert arguments.pop() == ""
+    arguments = recorded_arguments(result.stdout)
     assert arguments[: len(ISOLATED_RELEASE_PREFIX) + 3] == [*ISOLATED_RELEASE_PREFIX, "release", *command]
     if expected_arguments is not None:
         assert arguments[len(ISOLATED_RELEASE_PREFIX) + 3 :] == expected_arguments

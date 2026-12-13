@@ -1010,7 +1010,7 @@ rules:
     languages:
       - generic
     severity: WARNING
-    message: "Gate slow tests with an explicit cfg feature instead of #[ignore]."
+    message: "Keep tests enabled. Assign slow properties to the nextest slow suite."
     metadata:
       category: maintainability
       rationale: "Explicit test buckets keep nextest and local test commands aligned."
@@ -1019,6 +1019,7 @@ rules:
         - "/src/**/*.rs"
         - "/tests/*.rs"
         - "/benches/**/*.rs"
+        - "/examples/**/*.rs"
         - "/tests/semgrep/src/project_rules/portable_policy.rs"
     pattern-regex: '^\s*#\s*\[\s*ignore(?:\s|=|\])'
 

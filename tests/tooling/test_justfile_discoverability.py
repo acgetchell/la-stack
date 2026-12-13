@@ -75,7 +75,7 @@ def test_cargo_lock_check_rejects_stale_package_version(tmp_path: Path) -> None:
 
 
 def test_saved_release_baseline_selects_only_public_workloads(tmp_path: Path) -> None:
-    baseline = dry_run(REPO_ROOT, "bench-save-baseline", ["v0.4.5", "all"])
+    baseline = dry_run(REPO_ROOT, "bench-save-baseline", ["last", "all"])
     # Intercept the complete toolchain runner. The rendered script must never
     # fall through to a real acquisition, even when the recipe changes.
     script = 'uv() { printf "%s\\0" "$@"; }\ncargo() { exit 91; }\njust() { exit 92; }\n' + baseline.stderr
@@ -90,10 +90,10 @@ def test_saved_release_baseline_selects_only_public_workloads(tmp_path: Path) ->
         ".",
         "la-stack",
         "measure",
-        "v0.4.5",
+        "last",
         "",
     ]
-    native = dry_run(REPO_ROOT, "la-stack", ["measure", "v0.4.5"], justfile=Path("tooling/performance.just")).stderr
+    native = dry_run(REPO_ROOT, "la-stack", ["measure", "last"], justfile=Path("tooling/performance.just")).stderr
     assert native.count("cargo bench --locked") == 13
     assert native.count("args+=(--save-baseline") == 13
     for target in ("column_basis", "interval_solve", "polynomial", "rational_dot"):

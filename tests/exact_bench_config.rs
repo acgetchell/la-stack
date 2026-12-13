@@ -22,6 +22,8 @@ mod exact_diagnostics;
 mod rational_bench;
 #[path = "../benches/common/rational_oracle.rs"]
 mod rational_oracle;
+#[path = "../benches/common/rational_solve.rs"]
+mod rational_solve;
 #[path = "../benches/common/structured_solve.rs"]
 mod structured_solve;
 

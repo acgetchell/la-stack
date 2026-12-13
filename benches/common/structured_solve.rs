@@ -1,16 +1,13 @@
 #![forbid(unsafe_code)]
 
-//! Structure-sensitive exact solve fixtures checked against the captured Delaunay control.
+//! Structure-sensitive exact solve fixtures checked against Gaussian elimination.
 
 use std::array::from_fn;
 
 use la_stack::{BigInt, BigRational, LaError, RationalMatrix, RationalVector};
 
 use crate::bench_utils::OrAbort;
-
-#[path = "rational_solve.rs"]
-mod rational_solve;
-use rational_solve::legacy_solve;
+use crate::rational_solve::rational_solve_gaussian;
 
 /// Matrix structures covered by the solve benchmark.
 #[derive(Clone, Copy, Debug)]
@@ -79,12 +76,6 @@ impl<const D: usize> ValidatedSolveInput<D> {
     #[must_use]
     pub(crate) const fn rhs(&self) -> &RationalVector<D> {
         &self.rhs
-    }
-
-    /// Run the captured consuming solver, including its required input copies.
-    #[must_use]
-    pub(crate) fn legacy(&self) -> Option<Vec<BigRational>> {
-        legacy_solve(self.rows.clone(), self.values.clone())
     }
 
     /// Construct fixed-size inputs using the downstream setter-based adapter.
@@ -174,6 +165,12 @@ pub(crate) fn solve_input<const D: usize>(
         )
     });
     let rhs = from_fn(|row| rows[row].iter().zip(&expected).map(|(a, x)| a * x).sum());
+    assert_eq!(
+        rational_solve_gaussian(rows.clone(), rhs.clone()).or_abort("Gaussian fixture solve"),
+        expected,
+        "Gaussian solve for {}, dyadic={dyadic}, D={D}",
+        structure.name()
+    );
     let rhs = RationalVector::try_new(rhs).or_abort("solve fixture RHS");
     let input = ValidatedSolveInput {
         matrix: RationalMatrix::try_from_rows(rows.clone()).or_abort("solve fixture matrix"),
@@ -181,12 +178,6 @@ pub(crate) fn solve_input<const D: usize>(
         values: rhs.as_array().to_vec(),
         rhs,
     };
-    assert_eq!(
-        input.legacy().or_abort("legacy fixture solve"),
-        expected,
-        "legacy solve for {}, dyadic={dyadic}, D={D}",
-        structure.name()
-    );
     assert_eq!(
         input
             .matrix()

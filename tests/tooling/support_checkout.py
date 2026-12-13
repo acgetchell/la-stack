@@ -3,10 +3,12 @@
 import os
 import shutil
 import sys
+import tomllib
 from collections import ChainMap
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import tomli_w
 from research_repo_tools.process import run_command
 
 if TYPE_CHECKING:
@@ -54,6 +56,14 @@ def copy_repo_files(destination: Path, *names: str | Path) -> None:
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO_ROOT / name, target)
+
+
+def use_paired_release(root: Path) -> None:
+    """Use the diagnostic pair for tests of the pre-series publication workflow."""
+    path = root / "tooling/performance-release.toml"
+    release = tomllib.loads(path.read_text(encoding="utf-8"))
+    release.update(measurement="tooling/measurements/full.toml", order="published")
+    path.write_text(tomli_w.dumps(release), encoding="utf-8", newline="\n")
 
 
 def fixture_git(root: Path, *args: str) -> str:

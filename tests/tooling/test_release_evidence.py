@@ -18,6 +18,7 @@ from tests.tooling.support_evidence import (
     INVOCATION,
     JOBS_ENDPOINT,
     NATIVE_GATES,
+    NATIVE_RUNNERS,
     REPOSITORY,
     RUN_ENDPOINT,
     EvidenceProvider,
@@ -362,8 +363,29 @@ def test_cli_preserves_provider_failure_diagnostics(
     assert not (provider.root / "selection.json").exists()
 
 
-@pytest.mark.parametrize("failure", ["invalid-pin", "changed-pin", "failed-job", "signature", "late-artifact-change"])
-def test_cli_verification_failure_never_exports_identity(provider: EvidenceProvider, capsys: pytest.CaptureFixture[str], failure: str) -> None:
+def test_cli_exports_verified_identity_alongside_existing_outputs(provider: EvidenceProvider) -> None:
+    selection = provider.verify()
+    output = provider.root / "github output"
+    output.write_bytes(b"prior=value\n")
+    assert provider.cli("--github-output", str(output)) == 0
+    assert json.loads((provider.root / "selection.json").read_bytes()) == selection
+    records = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+    assert records["prior"] == "value"
+    assert records["commit"] == COMMIT
+    assert json.loads(records["identity"]) == selection
+
+
+@pytest.mark.parametrize(
+    ("failure", "diagnostic"),
+    [
+        ("invalid-pin", "expected a release evidence object"),
+        ("changed-pin", "approved artifact identity changed"),
+        ("failed-job", "did not validate required step Verify default and exact Cargo packages"),
+        ("signature", "attestation certificate run, attempt or expected event differs"),
+        ("late-artifact-change", "artifact identity changed during verification"),
+    ],
+)
+def test_cli_verification_failure_never_exports_identity(provider: EvidenceProvider, capsys: pytest.CaptureFixture[str], failure: str, diagnostic: str) -> None:
     selection = provider.verify()
     output = provider.root / "github output"
     original = b"prior=value\n"
@@ -383,12 +405,17 @@ def test_cli_verification_failure_never_exports_identity(provider: EvidenceProvi
     assert provider.cli(*args) == 1
     assert output.read_bytes() == original
     assert not (provider.root / "selection.json").exists()
-    assert capsys.readouterr().out == ""
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert diagnostic in captured.err
 
 
-@pytest.mark.parametrize("index", range(3))
-def test_native_job_requires_its_configured_host(provider: EvidenceProvider, index: int) -> None:
-    provider.jobs[index]["labels"] = ["self-hosted"]
+@pytest.mark.parametrize("name", NATIVE_RUNNERS)
+@pytest.mark.parametrize("self_hosted", [False, True])
+def test_native_job_requires_its_configured_host(provider: EvidenceProvider, name: str, self_hosted: bool) -> None:
+    job = next(job for job in provider.jobs if job["name"] == name)
+    wrong_os = "windows-latest" if NATIVE_RUNNERS[name] == ["ubuntu-latest"] else "ubuntu-latest"
+    job["labels"] = ["self-hosted"] if self_hosted else [wrong_os]
     with pytest.raises(ValueError, match="required hosted platform"):
         provider.verify()
     assert provider.downloads == []

@@ -222,34 +222,34 @@ There is no runtime configuration generator.
 
 | Declaration | Responsibility |
 | --- | --- |
-| `measurements/full.toml`, `measurements/non-exact.toml` | Release floor, required cases, sampling, original peer phases, source/harness inventories, probes and environments |
+| [public](../benchmark-series/public.toml) | First release, workload IDs, suite contracts, sampling, inputs, probes and native gates |
+| `measurements/full.toml`, `measurements/non-exact.toml` | Optional paired diagnostics, release floors, required cases, sampling, peer phases and provenance |
 | `performance-policy.toml` | Independent scientific catalog used by consumer acceptance tests |
 | `performance.just` | Native discovery, correctness gates and measurement commands |
 | `criterion-inventory.toml` | Optional saved-baseline discovery and independent required scientific IDs |
 | `criterion-saved.toml` | Required IDs, canonical paths, 100 samples and exact saved raw JSON bytes |
 | `performance-report.toml` | Independent release eligibility, current report and immutable run history |
-| `performance-release.toml` | Preparation storage, publication chronology and separate phase declarations |
+| `performance-release.toml` | Version-ordered series selection, preparation and scratch paths |
 | `performance-readme.toml` | Canonical README selection, formatter, source freshness and tagged links |
 | `plots/{non-exact,retained,scratch}/*.toml` | Named metric/statistic/axis selections with explicit input ownership |
 
-Both labels of a new measurement must be v0.5.2 or newer. The full and
-non-exact declarations require 100 samples, mean and median estimates,
-95% intervals and nanoseconds. Each phase runs its native correctness gate before
-timing. Every suite runs on both revisions inside one sequential trial;
-older releases are rejected before native compilation. README and LU plots select trial 1. The dedicated
-suites run their column-basis, rational-dot, interval-solve or polynomial gate
-on every supported revision. The non-exact diagnostic retains its original gate
-and baseline-phase reference libraries.
+The `public` series starts with the v0.6.0 candidate alone. RRT requires
+both phase definitions in the plan and checks current discovery against
+`benchmark-series.workloads`. All seven native gates and the full inventory of
+1,073 la-stack and 16 LU peer cases remain required. Every case retains 100
+samples, mean and median estimates, 95% intervals and nanosecond units.
+The README and both retained and scratch LU plots use current observations
+from `benchmark-series/public.toml` with versioned peer labels.
+The first publication has no trial selector, previous-tag reference or ratios.
+Hosted release jobs reuse the accepted local acquisition.
 
-The release policy measures 1,385 public la-stack cases at both the current
-revision and the baseline with the same harness.
-The paired LU suite acquires 16 peer cases on each phase alongside
-the matching library cases; README ratios use current-phase observations. Hosted
-release jobs reuse the accepted local acquisition without collecting timings. The full scratch/retained plot selections
-therefore expose only LU solve; broad peer plots remain in the explicitly
-requested non-exact diagnostic. The shared reporter prints the resolved suite
-inventory and nominal budget before measurement, and `performance-release` records the recipe
-body's elapsed seconds and failure status under ignored scratch outputs. The
+Both paired diagnostics require compatible APIs and revisions at v0.6.0 or
+later. Each measures the same cases on both revisions. The full diagnostic
+produces a local report for one sequential trial. The non-exact diagnostic
+covers 192 cases per revision and plots current peers for eight metrics.
+The shared reporter prints the resolved suite inventory and nominal budget
+before measurement. `performance-release` records elapsed seconds and failure
+status under ignored scratch outputs. The
 [public workflow map](../docs/BENCHMARKING.md#release-acquisition-policy) owns
 coverage decisions, feature configurations and runtime estimates.
 
@@ -258,18 +258,14 @@ to the installed reporter, defaulting to `human` and `300` seconds. JSON status
 and `none` are supported without a local progress engine. Consumer fixtures
 exercise validated totals, unknown ETA, captured logs and early failure; report
 and README recipes retain their measurement-free retry boundaries.
-The full declaration requires every suite on both phases; missing cases or
-failed compilation remain errors.
+Missing cases or failed compilation remain errors for every required phase.
 
-Schema-6 interrupted-trial recovery retains phase-specific sources.
-Baseline sources declare v0.5.2's README compiler input; current gates prove
-README is excluded from ordinary debug/release compilation. Current README is
-one of the precise generated outputs. Historical current revisions that still
-compile it are rejected by the full candidate plan.
+Each phase uses the same source patterns. Native gates check that both
+debug and release builds exclude README before timing. README remains a
+declared publication output. Interrupted-trial recovery retains each
+phase's source identity.
 
-The paired-suite publisher resolves dependency-version labels from the owning suite
-observation; preparation checks each available suite's minimum release before
-saving a source pair. Historical design and validation evidence belongs in the
+Historical design and validation evidence belongs in the
 [workload review](../docs/archive/development/benchmark-workload-review.md).
 
 Working-tree measurements include tracked changes and nonignored untracked
@@ -277,8 +273,7 @@ regular files. Scratch outputs belong under ignored `target/`.
 `just performance-release` fetches tags and saves independent source assertions
 before measurement and report promotion. It stops if preparation fails;
 `performance-readme` remains a separate publication step. `performance-resume`
-reuses the same preparation and checkpoint; it preserves completed suite pairs
-inside an interrupted trial. A fresh acquisition refuses an existing checkpoint.
+reuses the original preparation and checkpoint for interrupted work. A fresh acquisition refuses an existing checkpoint.
 Preparation and measurement pass `--release-intent` and the same checkpoint to RRT. RRT checks the selected owner, scratch and checkpoint before fetching tags.
 It freezes the original bytes and digests in the external acquisition directory before promotion.
 `just performance-capture` uses RRT's release dependency checks and original
@@ -288,17 +283,17 @@ or `just performance-capture --owner "$owner"`. With an explicit owner, add
 Add `--promote` to finish the report in the same retry.
 For preparation alone, `just performance-prepare` uses local tags;
 `--fetch-tags --allow-git-mutations` explicitly enables fetching.
-Measurement recipes create temporary
-worktrees. Their declared environment fixes the Rust toolchain and
+Measurement recipes use temporary source exports without Git mutations.
+Their declared environment fixes the Rust toolchain and
 code-generation flags; native recipes select the host target. Change and
 review the declarations for a different measurement environment instead of
 relying on inherited Cargo flag overrides.
 
-Input selection is explicit. `performance-promote` consumes the full scratch
-pair; `performance-doc` selects retained history. A missing scratch file is
-an error. The plot recipe selects a full scratch, retained, or non-exact
-scratch configuration. Non-exact plots use separate asset paths; official
-release promotion and README publication require the full measurement policy.
+Release scratch lives in `target/bench-reports/public/`. `performance-promote`
+consumes that run and envelope. `performance-doc` selects matching retained
+history. A missing scratch file is an error. The plot recipe accepts the
+current tag and commit for series scratch or retained inputs. The non-exact
+diagnostic requires both tag/commit pairs and uses separate asset paths.
 README publication requires archived release-eligible evidence, independently
 supplied release/commit assertions, matching current source/harness membership
 and digests, and a successful formatter before replacing any output.

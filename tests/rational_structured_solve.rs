@@ -16,7 +16,7 @@ mod proptest_config;
 mod rational_solve;
 
 use proptest_config::with_default_cases;
-use rational_solve::legacy_solve;
+use rational_solve::rational_solve_gaussian;
 
 fn matvec<const D: usize>(rows: &[[BigRational; D]; D], x: &[BigRational; D]) -> [BigRational; D] {
     from_fn(|row| rows[row].iter().zip(x).map(|(a, x)| a * x).sum())
@@ -26,13 +26,12 @@ fn check_solution<const D: usize>(rows: &[[BigRational; D]; D], expected: &[BigR
     let matrix = RationalMatrix::try_from_rows(rows.clone()).unwrap();
     for x in [expected, &from_fn(|_| BigRational::ZERO)] {
         let b = matvec(rows, x);
-        let reference =
-            legacy_solve(rows.iter().map(|row| row.to_vec()).collect(), b.to_vec()).unwrap();
-        assert_eq!(reference, x);
+        let reference = rational_solve_gaussian(rows.clone(), b.clone()).unwrap();
+        assert_eq!(&reference, x);
         let rhs = RationalVector::try_new(b.clone()).unwrap();
         let solution = matrix.solve(&rhs).unwrap();
         assert_eq!(solution.as_array(), x);
-        assert_eq!(solution.as_array().as_slice(), reference);
+        assert_eq!(solution.as_array(), &reference);
         assert_eq!(matvec(rows, solution.as_array()), b);
         // Both inputs remain borrowed, including across repeated solves.
         assert_eq!(matrix.as_rows(), rows);

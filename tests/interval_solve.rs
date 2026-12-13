@@ -394,6 +394,37 @@ mod exact_tests {
         })
     }
 
+    #[test]
+    fn non_dominant_point_system_certifies_the_last_pivot() {
+        // Elimination gives exact pivots 1, -1 and 1.
+        let matrix = IntervalMatrix::try_from_point_rows([
+            [1.0, 1.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ])
+        .unwrap();
+        assert_eq!(
+            matrix.solve(&[3.0, 2.0, 2.0].map(point)),
+            Ok([Interval::ONE; 3])
+        );
+    }
+
+    proptest! {
+        #![proptest_config(with_default_cases(24))]
+        #[test]
+        fn exact_late_pivots_must_certify(x in any::<[i8; 3]>(), k in -12_i8..=12) {
+            // Subtracting row 0 from row 1 leaves [0,-1,0]. Adding that
+            // result to row 2 leaves [0,0,1] for every k, including zero.
+            let [a, b, c] = x.map(f64::from);
+            let k = f64::from(k);
+            let rows = [[1.0, 1.0, k], [1.0, 0.0, k], [0.0, 1.0, 1.0]];
+            let second = k.mul_add(c, a);
+            let rhs = [second + b, second, b + c];
+            let matrix = IntervalMatrix::try_from_point_rows(rows)?;
+            prop_assert_eq!(matrix.solve(&rhs.map(point))?, [a, b, c].map(point));
+        }
+    }
+
     fn check_permuted_point_system<const D: usize>(a: [[i8; D]; D], b: [i8; D]) {
         // The diagonal is 4D and every off-diagonal magnitude is at most one.
         // Rotate the equations to require row swaps without changing the solution.

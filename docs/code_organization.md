@@ -108,7 +108,7 @@ The [Cargo manifest](../Cargo.toml) owns feature and dependency declarations.
 - `tests/rational_allocations.rs` checks allocation-free storage extraction
   and records allocation evidence for row clearing and dot products.
 - `tests/rational_structured_solve.rs` checks triangular solves against the
-  captured Gaussian reference, exact residuals, and typed singularity metadata
+  independent Gaussian reference, exact residuals, and typed singularity metadata
   through D=8, including arbitrary row permutations and wide rational inputs.
 - `tests/rational_dot.rs` checks exact dot identities, shape and denominator
   rejection, and basis/objective vector sizes through 22 and beyond.
@@ -127,7 +127,8 @@ The [Cargo manifest](../Cargo.toml) owns feature and dependency declarations.
   runnable API examples.
 - Python tests live under `tests/tooling/` and run with pytest through
   `just test-python` or the aggregate validation workflows.
-  `conftest.py` isolates Git settings for each test and its child processes.
+  `conftest.py` isolates Git settings once per pytest worker session.
+  Child processes inherit those settings.
   `support_checkout.py` copies selected inputs and builds disposable Git histories.
   `support_evidence.py` owns shared provider fixtures and the subprocess verifier
   bootstrap. The toolchain integration tests verify the installed supplier against the manifest and lockfile.
@@ -178,8 +179,8 @@ borrowed slices, and construction costs.
 exact benchmark and allocation tests. `benches/common/exact_diagnostics.rs`
 owns the determinant diagnostics.
 `benches/common/structured_solve.rs` owns the structured rational fixtures.
-They share the captured Delaunay Gaussian control in `benches/common/rational_solve.rs`
-with the exact solve regressions. `benches/rational_solve.rs` separates
+The fixtures, exact solve regressions and optional algorithm diagnostics share
+the independent Gaussian solver in `benches/common/rational_solve.rs`. `benches/rational_solve.rs` separates
 construction, prepared solves, and full runtime-dispatch adapter costs;
 `tests/exact_bench_config.rs` includes its independent fixture gates.
 `benches/common/interval_solve.rs` owns the deterministic D=1–6 solve corpora.
@@ -263,8 +264,8 @@ bytes and fingerprint framing remain frozen and readable directly. The shared pa
 owns common-harness orchestration, completeness, worktrees, complete run retention,
 validated latest selection, and transactional report publication.
 Its `RunTableStyle` API owns compact README table formatting; the consumer selects
-dimension headings, intervals below timings, a common confidence legend and
-ratio-only speedups without rewriting Markdown cells or prose.
+dimension headings, intervals below timings and a common confidence legend.
+The first release in a series reports absolute timings.
 Generic parsing, staging, and rollback tests belong upstream; local
 tests verify the scientific and retained-artifact integration boundaries.
 
@@ -282,15 +283,15 @@ RRT tests legacy archive compatibility. The consumer tests in
 saved samples, and attachment workflow. Release archives reuse accepted local evidence.
 
 `tooling/performance.just` declares native Cargo discovery, correctness gates
-and measurements. `tooling/measurements/{full,non-exact}.toml` declares the
-minimum release, complete sampling, independent required cases, availability,
-phase-owned peers, sources, harness, probes, environment and compatibility.
-`tooling/performance-policy.toml` remains the independent scientific catalog
-used by consumer acceptance tests. The schema-6 full plan schedules one sequential trial and groups paired LU
-measurements, shared default/exact workloads and four API-introduction suites.
-It includes 16 LU peer cases on each phase and selects current-phase peers for
-README ratios; the non-exact diagnostic retains broader baseline peers.
-Runtime commands consume the shared schemas.
+and measurements. [The public benchmark declaration](../benchmark-series/public.toml)
+owns the v0.6.0 series, seven suite contracts, workload IDs, source and harness
+inputs, probes, environment and sampling. Its first run measures only the current
+revision, including all 16 LU peer cases. `tooling/performance-policy.toml`
+is the independent scientific catalog used by consumer acceptance tests.
+`tooling/measurements/{full,non-exact}.toml` owns optional paired diagnostics.
+Each uses identical cases on both revisions. The full diagnostic follows
+the release inventory and produces a local report. The shorter diagnostic
+selects eight shared operations and plots peers from the current revision.
 The root `dependency-sources.toml` declares Python/Cargo release ownership for
 shared dependency validation and is included in benchmark harness inputs.
 The [archived workload review](archive/development/benchmark-workload-review.md) records the scientific
@@ -300,12 +301,12 @@ The [archived candidate review](archive/development/benchmark-candidate-review.m
 release-ordering and trust review for resume and acquisition reuse. The
 release guide owns the implemented operational procedure.
 
-`tooling/performance-report.toml` binds release eligibility to the full
-measurement declaration and owns the current report and immutable history.
+`tooling/performance-report.toml` binds release eligibility to
+`benchmark-series/public.toml` and owns the current report and immutable history.
 `tooling/performance-readme.toml` declares the canonical README view, formatter,
 freshness checks and tagged evidence links. Static named configurations under
-`tooling/plots/{retained,scratch}/` preserve LU solve with mean/median and
-linear/log choices. `tooling/plots/non-exact/` retains eight diagnostic metrics.
+`tooling/plots/{retained,scratch}/` use that public series for LU solve with
+mean/median and linear/log choices. `tooling/plots/non-exact/` retains eight diagnostic metrics.
 All views require explicit input ownership.
 
 `tooling/performance-release.toml` declares independent preparation storage and

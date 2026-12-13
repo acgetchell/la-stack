@@ -25,7 +25,7 @@ from research_repo_tools.benchmark_series import SeriesBaseline, SeriesPair
 from research_repo_tools.candidate_reuse import parse_candidate_policy
 from research_repo_tools.cli import main, parser
 from research_repo_tools.common_measurement import CompleteMeasurementPlan, DiscoveryPolicy, validate_run_policy
-from research_repo_tools.complete_runs import UniformCount
+from research_repo_tools.complete_runs import UniformCount, ratio_incompatibilities
 from research_repo_tools.config import load as load_config
 from research_repo_tools.evidence import deterministic_json, load_evidence, publish_evidence, sha256
 from research_repo_tools.just_inspect import dry_run, inspect_justfile
@@ -42,8 +42,8 @@ from research_repo_tools.suite_measurement import SuiteMeasurementPlan
 from research_repo_tools.suite_runs import comparison_incompatibilities, parse_suite_run
 from research_repo_tools.worktrees import capture_snapshot
 
-from tests.tooling.support_checkout import PYTHON_ENV_FILES, REPO_ROOT as ROOT, copy_repo_files, fixture_git, installed_python_env
-from tests.tooling.support_evidence import REPOSITORY, run_bash_fixture, staged_transfer
+from tests.tooling.support_checkout import PYTHON_ENV_FILES, REPO_ROOT as ROOT, copy_repo_files, fixture_git, installed_python_env, use_paired_release
+from tests.tooling.support_evidence import REPOSITORY, recorded_arguments, run_bash_fixture, staged_transfer
 from tests.tooling.support_workflow import read_workflow
 
 if TYPE_CHECKING:
@@ -52,22 +52,23 @@ if TYPE_CHECKING:
     from research_repo_tools.evidence import Evidence
 
 RELEASE_SETTINGS = "tooling/performance-release.toml"
-PAIR = ReleasePair("v0.5.3", "v0.5.2")
+PUBLIC_SERIES = "benchmark-series/public.toml"
+RELEASE_SCRATCH = Path("target/bench-reports/public")
+PAIR = ReleasePair("v0.6.1", "v0.6.0")
 DRIVER = """import json, os, sys
 from pathlib import Path
 from statistics import mean as sample_mean, median as sample_median
-phase, suite, action = sys.argv[1:]
-if phase == "source":
-    phase = Path("src/lib.rs").read_text(encoding="utf-8").strip().removeprefix("// ").split()[0]
+suite, action = sys.argv[1:]
+phase = Path("src/lib.rs").read_text(encoding="utf-8").strip().removeprefix("// ").split()[0]
 with Path(NATIVE_CALLS).open("a", encoding="utf-8", newline="\\n") as stream:
     stream.write(f"{phase} {suite} {action}\\n")
-assert suite in IDS[phase], "unsupported API was compiled/invoked"
+assert suite in IDS, "unsupported API was compiled/invoked"
 if action == "gate":
     Path("target").mkdir(exist_ok=True)
     with Path("target/gates.txt").open("a", encoding="utf-8", newline="\\n") as stream:
         stream.write("gate\\n")
     raise SystemExit(0)
-ids = IDS[phase][suite]
+ids = IDS[suite]
 if action == "list":
     for name in ids:
         print(name + ": benchmark")
@@ -109,14 +110,13 @@ def scientific_ids(view: str = "full") -> tuple[set[str], set[str]]:
         return set(catalog["release"]["default"] + catalog["release"]["exact"]), {
             f"d{dimension}/{peer}_lu_solve" for dimension in catalog["dimensions"] for peer in ("nalgebra", "faer")
         }
-    library = {
-        *(
-            f"d{dimension}/{name}"
-            for dimension in catalog["dimensions"]
-            for name in [*catalog["library-benchmarks"], *catalog["additional"].get(str(dimension), [])]
-        ),
-    }
-    peers = {f"{name.split('/')[0]}/{peer}" for name in library for peer in catalog["peers"].get(name.split("/")[1], [])}
+    library: set[str] = set()
+    peers: set[str] = set()
+    for dimension in catalog["dimensions"]:
+        for metric in catalog["metrics"].values():
+            operation, *comparisons = metric["benchmarks"]
+            library.add(f"d{dimension}/{operation}")
+            peers.update(f"d{dimension}/{peer}" for peer in comparisons)
     return library, peers
 
 
@@ -149,13 +149,13 @@ def synthetic_timings() -> dict[str, dict[str, dict[str, float]]]:
     }
 
 
-@pytest.mark.parametrize("release", ["v0.5.2", "v0.5.3"])
-def test_declared_scientific_sampling_coverage_and_original_peer_phases(release: str) -> None:
+@pytest.mark.parametrize("release", [PAIR.baseline, PAIR.current])
+def test_full_diagnostic_uses_matching_inventories_and_current_peers(release: str) -> None:
     plan = declaration(ROOT)
     assert isinstance(plan, SuiteMeasurementPlan)
     expected = suite_ids()
     library, peers = scientific_ids()
-    assert len(library) == 1385
+    assert len(library) == 1073
     assert len(peers) == 16
     assert set().union(*expected.values()) == library | peers
     assert sum(map(len, expected.values())) == len(library | peers)
@@ -164,9 +164,9 @@ def test_declared_scientific_sampling_coverage_and_original_peer_phases(release:
         assert suite.before is None
         assert suite.decision(release, "{}")["state"] == "available"
         assert suite.nominal_seconds_per_case == 8
-        assert suite.measurement.baseline.command == suite.measurement.current.command
-        assert suite.measurement.current.gate == (*suite.measurement.baseline.gate[:-1], suite.measurement.baseline.gate[-1] + "-current")
-        assert suite.measurement.baseline.sources == ("src/**/*.rs", "Cargo.toml", "README.md")
+        assert suite.measurement.measurement.minimum_release == "v0.6.0"
+        assert suite.measurement.baseline == suite.measurement.current
+        assert suite.measurement.baseline.sources is None
         assert "README.md" not in suite.measurement.sources
         assert dict(suite.measurement.measurement.context)["acquisition-owner"] == "local"
         for phase in (suite.measurement.baseline, suite.measurement.current):
@@ -209,19 +209,61 @@ def test_declared_scientific_sampling_coverage_and_original_peer_phases(release:
     } <= set(plan.harness)
 
 
-def test_non_exact_diagnostic_keeps_original_peer_phases() -> None:
+@pytest.mark.parametrize("file", [PUBLIC_SERIES, "tooling/measurements/full.toml", "tooling/measurements/non-exact.toml"])
+def test_measurement_inputs_exist_before_adding_the_fixture_driver(file: str) -> None:
+    plan = load_measurement(ROOT, file)
+    assert isinstance(plan, (CompleteMeasurementPlan, SuiteMeasurementPlan))
+    for pattern in (*plan.sources, *plan.harness):
+        matches = list(ROOT.glob(pattern))
+        assert matches, pattern
+        assert all(path.is_file() for path in matches), pattern
+
+
+def test_public_series_requires_the_complete_current_inventory() -> None:
+    plan = load_measurement(ROOT, PUBLIC_SERIES)
+    assert isinstance(plan, SuiteMeasurementPlan)
+    assert plan.benchmark_series is not None
+    assert plan.benchmark_series.name == "public"
+    assert plan.benchmark_series.first == "v0.6.0"
+    assert plan.benchmark_series.declaration == PUBLIC_SERIES
+    assert {name: set(cases) for name, cases in plan.benchmark_series.workloads} == suite_ids()
+    diagnostic = declaration(ROOT)
+    assert isinstance(diagnostic, SuiteMeasurementPlan)
+    for suite, paired in zip(plan.suites, diagnostic.suites, strict=True):
+        assert (suite.name, suite.contract, suite.nominal_seconds_per_case) == (paired.name, paired.contract, paired.nominal_seconds_per_case)
+        assert suite.contract == f"la-stack-{suite.name}"
+        context = dict(suite.measurement.measurement.context)
+        assert context["scope"] == plan.benchmark_series.name
+        assert context["contract-version"] == dict(paired.measurement.measurement.context)["contract-version"]
+        assert {item.phase for item in suite.measurement.series} == {"current"}
+        current = suite.measurement.current
+        assert suite.measurement.baseline == current
+        reference = paired.measurement.current
+        assert isinstance(current.policy, DiscoveryPolicy)
+        assert isinstance(reference.policy, DiscoveryPolicy)
+        # Series discovery already enforces exact equality with its workload inventory.
+        discovery = replace(reference.policy.discovery, required=())
+        assert current == replace(reference, policy=replace(reference.policy, discovery=discovery))
+
+
+def test_non_exact_diagnostic_measures_only_the_eight_peer_metrics() -> None:
     plan = declaration(ROOT, "non-exact")
     assert isinstance(plan, CompleteMeasurementPlan)
     library, peers = scientific_ids("non-exact")
-    for phase, required in ((plan.baseline, library | peers), (plan.current, library)):
-        assert isinstance(phase.policy, DiscoveryPolicy)
-        assert set(phase.policy.discovery.required) == required
-        assert phase.policy.sampling == UniformCount(100)
+    assert (len(library), len(peers)) == (64, 128)
+    assert (plan.schema, plan.harness_mode, plan.backend) == (4, "common", "export")
+    assert plan.measurement.minimum_release == "v0.6.0"
+    assert plan.baseline == plan.current
+    assert isinstance(plan.current.policy, DiscoveryPolicy)
+    assert set(plan.current.policy.discovery.required) == library | peers
+    assert plan.current.policy.sampling == UniformCount(100)
+    assert plan.current.policy.statistics == ("mean", "median")
+    assert plan.current.policy.confidence_level == 0.95
     assert {item.name: item.phase for item in plan.series} == {
         "la-stack baseline": "baseline",
         "la-stack current": "current",
-        "nalgebra": "baseline",
-        "faer": "baseline",
+        "nalgebra": "current",
+        "faer": "current",
     }
 
 
@@ -277,9 +319,21 @@ def test_routine_ci_validates_benchmarks_without_acquiring_timings() -> None:
 
 @pytest.mark.parametrize(
     ("pattern", "count"),
-    [("column_basis/*", 55), ("interval_division/*", 5), ("interval_solve_d*/*", 30), ("polynomial/*", 5), ("rational_dot/*", 54)],
+    [
+        ("angle_d*/*", 72),
+        ("angle_d*/prepared_vector", 56),
+        ("canonical_conversion_*", 80),
+        ("column_basis/*", 55),
+        ("interval_division/*", 5),
+        ("interval_solve_d*/*", 30),
+        ("linear_form_d4/decision_*", 3),
+        ("polynomial/*", 6),
+        ("rational_dot/*", 54),
+        ("rational_solve/*", 122),
+        ("rational_solve/*/prepared", 98),
+    ],
 )
-def test_public_api_family_coverage_is_complete(pattern: str, count: int) -> None:
+def test_release_selection_preserves_representative_public_workloads(pattern: str, count: int) -> None:
     library, _peers = scientific_ids()
     current = {name for name in library if fnmatch.fnmatchcase(name, pattern)}
     assert len(current) == count
@@ -304,67 +358,93 @@ def test_named_views_keep_every_metric_statistic_axis_and_explicit_input_choice(
             ]
             for series, benchmark in zip(view["series"], catalog["metrics"][metric]["benchmarks"], strict=True):
                 assert series["rows"] == {str(d): f"d{d}/{benchmark}" for d in catalog["dimensions"]}
-            measurement = "non-exact" if source == "non-exact" else "full"
-            assert view["measurement"] == f"tooling/measurements/{measurement}.toml"
+            diagnostic = source == "non-exact"
+            scratch = Path("target/bench-reports/non-exact") if diagnostic else RELEASE_SCRATCH
+            assert view["measurement"] == ("tooling/measurements/non-exact.toml" if diagnostic else PUBLIC_SERIES)
+            if not diagnostic:
+                assert view["provenance"] == {"current": {}}
+                assert "trial" not in view
+                assert "comparisons" not in view
             assert ("archive" in view) == (source == "retained")
             if source != "retained":
-                assert view["payload"] == f"target/bench-reports/{measurement}/run.json"
-                assert view["manifest"] == f"target/bench-reports/{measurement}/evidence.json"
+                assert view["payload"] == (scratch / "run.json").as_posix()
+                assert view["manifest"] == (scratch / "evidence.json").as_posix()
             else:
                 assert "payload" not in view
                 assert "manifest" not in view
 
 
-def test_canonical_readme_selects_all_lu_solve_medians_and_peer_over_current_ratios() -> None:
+def test_canonical_readme_selects_absolute_lu_solve_medians() -> None:
     catalog = tomllib.loads((ROOT / "tooling/performance-policy.toml").read_text(encoding="utf-8"))
     view = tomllib.loads((ROOT / "tooling/performance-readme.toml").read_text(encoding="utf-8"))
-    assert view["measurement"] == "tooling/measurements/full.toml"
-    assert view["trial"] == 1
+    assert view["measurement"] == PUBLIC_SERIES
+    assert view["release"] is True
+    assert view["provenance"] == {"current": {}}
+    assert "trial" not in view
+    assert "comparisons" not in view
     assert view["statistic"] == "median"
     assert view["unit"] == "ns"
     assert view["rows"] == [{"key": str(d), "label": str(d), "coordinate": d} for d in catalog["dimensions"]]
     assert [series["name"] for series in view["series"]] == ["lu-solve/la-stack current", "lu-solve/nalgebra", "lu-solve/faer"]
     for series, benchmark in zip(view["series"], catalog["metrics"]["lu_solve"]["benchmarks"], strict=True):
         assert series["rows"] == {str(d): f"d{d}/{benchmark}" for d in catalog["dimensions"]}
-    assert view["comparisons"] == [
-        {"numerator": "lu-solve/nalgebra", "denominator": "lu-solve/la-stack current"},
-        {"numerator": "lu-solve/faer", "denominator": "lu-solve/la-stack current"},
-    ]
+    assert view["table"]["intervals"] == "below"
+    assert {reference["source"] for reference in view["references"]} == {"version", "tag"}
+
+
+@pytest.fixture
+def gate_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Provide an offline Cargo workspace with no cached gate artifacts."""
+    copy_repo_files(tmp_path, *PYTHON_ENV_FILES, "rust-toolchain.toml")
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.delenv("CARGO_BUILD_BUILD_DIR", raising=False)
+    monkeypatch.setenv("CARGO_HOME", str(tmp_path / "cargo home"))
+    monkeypatch.setenv("CARGO_NET_OFFLINE", "true")
+    (tmp_path / "Cargo.toml").write_text(
+        '[package]\nname = "la-stack"\nversion = "0.0.0"\nedition = "2024"\n\n[features]\nbench = []\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    for name in ("src/lib.rs", "tests/column_basis.rs"):
+        source = tmp_path / name
+        source.parent.mkdir()
+        source.touch()
+    run_command("cargo", ["generate-lockfile", "--offline"], cwd=tmp_path)
+    return tmp_path
 
 
 @pytest.mark.parametrize(
     ("failure", "diagnostic"),
     [
         ("none", ""),
-        ("readme", "current compilation reads README.md"),
-        ("case-alias", "current compilation reads README.md"),
+        ("readme", "benchmark compilation reads README.md"),
+        ("debug-readme", "benchmark compilation reads README.md"),
+        ("case-alias", "benchmark compilation reads README.md"),
         ("missing-bench", "missing benchmark-discovery or correctness-gate"),
         ("missing-gate", "missing benchmark-discovery or correctness-gate"),
         ("empty", "missing library input"),
     ],
 )
-def test_current_input_gate_requires_both_native_profiles(tmp_path: Path, failure: str, diagnostic: str) -> None:
+def test_input_gate_requires_both_native_profiles(gate_workspace: Path, failure: str, diagnostic: str) -> None:
     """Exercise the actual native-Just input guard without compiling or measuring."""
-    copy_repo_files(tmp_path, *PYTHON_ENV_FILES)
     for profile in ("debug", "release"):
         if (failure, profile) in {("missing-bench", "release"), ("missing-gate", "debug")}:
             continue
-        path = tmp_path / "target/build" / profile / "deps/la_stack-abcdef.d"
+        path = gate_workspace / "custom build" / profile / "deps/la_stack-abcdef.d"
         path.parent.mkdir(parents=True)
         data = b"target: src/lib.rs\n"
-        if profile == "release":
-            if failure == "readme":
-                data += b"src/../README.md:\n"
-            elif failure == "case-alias":
-                data += b"C:\\fixture\\src\\..\\ReadMe.MD:\r\n"
-            elif failure == "empty":
-                data = b""
+        if (failure, profile) in {("readme", "release"), ("debug-readme", "debug")}:
+            data += b"src/../README.md:\n"
+        elif (failure, profile) == ("case-alias", "release"):
+            data += b"C:\\fixture\\src\\..\\ReadMe.MD:\r\n"
+        elif (failure, profile) == ("empty", "release"):
+            data = b""
         path.write_bytes(data)
     result = run_command(
         "just",
-        ["--no-deps", "--justfile", str(ROOT / "tooling/performance.just"), "--working-directory", str(tmp_path), "_readme-input-check"],
-        cwd=tmp_path,
-        env=ChainMap({"UV_PROJECT_ENVIRONMENT": sys.prefix}, os.environ),
+        ["--no-deps", "--justfile", str(ROOT / "tooling/performance.just"), "--working-directory", str(gate_workspace), "_readme-input-check"],
+        cwd=gate_workspace,
+        env=installed_python_env(CARGO_BUILD_BUILD_DIR="custom build"),
         check=False,
     )
     assert result.returncode == (0 if failure == "none" else 1), result.stderr
@@ -372,10 +452,34 @@ def test_current_input_gate_requires_both_native_profiles(tmp_path: Path, failur
         assert diagnostic in result.stderr
 
 
+@pytest.mark.parametrize(
+    ("build_dir", "output"),
+    [
+        (None, "target/build/intermediates"),
+        ("{workspace-root}/custom build", "custom build"),
+        ("{cargo-cache-home}/custom build/{workspace-path-hash}", "cargo home/custom build"),
+    ],
+)
+def test_standalone_gate_builds_both_profiles(gate_workspace: Path, build_dir: str | None, output: str) -> None:
+    """Run the real gate without discovery, cached artifacts, or network dependencies."""
+    env = installed_python_env()
+    if build_dir is not None:
+        env["CARGO_BUILD_BUILD_DIR"] = build_dir
+    result = run_command(
+        "just",
+        ["--justfile", str(ROOT / "tooling/performance.just"), "--working-directory", str(gate_workspace), "gate-column-basis"],
+        cwd=gate_workspace,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    for profile in ("debug", "release"):
+        assert any((gate_workspace / output).rglob(f"{profile}/**/la_stack-*.d"))
+
+
 def test_checkpoint_resume_preserves_completed_scientific_pairs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Recover the real LU/column-basis declarations without repeating LU samples."""
-    pair = ReleasePair("v0.5.3", "v0.5.2")
-    _baseline, root = prepared(tmp_path, pair)
+    _baseline, root = prepared(tmp_path)
     full = declaration(root)
     assert isinstance(full, SuiteMeasurementPlan)
     selected = replace(full, suites=tuple(suite for suite in full.suites if suite.name in {"lu-solve", "column-basis"}))
@@ -396,10 +500,10 @@ def test_checkpoint_resume_preserves_completed_scientific_pairs(tmp_path: Path, 
 
     monkeypatch.setattr("research_repo_tools.common_measurement.run_command_live", native)
     with pytest.raises(KeyboardInterrupt):
-        measure_pair(root, selected, pair, working_tree=True, checkpoint=checkpoint, progress=ProgressReporter(mode="none"))
+        measure_pair(root, selected, PAIR, working_tree=True, checkpoint=checkpoint, progress=ProgressReporter(mode="none"))
     original = (checkpoint / "events.jsonl").read_bytes()
     assert calls == [("lu-solve", "baseline"), ("lu-solve", "current"), ("column-basis", "baseline")]
-    evidence = measure_pair(root, selected, pair, working_tree=True, checkpoint=checkpoint, resume=True, progress=ProgressReporter(mode="none"))
+    evidence = measure_pair(root, selected, PAIR, working_tree=True, checkpoint=checkpoint, resume=True, progress=ProgressReporter(mode="none"))
     validate_run_policy(evidence, selected, release=True)
     assert (checkpoint / "events.jsonl").read_bytes().startswith(original)
     assert calls == [
@@ -418,7 +522,7 @@ def test_checkpoint_resume_preserves_completed_scientific_pairs(tmp_path: Path, 
     before_calls = list(calls)
     (root / "src/lib.rs").write_text("// changed current input\n", encoding="utf-8", newline="\n")
     with pytest.raises(ValueError, match="identity changed"):
-        measure_pair(root, selected, pair, working_tree=True, checkpoint=checkpoint, resume=True, progress=ProgressReporter(mode="none"))
+        measure_pair(root, selected, PAIR, working_tree=True, checkpoint=checkpoint, resume=True, progress=ProgressReporter(mode="none"))
     assert calls == before_calls
     assert (checkpoint / "events.jsonl").read_bytes() == completed
 
@@ -441,11 +545,10 @@ def recipe(root: Path, name: str, *arguments: str) -> subprocess.CompletedProces
     )
 
 
-@pytest.mark.parametrize(("recipe", "selector"), [("baseline-vs_linalg", ""), ("current-vs_linalg", "la_stack")])
 @pytest.mark.parametrize(("mode", "flags"), [([], []), (["measure"], []), (["list"], ["--list"]), (["test"], ["--test"]), (["lsti"], None)])
-def test_comparison_recipe_modes(tmp_path: Path, recipe: str, selector: str, mode: list[str], flags: list[str] | None) -> None:
+def test_comparison_recipe_modes(tmp_path: Path, mode: list[str], flags: list[str] | None) -> None:
     """Exercise the rendered recipe with a Cargo stub so even a typo cannot start sampling."""
-    script = dry_run(ROOT, recipe, mode, justfile=Path("tooling/performance.just")).stderr
+    script = dry_run(ROOT, "peer-metrics", mode, justfile=Path("tooling/performance.just")).stderr
     result = run_bash_fixture('rustc() { echo host; }\ncargo() { printf "%s\\n" "$@"; }\n' + script, tmp_path)
     if flags is None:
         assert result.returncode == 2
@@ -455,7 +558,46 @@ def test_comparison_recipe_modes(tmp_path: Path, recipe: str, selector: str, mod
         assert result.returncode == 0, result.stderr
         args = result.stdout.splitlines()
         assert args[args.index("-p") + 1] == "la-stack-comparison"
+        selector = args[args.index("--bench") + 3]
         assert args[args.index("--bench") :] == ["--bench", "vs_linalg", "--", selector, "--noplot", *flags]
+        library, peers = scientific_ids("non-exact")
+        public, _ = scientific_ids()
+        candidates = public | library | peers | {"d1/faer_lu", "d8/faer_dot", "d4/nalgebra_norm2_sq"}
+        assert {name for name in candidates if re.search(selector, name)} == library | peers
+
+
+@pytest.mark.parametrize(
+    ("recipe_name", "target", "prefixes", "excluded"),
+    [
+        ("default-operations", "angle", ("angle_",), {"angle_d3/dense_varied/borrowed_slice", "angle_d4/dense/prepared_vector_extra"}),
+        (
+            "common-public-exact",
+            "exact",
+            ("canonical_conversion_", "exact_", "rational_input_"),
+            {"canonical_conversion_below_overflow_d2/rounded_result", "exact_d6/det", "rational_input_d2/solve_row_cleared_bareiss_extra"},
+        ),
+        (
+            "common-public-exact",
+            "rational_solve",
+            ("rational_solve/",),
+            {"rational_solve/dense/dyadic_d3/adapter", "rational_solve/diagonal/rational_d8/construct_extra"},
+        ),
+    ],
+)
+def test_public_selectors_match_the_scientific_catalog(tmp_path: Path, recipe_name: str, target: str, prefixes: tuple[str, ...], excluded: set[str]) -> None:
+    """Check the filters passed to Cargo without starting a benchmark."""
+    script = dry_run(ROOT, recipe_name, ["list"], justfile=Path("tooling/performance.just")).stderr
+    result = run_bash_fixture('cargo() { printf "%s\\0" "$@"; }\n' + script, tmp_path)
+    assert result.returncode == 0, result.stderr
+    args = recorded_arguments(result.stdout)
+    position = args.index(target)
+    assert args[position - 1 : position + 2] == ["--bench", target, "--"]
+    selector = args[position + 2]
+    library, _ = scientific_ids()
+    expected = {case for case in library if case.startswith(prefixes)}
+    assert expected
+    assert expected.isdisjoint(excluded)
+    assert {case for case in expected | excluded if re.search(selector, case)} == expected
 
 
 def test_native_recipes_preserve_scientific_gates_and_peer_reuse() -> None:
@@ -480,7 +622,9 @@ def test_native_recipes_preserve_scientific_gates_and_peer_reuse() -> None:
                 if f"--bench '{target['name']}'" in measured:
                     measured_targets.add(target["name"])
         gate = dry_run(ROOT, suite.measurement.current.gate[-1], justfile=justfile).stderr
-        assert "cargo test --locked" in gate
+        check = gate.index("benchmark compilation reads README.md")
+        assert gate.index("cargo test --locked") < check
+        assert gate.index("cargo build --locked --release --lib") < check
         if suite.name in dedicated_tests:
             assert dedicated_tests[suite.name] in re.findall(r"--test\s+([\w-]+)", gate)
     targets = {
@@ -499,6 +643,8 @@ def test_native_recipes_preserve_scientific_gates_and_peer_reuse() -> None:
         command = dry_run(ROOT, name).stderr
         assert "research-repo-tools performance measure" in command
         assert "--mode current-vs-latest" in command
+        assert "--allow-git-mutations" not in command
+    assert "--allow-git-mutations" not in dry_run(ROOT, "performance-measure", [PAIR.current, PAIR.baseline]).stderr
 
 
 def prepared(tmp_path: Path, pair: ReleasePair = PAIR) -> tuple[Path, Path]:
@@ -507,14 +653,7 @@ def prepared(tmp_path: Path, pair: ReleasePair = PAIR) -> tuple[Path, Path]:
     assert isinstance(plan, SuiteMeasurementPlan)
     diagnostic_library, diagnostic_peers = scientific_ids("non-exact")
     suites = {name: sorted(cases) for name, cases in suite_ids().items()}
-    ids = {
-        side: {
-            **suites,
-            "all": [],
-            "vs_linalg": sorted(diagnostic_library | (diagnostic_peers if side == "baseline" else set())),
-        }
-        for side in ("baseline", "current")
-    }
+    ids = {**suites, "all": [], "vs_linalg": sorted(diagnostic_library | diagnostic_peers)}
     for phase in ("baseline", "current"):
         root = tmp_path / phase
         root.mkdir(parents=True)
@@ -543,15 +682,16 @@ def prepared(tmp_path: Path, pair: ReleasePair = PAIR) -> tuple[Path, Path]:
         native = 'export CRITERION_HOME := absolute_path(env("CRITERION_HOME", "target/criterion"))\n'
         for suite in plan.suites:
             command = suite.measurement.current.command[-1]
-            native += f'\n{command} mode="measure":\n    {driver} source {suite.name} {{{{mode}}}}\n'
-        for side in ("baseline", "current"):
-            native += f'\n{side}-vs_linalg mode="measure":\n    {driver} {side} vs_linalg {{{{mode}}}}\n'
+            native += f'\n{command} mode="measure":\n    {driver} {suite.name} {{{{mode}}}}\n'
+        native += f'\npeer-metrics mode="measure":\n    {driver} vs_linalg {{{{mode}}}}\n'
         for gate in sorted({phase.gate[-1] for suite in plan.suites for phase in (suite.measurement.baseline, suite.measurement.current)}):
-            native += f"\n{gate}:\n    {driver} source all gate\n"
+            native += f"\n{gate}:\n    {driver} all gate\n"
         (root / "tooling/performance.just").write_text(native, encoding="utf-8", newline="\n")
-        for config in (root / "tooling/measurements").glob("*.toml"):
+        if phase == "current" and pair.current == "v0.6.0":
+            copy_repo_files(root, PUBLIC_SERIES)
+        for config in (*root.glob("tooling/measurements/*.toml"), *root.glob("benchmark-series/*.toml")):
             config.write_text(
-                config.read_text(encoding="utf-8").replace('"tooling/measurements/*.toml"', '"tooling/measurements/*.toml", "tooling/fixture.py"'),
+                config.read_text(encoding="utf-8").replace("harness = [\n", 'harness = [\n    "tooling/fixture.py",\n'),
                 encoding="utf-8",
                 newline="\n",
             )
@@ -565,10 +705,32 @@ def prepared(tmp_path: Path, pair: ReleasePair = PAIR) -> tuple[Path, Path]:
     return baseline, current
 
 
+def configure_paired_publication(root: Path) -> None:
+    """Exercise paired trials, previous-tag assertions and peer ratios on compatible revisions."""
+    use_paired_release(root)
+    tooling = root / "tooling"
+    report = tooling / "performance-report.toml"
+    report.write_text(report.read_text(encoding="utf-8").replace(PUBLIC_SERIES, "tooling/measurements/full.toml"), encoding="utf-8")
+    readme = tooling / "performance-readme.toml"
+    for path in (readme, *tooling.glob("plots/scratch/*.toml"), *tooling.glob("plots/retained/*.toml")):
+        view = tomllib.loads(path.read_text(encoding="utf-8"))
+        view.update(measurement="tooling/measurements/full.toml", trial=1)
+        view["provenance"]["baseline"] = {}
+        view["comparisons"] = [{"numerator": f"lu-solve/{peer}", "denominator": "lu-solve/la-stack current"} for peer in ("nalgebra", "faer")]
+        if path == readme:
+            view["table"].update(
+                {"comparison-columns": ["ratio"], "ratio-headings": ["Speedup vs nalgebra", "Speedup vs faer"], "ratio-suffix": "\N{MULTIPLICATION SIGN}"}
+            )
+            current = next(ref for ref in view["references"] if ref["source"] == "tag")
+            view["references"].append({**current, "source": "previous-tag", "pattern": current["pattern"].replace("current:", "baseline:")})
+        path.write_text(tomli_w.dumps(view), encoding="utf-8", newline="\n")
+
+
 @pytest.fixture(scope="module")
 def measured_run(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Evidence]:
     """Measure once per module and share the read-only checkout and evidence."""
     baseline, current = prepared(tmp_path_factory.mktemp("performance"))
+    configure_paired_publication(current)
     asserted = [
         PAIR.current,
         resolve_revision(current, "HEAD"),
@@ -588,11 +750,8 @@ def measured_run(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Eviden
     (current / "target").mkdir(exist_ok=True)
     (current / "target/progress.json").write_text(json.dumps(events), encoding="utf-8", newline="\n")
     (current / "target/progress.txt").write_text(progress.getvalue(), encoding="utf-8", newline="\n")
-    for path in (ROOT / "tooling").glob("performance-*.toml"):
-        shutil.copyfile(path, current / "tooling" / path.name)
-    shutil.copytree(ROOT / "tooling/plots", current / "tooling/plots", dirs_exist_ok=True)
     (current / "README.md").write_text("# Fixture\n\n<!-- BENCHMARKS:BEGIN -->\nOld table\n<!-- BENCHMARKS:END -->\n", encoding="utf-8", newline="\n")
-    publish_evidence(evidence, current / "target/bench-reports/full/run.json", current / "target/bench-reports/full/evidence.json")
+    publish_evidence(evidence, current / RELEASE_SCRATCH / "run.json", current / RELEASE_SCRATCH / "evidence.json")
     return current, evidence
 
 
@@ -603,7 +762,7 @@ def test_shared_progress_reports_validated_inventory_and_unknown_eta(measured_ru
     budget = next(event for event in events if event["event"] == "budget")
     library, peers = scientific_ids()
     total = 2 * len(library | peers)
-    assert total == 2802
+    assert total == 2178
     assert budget["total"] == budget["remaining"] == budget["unknown_cases"] == total
     assert budget["completed"] == 0
     assert budget["eta_seconds"] is None
@@ -632,8 +791,7 @@ def test_shared_progress_reports_validated_inventory_and_unknown_eta(measured_ru
 
 def test_supported_api_discovery_failure_is_not_treated_as_unavailable(tmp_path: Path) -> None:
     """Failed native compilation cannot remove required column-basis coverage."""
-    pair = ReleasePair("v0.5.3", "v0.5.2")
-    _baseline, current = prepared(tmp_path, pair)
+    _baseline, current = prepared(tmp_path)
     plan = declaration(current)
     assert isinstance(plan, SuiteMeasurementPlan)
     suite = next(item for item in plan.suites if item.name == "column-basis")
@@ -647,7 +805,7 @@ def test_supported_api_discovery_failure_is_not_treated_as_unavailable(tmp_path:
     selected = replace(plan, suites=(replace(suite, measurement=replace(suite.measurement, baseline=baseline)),))
     progress = io.StringIO()
     with pytest.raises(subprocess.CalledProcessError) as raised:
-        measure_pair(current, selected, pair, working_tree=True, progress=ProgressReporter(mode="json", stream=progress))
+        measure_pair(current, selected, PAIR, working_tree=True, progress=ProgressReporter(mode="json", stream=progress))
     assert raised.value.returncode == 7
     assert b"fixture column-basis compilation failed" in raised.value.stderr
     events = [json.loads(line) for line in progress.getvalue().splitlines()]
@@ -712,8 +870,8 @@ def test_local_candidate_capture_and_final_acceptance_reuse_original_bytes(
     assert acquired.returncode == 0, acquired.stderr
     assert json.loads(acquired.stdout)["owner_directory"] == str(owner)
     assert (owner / "preparation.json").read_bytes() == record
-    assert (owner / "run.json").read_bytes() == (root / "target/bench-reports/full/run.json").read_bytes()
-    assert (owner / "evidence.json").read_bytes() == (root / "target/bench-reports/full/evidence.json").read_bytes()
+    assert (owner / "run.json").read_bytes() == (root / RELEASE_SCRATCH / "run.json").read_bytes()
+    assert (owner / "evidence.json").read_bytes() == (root / RELEASE_SCRATCH / "evidence.json").read_bytes()
     original = {path.name: path.read_bytes() for path in owner.iterdir()}
     retry = recipe(root, "performance-capture", str(owner), "--promote")
     assert retry.returncode == 0, retry.stderr
@@ -768,7 +926,7 @@ def save_paired_preparation(root: Path) -> bytes:
             working_tree=True,
         )
     )
-    destination = root / "target/bench-reports/release-inputs.json"
+    destination = root / RELEASE_SCRATCH / "release-inputs.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(record)
     return record
@@ -902,7 +1060,7 @@ def configure_polynomial_baseline(root: Path) -> tuple[str, dict[str, Any], list
     for name in ("release", "report"):
         path = root / f"tooling/performance-{name}.toml"
         path.write_text(
-            path.read_text(encoding="utf-8").replace("tooling/measurements/full.toml", file).replace('order = "published"', 'order = "version"'),
+            path.read_text(encoding="utf-8").replace(PUBLIC_SERIES, file),
             encoding="utf-8",
         )
     readme = {
@@ -931,8 +1089,13 @@ def configure_polynomial_baseline(root: Path) -> tuple[str, dict[str, Any], list
 @pytest.fixture
 def series_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, dict[str, str]]:
     """Isolate release history and dependency proofs for the shared series workflow."""
-    _, root = prepared(tmp_path)
-    published = {PAIR.baseline: fixture_git(root, "rev-parse", PAIR.baseline)}
+    return prepare_series_checkout(tmp_path, monkeypatch, PAIR)
+
+
+def prepare_series_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pair: ReleasePair) -> tuple[Path, dict[str, str]]:
+    """Stub dependency checks and return the live tag map shared by all three release API fixtures."""
+    _, root = prepared(tmp_path, pair)
+    published = {pair.baseline: fixture_git(root, "rev-parse", pair.baseline)}
 
     def provider(endpoint: str, **_kwargs: object) -> object:
         if endpoint == "releases?per_page=100&page=1":
@@ -950,7 +1113,53 @@ def series_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Pa
 
 
 def series_release(root: Path, owner: Path, checkpoint: str) -> list[str]:
-    return ["--root", str(root), "performance", "release", RELEASE_SETTINGS, "--owner", str(owner), "--checkpoint", checkpoint, "--allow-git-mutations"]
+    return ["--root", str(root), "performance", "release", RELEASE_SETTINGS, "--owner", str(owner), "--checkpoint", checkpoint]
+
+
+@pytest.mark.release_candidate
+def test_public_series_starts_without_measuring_the_previous_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise all seven production suites with synthetic native measurements and history."""
+    pair = ReleasePair("v0.6.0", "v0.5.4")
+    root, _ = prepare_series_checkout(tmp_path, monkeypatch, pair)
+    settings = load_performance_release(root, RELEASE_SETTINGS)
+    preparation = prepare_performance(root, settings, release_intent=True)
+    assert isinstance(preparation.pair, SeriesBaseline)
+    assert preparation.identities == {"current": (pair.current, resolve_revision(root, "HEAD"))}
+    owner = tmp_path / "public-owner"
+    assert main(series_release(root, owner, "target/checkpoint")) == 0
+    expected = suite_ids()
+    calls = (tmp_path / "native-calls.log").read_text(encoding="utf-8").splitlines()
+    assert all(line.startswith("current ") for line in calls)
+    assert sorted(line for line in calls if line.endswith(" measure")) == sorted(f"current {name} measure" for name in expected)
+    run = parse_suite_run(load_evidence(owner / "run.json", owner / "evidence.json"))
+    assert {(suite, phase): {case.full_id for case in samples.cases} for suite, phase, samples, _ in run.observations} == {
+        (name, "current"): cases for name, cases in expected.items()
+    }
+    report = (root / "docs/performance.md").read_text(encoding="utf-8")
+    assert report.count("(0.95 confidence)") == 2 * sum(map(len, expected.values()))
+    assert "v0.5.4" not in report
+    assert set(re.findall(r"^## (.+)$", report, re.MULTILINE)) == set(expected)
+    result = recipe(root, "performance-readme")
+    assert result.returncode == 0, result.stdout + result.stderr
+    document = (root / "README.md").read_text(encoding="utf-8")
+    assert all(label in document for label in ("la-stack v0.6.0", "nalgebra", "faer"))
+    assert "Speedup" not in document
+    assert "Confidence level: 95%" in document
+    assert document.count("<br>") == len(expected["lu-solve"])
+    csv_path = root / "docs/assets/bench/vs_linalg_lu_solve_median_log.csv"
+    with csv_path.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 24
+    assert {row["benchmark"] for row in rows} == expected["lu-solve"]
+    timings = synthetic_timings()["current"]
+    for row in rows:
+        assert (row["phase"], row["release"], row["statistic"], row["unit"]) == ("current", pair.current, "median", "ns")
+        assert float(row["point"]) == timings[row["benchmark"]]["median"]
+        assert float(row["confidence_level"]) == 0.95
+    for source in ("scratch", "retained"):
+        result = recipe(root, "plot-vs-linalg", pair.current, preparation.current_revision, "lu_solve-mean-log", source)
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / "docs/assets/bench/vs_linalg_lu_solve_mean_log.svg").is_file()
 
 
 @pytest.mark.release_candidate
@@ -1043,7 +1252,7 @@ def test_new_polynomial_series_then_paired_successor(
     published[PAIR.current] = commit
     (root / "src/lib.rs").write_text("// current\n", encoding="utf-8", newline="\n")
     manifest = root / "Cargo.toml"
-    manifest.write_text(manifest.read_text(encoding="utf-8").replace('version = "0.5.3"', 'version = "0.5.4"', 1), encoding="utf-8")
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace('version = "0.6.1"', 'version = "0.6.2"', 1), encoding="utf-8")
     full = tomllib.loads((root / "tooling/measurements/full.toml").read_text(encoding="utf-8"))
     declaration.update({"schema": 6, "schedule": full["schedule"]})
     (root / file).write_text(tomli_w.dumps(declaration), encoding="utf-8")
@@ -1098,7 +1307,7 @@ def resume_completed_successor(root: Path, successor: Path, monkeypatch: pytest.
         assert main(release) == 1
         assert "fixture interrupted raw retention" in capsys.readouterr().err
     assert not successor.exists()
-    assert not (root / "target/successor/full/run.json").exists()
+    assert not (root / "target/successor/public/run.json").exists()
 
     completed = polynomial_measurements()
     assert completed[: len(before_acquisition)] == before_acquisition
@@ -1119,42 +1328,48 @@ def test_working_tree_inputs_include_nonignored_untracked_consumer_sources(compl
         assert "src/untracked.rs" in json.loads(dict(source.context)["source-inventory"])
 
 
+def assert_matching_measurements(evidence: Evidence) -> None:
+    """Allow only ratio exclusions explained by missing facts on the same host."""
+    hosts = {phase: json.loads(dict(source.context)["host"]) for phase, source in evidence.sources}
+    assert hosts["baseline"] == hosts["current"]
+    missing = {field for field, value in hosts["current"].items() if value is None}
+    expected = {f"{phase} host {field} is unknown" for phase in hosts for field in missing}
+    expected.update(f"context.{field}: differs or is unknown" for field in missing & {"os", "architecture", "cpu"})
+    assert set(ratio_incompatibilities(evidence)) == expected
+
+
 def test_actual_non_exact_measurement_recipe_discovers_and_retains_complete_samples(tmp_path: Path) -> None:
-    _baseline, root = prepared(tmp_path)
-    shutil.copytree(ROOT / "tooling/plots/non-exact", root / "tooling/plots/non-exact", dirs_exist_ok=True)
-    manifest = root / "Cargo.toml"
-    current = manifest.read_text(encoding="utf-8")
-    manifest.write_text(
-        current.replace(f'version = "{PAIR.current.removeprefix("v")}"', f'version = "{PAIR.baseline.removeprefix("v")}"', 1), encoding="utf-8", newline="\n"
-    )
-    fixture_git(root, "tag", "-d", PAIR.baseline)
-    fixture_git(root, "add", ".")
-    fixture_git(root, "commit", "--quiet", "-m", "baseline")
-    fixture_git(root, "tag", PAIR.baseline)
-    manifest.write_text(current, encoding="utf-8", newline="\n")
-    (root / "src/lib.rs").write_text("// current changed source\n", encoding="utf-8", newline="\n")
-    fixture_git(root, "add", ".")
-    fixture_git(root, "commit", "--quiet", "-m", "current")
+    baseline, root = prepared(tmp_path)
     fixture_git(root, "tag", PAIR.current)
-    asserted = [
-        PAIR.current,
-        run_command("git", ["--no-pager", "rev-parse", f"{PAIR.current}^{{commit}}"], cwd=root).stdout.strip(),
-        PAIR.baseline,
-        run_command("git", ["--no-pager", "rev-parse", f"{PAIR.baseline}^{{commit}}"], cwd=root).stdout.strip(),
-    ]
+    asserted = [PAIR.current, resolve_revision(root, "HEAD"), PAIR.baseline.removeprefix("v"), resolve_revision(baseline, "HEAD")]
     result = recipe(root, "performance-measure", PAIR.current, PAIR.baseline, "non-exact")
     assert result.returncode == 0, result.stdout + result.stderr
     evidence = load_evidence(root / "target/bench-reports/non-exact/run.json", root / "target/bench-reports/non-exact/evidence.json")
     plan = declaration(root, "non-exact")
     assert isinstance(plan, CompleteMeasurementPlan)
     run = validate_run_policy(evidence, plan)
+    assert_matching_measurements(evidence)
     assert "context.tool.cargo-fingerprint" in plan.measurement.compatible
-    assert all(name.startswith("d") for _phase, sample in run.phases for name in sample.policy.expected)
+    library, peers = scientific_ids("non-exact")
+    assert all(set(sample.policy.expected) == library | peers for _phase, sample in run.phases)
+    catalog = tomllib.loads((ROOT / "tooling/performance-policy.toml").read_text(encoding="utf-8"))
+    for series in run.series:
+        column = {"la-stack baseline": 0, "la-stack current": 0, "nalgebra": 1, "faer": 2}[series.name]
+        assert dict(series.rows) == {
+            f"d{dimension}/{metric['benchmarks'][0]}": f"d{dimension}/{metric['benchmarks'][column]}"
+            for dimension in catalog["dimensions"]
+            for metric in catalog["metrics"].values()
+        }
     assert (root / "target/bench-reports/non-exact/report.md").is_file()
     assert not (root / "target/bench-reports/full").exists()
     result = recipe(root, "plot-vs-linalg", *asserted, "lu_solve-median-log", "non-exact")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (root / "docs/assets/bench/vs_linalg_non_exact_lu_solve_median_log.csv").is_file()
+    csv_path = root / "docs/assets/bench/vs_linalg_non_exact_lu_solve_median_log.csv"
+    rows = list(csv.DictReader(io.StringIO(csv_path.read_text(encoding="utf-8"))))
+    assert len(rows) == 24
+    assert {row["phase"] for row in rows} == {"current"}
+    timings = synthetic_timings()["current"]
+    assert all(float(row["point"]) == timings[row["benchmark"]]["median"] for row in rows)
     assert not (root / "docs/assets/bench/vs_linalg_lu_solve_median_log.csv").exists()
 
 
@@ -1199,10 +1414,7 @@ def test_actual_retention_offline_plot_and_readme_recipes(complete_run: tuple[Pa
     assert [row[0] for row in rows] == [str(d) for d in catalog["dimensions"]]
     for dimension, row in zip(catalog["dimensions"], rows, strict=True):
         assert len(row) == 6
-        expected = [
-            timings[phase][f"d{dimension}/{benchmark}"]["median"]
-            for phase, benchmark in zip(("current", "current", "current"), catalog["metrics"]["lu_solve"]["benchmarks"], strict=True)
-        ]
+        expected = [timings["current"][f"d{dimension}/{benchmark}"]["median"] for benchmark in catalog["metrics"]["lu_solve"]["benchmarks"]]
         assert [float(cell.split("<br>")[0]) for cell in row[1:4]] == pytest.approx(expected)
         # Published ratios have six significant digits; the oracle uses the
         # intended peer/current medians, independently of the view declaration.
@@ -1222,7 +1434,7 @@ def test_publication_boundaries_leave_all_outputs_unchanged(
     root, _evidence = complete_run
     result = recipe(root, "performance-promote")
     assert result.returncode == 0, result.stdout + result.stderr
-    manifest = root / "target/bench-reports/full/evidence.json"
+    manifest = root / RELEASE_SCRATCH / "evidence.json"
     if failure == "partial-scratch":
         manifest.unlink()
     elif failure == "stale-source":
@@ -1290,7 +1502,7 @@ def test_publication_boundaries_leave_all_outputs_unchanged(
         assert {path: path.read_bytes() for path in retained} == retained
 
 
-@pytest.mark.parametrize("release", ["v0.4.6", "v0.5.0", "v0.5.1"])
+@pytest.mark.parametrize("release", ["v0.4.6", "v0.5.0", "v0.5.1", "v0.5.4"])
 @pytest.mark.parametrize("view", ["full", "non-exact"])
 @pytest.mark.parametrize("phase", ["baseline", "current"])
 def test_actual_measurement_recipe_rejects_old_releases_before_git(phase: str, view: str, release: str, tmp_path: Path) -> None:
@@ -1303,7 +1515,7 @@ def test_actual_measurement_recipe_rejects_old_releases_before_git(phase: str, v
     (root / "src/lib.rs").write_text("// fixture\n", encoding="utf-8", newline="\n")
     result = recipe(root, "performance-measure", release if phase == "current" else PAIR.current, release if phase == "baseline" else PAIR.baseline, view)
     assert result.returncode != 0
-    assert "requires v0.5.2 or newer" in result.stderr
+    assert "requires v0.6.0 or newer" in result.stderr
     assert not (root / ".git").exists()
     assert not (root / "target").exists()
 

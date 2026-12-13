@@ -19,7 +19,15 @@ from research_repo_tools.just_inspect import dry_run
 from research_repo_tools.release_assets import ReleaseTarget, serialize_release_target
 
 from tests.tooling.support_checkout import REPO_ROOT
-from tests.tooling.support_evidence import COMMIT, REPOSITORY, EvidenceProvider, artifact_api_fixture, install_clean_checkout, run_bash_fixture
+from tests.tooling.support_evidence import (
+    COMMIT,
+    REPOSITORY,
+    EvidenceProvider,
+    artifact_api_fixture,
+    install_clean_checkout,
+    recorded_arguments,
+    run_bash_fixture,
+)
 from tests.tooling.support_workflow import read_workflow
 
 if TYPE_CHECKING:
@@ -432,6 +440,12 @@ def test_main_ci_required_checks_reject_incomplete_native_stages(tmp_path: Path,
     assert completed.returncode == (0 if prepare == native == "success" else 1), completed.stderr
 
 
+def test_workflow_replay_preserves_a_trailing_empty_argument(tmp_path: Path) -> None:
+    invocation = run_bash_fixture(r"""printf '%s\0' 'github output' ''""", tmp_path)
+    assert invocation.returncode == 0, invocation.stderr
+    assert recorded_arguments(invocation.stdout) == ["github output", ""]
+
+
 @pytest.mark.parametrize("source", ["development", "published", "rejected"])
 def test_main_ci_creates_no_release_evidence_for_development_pins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
     """Only a published supplier on the selected CI push can produce signing inputs."""
@@ -461,7 +475,7 @@ def test_main_ci_creates_no_release_evidence_for_development_pins(tmp_path: Path
     shell = 'uv() { printf "%s\\0" "$@"; }\n' + step["run"]
     invocation = run_bash_fixture(shell, tmp_path, {"RUNNER_TEMP": tmp_path.as_posix(), "GITHUB_OUTPUT": output.as_posix()})
     assert invocation.returncode == 0, invocation.stderr
-    args = invocation.stdout.rstrip("\0").split("\0")
+    args = recorded_arguments(invocation.stdout)
     assert args[:11] == ["run", "--isolated", "--locked", "--only-group", "tooling", "research-repo-tools", "toolchain", "run", "--tool", "cargo", "--"]
     assert args[11] == "research-repo-tools"
     status = main(["--root", str(REPO_ROOT), *args[12:]])

@@ -56,38 +56,15 @@ A follow-up on a compatible Linux perf runner should train a representative cons
 and compare ordinary and sample-PGO builds of the same consumer on held-out typical and fallback-heavy inputs.
 Keep debug information, code-generation flags and correctness gates matched across those evaluation builds.
 
-## Evidence and replay
+## Evidence and provenance
 
 The [evidence archive](rust-1.100/evidence.tar.gz) contains raw iterations, times, estimates, discovery, preflight, test and build logs,
 compiler identities, and paths and SHA-256 hashes for the six measured executables.
 Its SHA-256 is `b3ef9314a10a6f3c80cbb6c9f54c445ad7835b43838324f790530d861d3d1551`.
-To verify the retained measurements with the locked RRT version, run from the repository root:
+The [measurement script][measure] and [summary script][summary] are preserved
+in Git history. The study used separate build directories for the two compilers.
+The summary checked discovery against the eight selected cases, required 100
+samples per case and computed median changes separately for each session.
 
-```bash
-evidence=$(mktemp -d)
-tar -xzf docs/archive/performance/studies/rust-1.100/evidence.tar.gz -C "$evidence"
-uv run --locked python -I docs/archive/performance/studies/rust-1.100/summarize.py "$evidence/results"
-```
-
-To repeat the experiment, start with a fresh `target/compiler-study-347` directory in the visible worktree.
-The input is a read-only export of the scientific files. Each compiler has its own build directory.
-
-```bash
-study="$PWD/target/compiler-study-347"
-mkdir -p "$study/input"
-git archive 32de48e4cc216f2d58ae4dc9a4d8c6d028328f90 Cargo.toml Cargo.lock README.md src benches tests examples .config tooling/criterion-saved.toml |
-  tar -x -C "$study/input"
-(
-  set -eu
-  cd "$study/input"
-  export PROPTEST_CASES=256 PROPTEST_RNG_SEED=347
-  for compiler in 1.99.1 1.100.0; do
-    export CARGO_TARGET_DIR="$study/build-$compiler"
-    cargo +"$compiler" nextest run --locked --workspace --release --profile ci --all-features --lib --tests
-    cargo +"$compiler" bench --locked --workspace --features bench,exact --bench vs_linalg --bench exact --bench linear_form \
-      --no-run --message-format=json > "$study/build-$compiler.json"
-  done
-)
-bash docs/archive/performance/studies/rust-1.100/measure.sh
-uv run --locked python -I docs/archive/performance/studies/rust-1.100/summarize.py "$study/results"
-```
+[measure]: https://github.com/acgetchell/la-stack/blob/a7ce9a5413afa8138d2a8b99f658b5752c90d050/docs/archive/performance/studies/rust-1.100/measure.sh
+[summary]: https://github.com/acgetchell/la-stack/blob/a7ce9a5413afa8138d2a8b99f658b5752c90d050/docs/archive/performance/studies/rust-1.100/summarize.py

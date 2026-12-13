@@ -667,7 +667,7 @@ impl<const D: usize> Matrix<D> {
     /// absolute row prefix rounds to infinity.
     #[inline]
     pub const fn norm_inf(&self) -> Result<f64, LaError> {
-        match self.ordinary_norm_inf() {
+        match self.ordinary_norm_inf(UPPER_BINADE) {
             Some(norm) => Ok(norm),
             None => scaled_norm_inf(&self.rows, 1.0, ArithmeticOperation::MatrixInfinityNorm),
         }
@@ -676,7 +676,7 @@ impl<const D: usize> Matrix<D> {
     /// Return the ordinary row maximum only when exact summation is unnecessary.
     /// Callers that need a scale can then apply it before the single rounding.
     #[inline]
-    const fn ordinary_norm_inf(&self) -> Option<f64> {
+    const fn ordinary_norm_inf(&self, replay_at: f64) -> Option<f64> {
         let mut max_row_sum: f64 = 0.0;
 
         let mut r = 0;
@@ -696,7 +696,7 @@ impl<const D: usize> Matrix<D> {
 
         // All inputs are finite and nonnegative after abs. Even an
         // overflowing prefix remains +∞ through the final maximum.
-        if max_row_sum >= UPPER_BINADE {
+        if max_row_sum >= replay_at {
             cold_path();
             return None;
         }
@@ -723,8 +723,11 @@ impl<const D: usize> Matrix<D> {
     /// [`LaError::InvalidTolerance`].
     ///
     /// # Overflow handling
-    /// If a row sum or the scaled tolerance reaches `2^1023`, the check
-    /// scales and sums the absolute entries exactly before rounding once.
+    /// If the computed maximum row sum reaches `2^1021`, every positive
+    /// tolerance uses exact scaled row sums rounded once. This keeps a
+    /// larger tolerance from rejecting a previously accepted pair.
+    /// Smaller matrices also use this path if the scaled threshold reaches
+    /// `2^1023`, where rounding the norm first could cause false overflow.
     /// A finite matrix can return [`LaError::NonFinite`] with matrix coordinates
     /// if computing the scaled symmetry tolerance overflows to NaN or infinity.
     /// If both stored entries are finite but their difference overflows to ±∞,
@@ -959,7 +962,11 @@ impl<const D: usize> Matrix<D> {
             return Ok(rel_tol);
         }
 
-        if let Some(norm) = self.ordinary_norm_inf() {
+        // Switching summation methods as tol grows can lower the rounded
+        // threshold. Allow that switch only when it cannot affect a pair:
+        // each entry is at most norm, so differences stay below 2^1022,
+        // well below the 2^1023 transition even after rounding.
+        if let Some(norm) = self.ordinary_norm_inf(UPPER_BINADE / 4.0) {
             let scale = if norm > 1.0 { norm } else { 1.0 };
             let eps = rel_tol * scale;
             if eps < UPPER_BINADE {
@@ -2760,6 +2767,35 @@ mod tests {
         assert_eq!(expected_epsilon.to_bits(), 2);
         assert_eq!(matrix.first_asymmetry(tolerance), Ok(None));
         assert_eq!(matrix.is_symmetric(tolerance), Ok(true));
+    }
+
+    #[test]
+    fn increasing_symmetry_tolerance_preserves_acceptance_at_the_replay_boundary() {
+        let high = f64::from_bits(2045_u64 << 52); // 2^1022
+        let unit = f64::from_bits(1993_u64 << 52); // 2^970
+        let tail = (unit / 2.0).next_up();
+        let matrix = Matrix::try_from_rows([
+            [0.0, high, tail, tail],
+            [-high + unit, 0.0, 0.0, 0.0],
+            [0.0; 4],
+            [0.0; 4],
+        ])
+        .unwrap();
+
+        // Each tail rounds the running row sum up by one unit. Together
+        // they add just over one unit. The difference is 2 * high - unit.
+        // Each step below 2 subtracts one unit from the rounded threshold.
+        for steps in [5, 4, 3, 2] {
+            let tol = Tolerance::try_new(f64::from_bits(2.0_f64.to_bits() - steps)).unwrap();
+            let threshold = f64::from_bits((2.0 * high).to_bits() - (steps - 2));
+            let accepted = steps <= 3;
+            assert_eq!(matrix.is_symmetric(tol), Ok(accepted));
+            assert_eq!(
+                matrix.first_asymmetry(tol),
+                Ok((!accepted).then_some((0, 1)))
+            );
+            assert_eq!(matrix.symmetry_epsilon(tol), Ok(threshold));
+        }
     }
 
     #[test]

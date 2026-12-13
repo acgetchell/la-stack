@@ -1,8 +1,7 @@
 # Benchmarking
 
-This guide explains how to run, compare, and publish performance results for
-`la-stack`. Start with the workflow table below; the later sections explain what
-the commands measure and where their outputs go.
+Use the [suite index](#benchmark-suites) to find timings for an operation or
+[choose a workflow](#start-here) to collect and publish measurements.
 
 ## Contents
 
@@ -20,26 +19,28 @@ the commands measure and where their outputs go.
 - [`vs_linalg` Methodology](#vs_linalg-methodology)
 - [Exact-Arithmetic Notes](#exact-arithmetic-notes)
 - [Release Notes](#release-notes)
+  - [Starting an approved benchmark series](#starting-an-approved-benchmark-series)
   - [Hosted Release Verification](#hosted-release-verification)
   - [Validate The Release Workflow](#validate-the-release-workflow)
 
 ## Start Here
 
-For a release comparison, `just performance-release` fetches tags and prepares
-independent source assertions before measurement. For preparation alone,
-`just performance-prepare` uses local tags; add `--fetch-tags --allow-git-mutations`
-to fetch them. Fetching and measurement recipes' temporary worktrees require
-authorization. Both labels of new measurements must be v0.5.2 or newer.
-Preparation also saves independent release tags and commits for a later
-`just performance-readme` invocation in ignored
-`target/bench-reports/release-inputs.json`. For an explicit prepared pair, set
-`mode = "explicit"` and both `current` and `baseline` in
-`tooling/performance-release.toml`. The default is publication chronology.
+The v0.6.0 release starts the [public benchmark series](../benchmark-series/public.toml).
+Measure the current implementation once, including nalgebra and faer in the
+same LU suite. Earlier releases have incompatible APIs. Their archived
+measurements stay available under their original policies.
+
+During [release preparation](RELEASING.md#110-acquire-release-benchmarks),
+`just performance-release` fetches tags and saves the reviewed source identity in
+`target/bench-reports/public/release-inputs.json` before measurement.
+For preparation alone, `just performance-prepare` uses local tags. Add
+`--fetch-tags --allow-git-mutations` to authorize fetching. Measurement uses
+temporary source exports and leaves Git refs and the index unchanged.
 
 | Goal | Recipe |
 | --- | --- |
-| Working tree versus latest release | `just performance-local` |
-| Non-exact working tree versus latest release | `just performance-local-non-exact` |
+| Working tree versus a compatible latest release | `just performance-local` |
+| Eight peer metrics versus a compatible latest release | `just performance-local-non-exact` |
 | Two compatible existing tags, full or non-exact | `just performance-measure "$CURRENT_TAG" "$PREVIOUS_TAG" full` |
 | Fast saved-baseline loop | `just bench-save-baseline <name> <suite>`, then `just bench-compare <name>` |
 | Native comparison suite | `just bench-vs-linalg` |
@@ -48,24 +49,19 @@ Preparation also saves independent release tags and commits for a later
 | Measure and promote a release report | `just performance-release` |
 | Resume the original interrupted campaign | `just performance-resume` |
 | Recover a completed measurement and its report | `just performance-capture --promote` |
-| Promote an explicit full scratch run | `just performance-promote` |
+| Promote an explicit release series run | `just performance-promote` |
 | Render the retained release report offline | `just performance-doc` |
 
-`performance-local*` creates scratch evidence. `performance-promote` consumes the selected scratch payload and envelope.
-It accepts a distinct release pair or the inaugural baseline of a declared series.
-`performance-doc` selects archived evidence explicitly. Missing or incomplete
-scratch cannot silently select history. `performance-release` composes fresh
-preparation, full measurement and promotion; a failed phase stops the recipe.
-README publication stays in the separate `performance-readme` command so it can
-be retried without repeating measurements. Fresh acquisition refuses an existing
-checkpoint. Resume keeps the original preparation, completed suite pairs, raw
-bytes and journal; it recollects only an incomplete pair. Keep the independent
-owner directory printed by the release command outside the checkout.
+The local and explicit-tag comparisons are optional diagnostics with separate
+scratch files. `performance-promote` requires the release series payload and
+envelope. `performance-doc` selects archived evidence explicitly. A missing
+scratch file stops promotion. Retry README publication separately with
+`performance-readme`. Keep the original preparation, checkpoint and external
+owner directory for recovery. Resume reuses completed work.
 
-README and plot publication require independent current/baseline tag and full
-commit assertions. The commands are shown below. Keep those assertions from the
-reviewed source checkouts or workflow inputs, rather than reading them from the
-evidence being validated.
+For README and plot publication, supply the release tag and full commit for
+each measured source from the reviewed checkout or preparation record.
+Keep these assertions independent of the evidence being validated.
 
 ## CI validation and manual timings
 
@@ -106,51 +102,62 @@ harness, and toolchain in a compatible measurement environment. See
 
 ## Benchmark Suites
 
+Find a workload in the [latest published report](performance.md). Each section lists means and medians in nanoseconds.
+The case counts below describe the v0.6.0 inventory. Older reports retain their original rows.
+
+| Report section | Current cases | Operations |
+| --- | ---: | --- |
+| [Core, default features](performance.md#core-default) | 538 | Floating-point matrix and vector operations, filters and public API costs |
+| [Core, exact feature](performance.md#core-exact) | 377 | Exact determinants, solves, rational inputs and conversions |
+| [LU factorization and solve](performance.md#lu-solve) | 24 | One right-hand side at eight dimensions for each of three libraries |
+| [Column basis](performance.md#column-basis) | 55 | Column selection and rank |
+| [Interval solve](performance.md#interval-solve) | 35 | Division, certification and fallback |
+| [Sparse polynomials](performance.md#polynomial) | 6 | Construction and exact determinants |
+| [Rational dot product](performance.md#rational-dot) | 54 | Prepared vectors and checked slices |
+
+Read each bracketed interval as uncertainty in that timing estimate. For a batch workload,
+the time covers the whole batch. Check the workload definition before comparing rows.
+
 `la-stack` has twelve Criterion benchmark targets. Routine release acquisition
 selects public workloads from these targets; unfiltered targets remain available
 for diagnostics.
 
 ### Release acquisition policy
 
-The `public-release-and-paired-lu-peers-v5` policy includes column bases,
-interval division/solves, rational dot products, and polynomial determinants.
-The full la-stack selection has 729 default-feature and 656 exact-feature cases.
-Local `performance-release`, `performance-local`, and full `performance-measure`
-measure all 1,385 cases on both revisions under one captured harness.
-Every supported release provides column bases, interval division/solves, rational
-dot products and polynomial determinants. The full and non-exact declarations
-reject releases before v0.5.2 before native compilation. Every suite is required
-on both phases; discovery or compilation failures remain errors.
-Both phases also measure the 16 native nalgebra/faer LU factorization-plus-one-solve
-cases at D=2, 3, 4, 5, 8, 16, 32 and 64. Each phase's eight matching la-stack
-cases and 16 peers share one `lu-solve` acquisition unit. The README uses
-current-phase peer/current-library ratios; baseline peer observations remain
-attributed to their original phase.
-Peers and la-stack originate in one local acquisition environment;
-hosted results never supply the denominator of a local peer ratio.
+For v0.6.0 the seven suites measure **1,089 current cases**. They cover 636
+default-feature and 437 exact-feature la-stack cases, plus 16 peer cases.
+At D=2, 3, 4, 5, 8, 16, 32 and 64, the `lu-solve` suite measures factorization
+and one solve for la-stack, nalgebra and faer on the same host. The first
+report and README show absolute timings with 95% confidence intervals.
+The series starts with v0.6.0, so the report omits historical comparisons and speedup ratios.
+
+RRT uses version order to validate series history. Its schema requires both
+phase definitions, but the first release executes only the current phase.
+Native discovery must match every suite's declared workload IDs exactly.
+A failed gate, missing case or compilation error stops acquisition.
+An incompatible historical revision never justifies skipping current cases.
 
 Hosted release jobs reuse the original accepted local acquisition without
-measuring. The optional `bench-save-baseline` diagnostic measures only la-stack. Discovery, saved-byte verification, and local measurement declarations
-have separate completeness requirements. `tooling/performance-policy.toml`
+measuring. The optional `bench-save-baseline` diagnostic defaults to the
+la-stack cases. Selecting `vs_linalg` explicitly also measures peers.
+Discovery, saved-byte verification and local measurement declarations have
+separate completeness requirements. `tooling/performance-policy.toml`
 contains the independent required case catalog; native `--list` discovery
 retains the observed inventory and rejects missing required cases.
 The installed engine rejects duplicate semantic IDs and incomplete raw samples.
 
-The full plan uses one sequential trial; README and LU plots explicitly select
-trial 1. Baseline selectors include README because v0.5.2 compilation reads it.
-Current source includes README only during rustdoc; current native gates verify
-that both debug and release dependency files exclude it before timing. Full
-comparison with an older current revision that still compiles README is rejected.
-The non-exact diagnostic conservatively declares README on both phases.
-All source/harness pins and configurations must be settled before release
-acquisition; only the precise declared outputs may change afterward.
+Both paired diagnostics require compatible revisions at v0.6.0 or later.
+They use the same source patterns, commands and correctness checks on each
+revision. Native gates verify that debug and release builds exclude README
+before timing. Only rustdoc includes it. Finalize all source and harness
+inputs before release acquisition. Only the declared outputs may change afterward.
 
 | Public operation family | Measurement owner and feature configuration |
 | --- | --- |
 | Angles: vector, checked slice, construction followed by angle | `angle`, default, vetted dense/sparse/endpoint fixtures at D=3–6; excludes the control kernel |
-| Certified dot products, affine differences, certificate endpoints | `linear_form`, default, prepared and projection-batch regimes at D=2–6 |
+| Certified dot products, affine differences, certificate endpoints and threshold decisions | `linear_form`, default, prepared and projection-batch regimes at D=2–6 |
 | Column bases | `column_basis`, default, 55 square/rectangular, rank-deficient, rescaled and affine cases |
-| Construction, storage access, mutation, symmetry and tolerances | `public_api`, default, D=2–5; accessor rows combine trivial queries; mutations reset a local copy |
+| Construction, storage access, mutation, symmetry and tolerances | `public_api`, default, D=2–5. Accessors combine trivial queries. Mutations reset a local copy. On the identity, `is_symmetric` uses zero tolerance and `first_asymmetry` uses a relative tolerance of 1e-12. |
 | Exact determinant/sign/solve and strict/rounded binary64 APIs | `exact`, exact, fixed/corpus/adversarial inputs at D=2–5 |
 | Exact scalar, array and canonical-vector conversions | `public_api` scalar and `exact` conversions, exact, D=2–5 where applicable, with strict rejection and range boundaries |
 | Gram construction | `gram`, default, square and embedded inputs through coordinate dimension 8; excludes hand-written controls |
@@ -160,7 +167,14 @@ acquisition; only the precise declared outputs may change afterward.
 | Direct determinant alone and paired with its absolute error bound | `public_api` and `exact` measure both operations at D=2–4. At D=5, `public_api` checks both `Ok(None)` results before timing. |
 | Rational construction, storage, mutation, determinant/sign/solve and dispatch | `public_api`, `exact`, `rational_solve`, exact; small/wide inputs and structured dyadic/non-dyadic systems through D=8 |
 | Rational dot products | `rational_dot`, exact, 54 prepared/slice cases at lengths 2–8, 14 and 22 |
-| Sparse polynomial determinants | `polynomial`, exact, 5 coincident lifted fixtures at orders 4–8, including borrowed leading-term extraction |
+| Sparse polynomial construction and determinants | `polynomial`, exact, combining and cancelling terms, plus 5 lifted fixtures at orders 4–8 with borrowed leading-term extraction |
+
+Select release timings by caller cost and numerical regime. Keep a separate
+row when a distinct algorithm, fallback or input representation can change
+the cost. Sample repeated calling styles at representative dimensions.
+Use the full targets below for investigations. Independent oracles and
+regression tests still cover the wider input space. Timings quantify cost
+and provide no evidence of a mathematical guarantee.
 
 Default implementations share their constructor's workload. Correctness tests
 and surrounding workflows cover error factories, formatting, enum queries,
@@ -179,22 +193,19 @@ eight-dimension LU graph; no additional performance page or graph is produced.
 
 The [archived workload review](archive/development/benchmark-workload-review.md) maps required,
 optional and excluded measurements to caller costs, numerical regimes and
-oracles for the earlier inventory. Astra accepted its no-removal conclusion and recommended a paired LU
-suite with current-phase peer comparisons for the availability migration.
-The paired-suite migration implements that decision within the current schema-6
-schedule; historical acquisitions retain their original policy and bytes.
+oracles for the earlier inventory. Historical acquisitions retain their
+original policy and bytes.
 
-The v5 selection retires eleven rows per revision. Eight rational storage
+The public series also retires eleven redundant rows. Eight rational storage
 extractions and two unsupported determinant queries are checked directly.
 `interval_d4/sparse_sign` owns the prepared conclusive 4×4 lift previously
-also timed as `interval_det_sign/d4_conclusive_lifted`. Both revisions support
-every retained case. Acquire fresh samples for both with the same v5 harness.
+also timed as `interval_det_sign/d4_conclusive_lifted`. The surviving case retains its independent correctness checks.
 
 The shared reporter prints the discovered case count and nominal timing budget
-before samples are acquired. The plan requires 2,802 measurements and a nominal
-373.6-minute warmup-plus-measurement budget, excluding compilation, gates and analysis.
+before sampling. At eight seconds per case, the budget for 1,089 cases is
+145.2 minutes of warmup and sampling, excluding compilation, gates and analysis.
 `performance-release` records preparation, measurement and promotion elapsed seconds and exit
-status in ignored `target/bench-reports/full/runtime.txt`, including failures.
+status in ignored `target/bench-reports/public/runtime.txt`, including failures.
 The timer starts after Just's prerequisite checks. Use `time just performance-release`
 to include those checks in an end-to-end command measurement. Keep these records and
 the terminal log with the exact command, revisions, toolchain, dependencies and
@@ -223,11 +234,6 @@ diagnosing failure.
 Retry a failed report promotion with `just performance-promote`, or README
 publication with `just performance-readme`. Neither reacquires samples.
 
-Every suite compares the same required APIs on both revisions. Existing retained
-reports may contain unavailable cells from earlier release comparisons; they
-remain historical and do not satisfy the current inventory. Changing this plan
-does not rewrite them.
-
 **`public_api`** (`benches/public_api.rs`) owns construction, access, mutation,
 symmetry, direct determinant certificates, interval determinant queries, and
 exact scalar conversion workloads missing from the kernel suites. The release
@@ -252,7 +258,9 @@ Its timings describe kernel cost only. Prepared `Vector::angle`, checked slices
 through `VectorAngle::angle`, and construction followed by the method have separate
 rows so validation and adapter costs remain visible. Every row uses `iter`
 with borrowed, preconstructed inputs; only `construct_then_angle` includes
-construction. Release acquisition includes the three public API rows.
+construction. Release acquisition keeps all 56 prepared angles. Dense and
+subnormal inputs at each dimension also exercise both caller paths, giving
+72 rows in total.
 
 Complete-run reports use a table for each statistic, with columns for the
 selected series. Benchmark identifiers retain the suite, dimension, and input
@@ -290,8 +298,10 @@ at matrix orders 4–8 (geometric dimensions 2–6). Independent permutation
 enumeration checks every coefficient before timing. Inputs and their construction
 are outside timing; output allocation and destruction are included. The
 order-eight fixture has 241,920 output terms, so expect substantially more work
-than scalar determinant benchmarks. All five rows belong to the exact release
-selection. For a shorter standalone diagnostic run:
+than scalar determinant benchmarks. Release acquisition keeps all five orders.
+A sixth row measures `SparsePolynomial::try_from_terms`, including copying
+four retained coefficients. It checks that the linear terms cancel and the
+cubic terms combine to 2/3 before timing. For a shorter standalone diagnostic run:
 
 ```bash
 cargo bench --locked --features bench,exact --bench polynomial -- \
@@ -301,10 +311,10 @@ cargo bench --locked --features bench,exact --bench polynomial -- \
 **`rational_solve`** (`benches/rational_solve.rs`) measures diagonal,
 upper/lower triangular, row-permuted triangular, general sparse, and dense
 rational systems through D=8, with both dyadic and non-dyadic coefficients.
-It separates setter-based construction, prepared solves, the full runtime
-dispatch adapter, and the captured Delaunay skip-zero Gaussian reference
-(including input copies). Fixtures verify manufactured exact solutions against
-the independent reference before timing. Run it with:
+The target times setter-based construction, prepared solves and the full
+runtime dispatch adapter for each of 98 systems. Before timing, an independent
+fixed-size Gaussian solver and the library must both reproduce the manufactured
+exact solution. Run all 294 cases with
 
 ```bash
 cargo bench --locked --features bench,exact --bench rational_solve -- \
@@ -315,8 +325,11 @@ The non-dyadic `permuted_upper` family and row-permuted Hilbert control
 reproduce #246. The dyadic dense control is a row permutation of a strictly
 diagonally dominant matrix; the sparse control is tridiagonal.
 `tests/exact_bench_config.rs` validates every family through D=8 (including
-empty and scalar cases). Release acquisition includes construction, prepared solves and the public
-adapter; the legacy Gaussian reference remains a diagnostic.
+empty and scalar cases). Release acquisition keeps all 98 prepared solves.
+Diagonal and dense systems bracket the structural range for construction and
+dispatch. Both coefficient types at D=2, 4 and 8 add 24 rows for these paths.
+The separate `exact` target retains the optional comparison of Gaussian
+elimination with row-cleared arithmetic.
 
 **`gram`** (`benches/gram.rs`) compares `gram_matrix` with checked hand-written
 assembly for square and embedded vector sets with coordinate dimensions 2-8.
@@ -360,10 +373,14 @@ cannot provide a speedup comparison.
 certified dot-product and affine-difference filters through D=2–6. Prepared
 operands cover dense, sparse, cancellation, underflow, and overflow cases.
 Separate `*_endpoints` cases request both outward endpoints, accounting for
-certificate construction and endpoint derivation together.
-Repeated projection batches reuse a common vertex at the origin and after an
-exact translation, with separate construction-only, prepared, and
-construction-inclusive measurements. The original D=4 plain-dot control remains.
+certificate construction and endpoint derivation together. At D=4 the three
+`decision_*` rows compute a bounded dot product and call `certified_greater_than`.
+They check both decisive outcomes and an overlapping interval before timing.
+Projection batches share a vertex at the origin or at an exact translation.
+`construction` times only `Vector::try_new` for that vertex. `prepared` times
+the projections with all inputs ready. `with_construction` builds all
+`2D + 2` vectors (the axis, shared vertex and two sets of D vertices) and
+runs the projections. The original D=4 plain-dot control remains.
 Fixture expectations are validated outside the timed closures.
 Release acquisition includes these public certified reduction operations.
 
@@ -387,15 +404,15 @@ cargo bench --locked --features bench,exact --bench rational_dot
 ### Compare Current Code With The Latest Release
 
 ```bash
-just performance-prepare
 just performance-local
 ```
 
-This compares the current working tree with the latest stable GitHub release.
+Use either paired diagnostic once the latest stable GitHub release is at
+least v0.6.0 and supports the current harness. Until then, use native Criterion
+reports for a current snapshot or the release workflow for publication.
 The shared snapshot includes tracked changes and nonignored untracked regular
 files, and rechecks them before publishing measurement outputs. Keep generated
-files under ignored
-`target/`; symlinks, junctions and submodules are outside this snapshot contract.
+files under ignored `target/`. The snapshot excludes symlinks, junctions and submodules.
 
 Both sources use the captured current harness, dependency lock and toolchain.
 The declarations in `tooling/measurements/full.toml` and
@@ -408,12 +425,10 @@ The shared engine discovers complete native inventories on both sources, checks
 independent required scientific IDs, and runs both correctness gates before any
 timing. The full gate covers `vs_linalg_inputs`, `exact_bench_config`,
 `column_basis`, `rational_dot`, `interval_solve` (including its rational oracle),
-and `polynomial_bench_inputs`. The non-exact diagnostic retains its original
-comparison and exact-configuration gate.
-The full plan includes nalgebra and faer in both LU-suite phases and selects
-current-phase peers for README ratios. The non-exact diagnostic retains its
-baseline-phase peer selection. Diagnostic
-cases remain in the complete samples even when omitted from selected report rows.
+and `polynomial_bench_inputs`. The non-exact diagnostic runs `vs_linalg_inputs`
+and `exact_bench_config`. Each diagnostic measures identical cases on both
+revisions, including nalgebra and faer. Peer plots use the current revision
+for all three libraries. Both sets of samples remain available in the evidence.
 
 Every case requires 100 samples, mean and median estimates, 95% confidence
 intervals and nanoseconds. Host, CPU, architecture, tool versions, dependencies,
@@ -425,18 +440,22 @@ overrides. Start a fresh acquisition when those inputs change. Historical eviden
 keeps its original probe set.
 
 Outputs are `target/bench-reports/full/{run.json,evidence.json,report.md}`.
-They survive worktree cleanup. Same-version local comparisons require distinct
-source identities and cannot be promoted as release documentation.
+They survive source export cleanup. Diagnostic outputs are separate from release
+promotion. Same-version local comparisons require distinct source identities.
 
-For a shorter comparison that omits the exact suite:
+For a shorter comparison of the eight peer metrics, run
 
 ```bash
 just performance-local-non-exact
 ```
 
-It uses `tooling/measurements/non-exact.toml` and writes the separate
-`target/bench-reports/non-exact/` bundle. It retains the same sampling,
-correctness gates and original reference phases.
+The non-exact plan measures eight operations across eight dimensions for
+la-stack, nalgebra and faer. It covers LU factorization, solve and determinant
+with and without factorization, vector dot product, squared 2-norm and matrix
+infinity norm. Each revision contributes 192 cases. The pair budgets 51.2
+minutes of warmup and sampling at eight seconds per case, excluding compilation,
+validation and analysis. The plan lives in `tooling/measurements/non-exact.toml`
+and writes a separate `target/bench-reports/non-exact/` bundle.
 
 ### Compare Current Code With A Specific Release
 
@@ -462,15 +481,17 @@ just bench-compare before
 ```
 
 This is exploratory saved-Criterion comparison. It includes added and omitted
-rows and does not establish common-harness release eligibility. Use
-`performance-local` for that gate. Native Criterion reports remain useful for
-individual benchmarks.
+rows. Use the release workflow for publishable evidence. Native Criterion
+reports remain useful for individual benchmarks.
 
-For an optional saved-baseline diagnostic, the installed verifier checks the
-full discovered inventory and exact saved copies directly:
+To verify a complete local baseline, start with a fresh Criterion directory.
+Discover all la-stack cases, save them, then verify the raw samples before
+running any other benchmarks in the same directory.
 
 ```bash
-just bench-release-check "$CURRENT_TAG" target/criterion
+just bench-release-inventory
+just bench-save-baseline last
+just bench-release-check last target/criterion
 ```
 
 The second argument explicitly selects the root-relative Criterion home.
@@ -482,22 +503,21 @@ the wrong path are errors.
 
 ### Update The README nalgebra/faer Table
 
-After promoting a full release comparison, use the source identities saved
-independently during `performance-release` preparation before measurement:
+After promotion, use the source identity saved during release preparation.
 
 ```bash
 just performance-readme
 ```
 
-The original four explicit arguments are also supported:
+For the first release, the explicit form takes one reviewed tag and commit.
 
 ```bash
-just performance-readme "$CURRENT_TAG" "$CURRENT_COMMIT" "$PREVIOUS_TAG" "$PREVIOUS_COMMIT"
+just performance-readme "$CURRENT_TAG" "$CURRENT_COMMIT"
 ```
 
 If the preparation record is missing or invalid, publication stops with guidance.
-Restore the original owner-held preparation or supply all four reviewed assertions; neither
-publication path repeats measurements or promotes a different report.
+Restore the original owner-held preparation or supply the reviewed assertions.
+Both paths reuse the promoted report without repeating measurements.
 
 The canonical README view is LU solve, median, logarithmic time axis, declared
 in `tooling/performance-readme.toml`. It selects archived evidence and checks
@@ -510,32 +530,31 @@ The installed publisher formats and checks the candidate README before replacing
 the document and CSV/SVG together. The complete-run payload and evidence envelope
 supply provenance links; new publication does not create a redundant plot JSON
 sidecar. Original sidecars remain frozen. The table retains recorded intervals,
-a confidence legend, versioned originating series and explicit peer/library
-ratio direction.
+a confidence legend and the measured library versions.
 
 For plot/CSV-only output, select a named view and input source:
 
 ```bash
-just plot-vs-linalg "$CURRENT_TAG" "$CURRENT_COMMIT" "$PREVIOUS_TAG" "$PREVIOUS_COMMIT" lu_solve-mean-log retained
-just plot-vs-linalg "$CURRENT_TAG" "$CURRENT_COMMIT" "$PREVIOUS_TAG" "$PREVIOUS_COMMIT" lu_solve-median-linear scratch
+just plot-vs-linalg "$CURRENT_TAG" "$CURRENT_COMMIT" lu_solve-mean-log retained
+just plot-vs-linalg "$CURRENT_TAG" "$CURRENT_COMMIT" lu_solve-median-linear scratch
 just plot-vs-linalg "$CURRENT_TAG" "$CURRENT_COMMIT" "$PREVIOUS_TAG" "$PREVIOUS_COMMIT" lu_solve-median-log non-exact
 ```
 
 View names combine a metric, `mean` or `median`, and `linear` or `log`.
-Full scratch and retained evidence support the four `lu_solve` views.
+Release scratch and retained evidence support the four `lu_solve` views.
 The optional non-exact diagnostic supports 32 views: `det_from_lu`,
 `det_via_lu`, `dot`, `inf_norm`, `lu`, `lu_solve`, `norm2_sq` and
 `solve_from_lu`, declared under `tooling/plots/non-exact/`. Scratch views consume
-the full scratch pair; retained views work after scratch cleanup. Non-exact
+the release series run. Retained views work after scratch cleanup. Non-exact
 views consume the non-exact scratch pair and use separate
 `vs_linalg_non_exact_*` output paths.
 There is no implicit input fallback.
 
 Plots preserve scientific coordinates, nanoseconds, the selected statistic
-and each series' originating phase. Full views use current-phase peers; the
-non-exact diagnostic retains baseline-phase peers. They render evidence without measuring or
-probing the current host. Independent identity and measurement-policy checks
-still apply. README publication additionally requires live source freshness.
+and each series' originating phase. All peer plots use current observations.
+Rendering uses existing evidence without measuring or probing the current
+host. Independent identity and measurement-policy checks still apply.
+README publication additionally requires live source freshness.
 
 ### Create The Release Performance Report
 
@@ -546,38 +565,28 @@ just performance-release
 ```
 
 The recipe fetches tags and prepares independent source assertions before
-measurement and report promotion. Preparation uses publication chronology.
-A prospective version compares the working tree with the latest release;
-a published version compares existing
-tags. Measurement consumes that saved selection. For ad hoc measurement
-of two existing tags followed by separate promotion:
-
-```bash
-just performance-measure "$CURRENT_TAG" "$PREVIOUS_TAG"
-just performance-promote
-```
-
-The release recipe prints the selected tags and commits before measurement;
-failed preparation stops the recipe before benchmarking. For preparation alone,
+measurement and report promotion. Preparation checks published tags in version
+order and selects only the v0.6.0 working tree for the first run. Verify the
+printed source identity. Failed preparation stops the recipe before timing. For preparation alone,
 `just performance-prepare` uses local tags without measuring. After the report
 is promoted, run `just performance-readme` separately to use those saved assertions. No
 parent-shell variables are required. README publication never repeats measurements.
 
-The shared release report configuration requires the full measurement policy,
-independent eligibility and distinct release labels. Non-exact runs retain
-their local report and plot workflow. Successful promotion writes the immutable complete
+Promotion requires the matching series declaration and independent release
+eligibility. Diagnostic runs retain their local reports. Successful promotion writes the immutable complete
 run, evidence envelope and report under `docs/performance-runs/runs/<id>/`,
 and updates the indexes, latest pointer and `docs/performance.md` in a single
 publication transaction. Repeated measurements coexist.
 
-To promote an already measured full scratch pair or rerender retained history:
+Use the first command to promote an existing series run and the second to
+render matching retained history.
 
 ```bash
 just performance-promote
 just performance-doc
 ```
 
-Those commands deliberately select different inputs. A partial scratch pair
+Those commands deliberately select different inputs. An incomplete run
 fails `performance-promote`; it never triggers a retained-history fallback.
 
 The completed v0.5.1/v0.5.0 run used the former broad-peer declaration. It stays
@@ -598,7 +607,8 @@ Published release assets remain downloadable as original records.
 
 | Path | Commit? | Owner |
 | --- | --- | --- |
-| `target/bench-reports/full/` | No | Complete full scratch run, envelope and report |
+| `target/bench-reports/public/` | No | Release preparation, payload, envelope, checkpoint and runtime log |
+| `target/bench-reports/full/` | No | Optional paired diagnostic run, envelope and report |
 | `target/bench-reports/non-exact/` | No | Separate non-exact scratch run, envelope and report |
 | `target/bench-reports/performance.md` | No | Exploratory `bench-compare` report |
 | `docs/performance.md` | Yes | Current promoted release report |
@@ -621,8 +631,10 @@ the selected statistic from `target/criterion/d{D}/{benchmark}/{sample}/estimate
 The README table reads median estimates and intervals in nanoseconds from validated
 complete-run evidence. Lower is better,
 but point-estimate ratios alone are descriptive and do not establish a
-statistically supported performance difference. Preserve Criterion confidence
-intervals or repeat controlled runs when making a stronger claim.
+statistically supported performance difference. Individual Criterion intervals
+describe uncertainty in each timing. For a stronger claim, repeat controlled
+trials on compatible workloads and estimate a confidence interval for the
+difference or ratio, accounting for any pairing between trials.
 For experimental-design background on controlled repetitions and uncertainty,
 see [REFERENCES.md](../REFERENCES.md) \[13\]; these workflows do not claim to
 implement every recommendation in that study.
@@ -654,8 +666,9 @@ retained for continuity with saved baselines. The current public methods are
 `Vector::norm()`, `Vector::norm_squared()`, and `Matrix::norm_inf()`, which the
 benchmark harness calls directly.
 
-The `norm2` family also measures iterative `f64::hypot` and Delaunay's existing
-dimension-specialized scaled implementation as labeled reference kernels. These
+The `norm2` family also measures iterative `f64::hypot` and a local copy of
+[Delaunay's former scaled norm](https://github.com/acgetchell/delaunay/blob/f7b2182ec93ae4d20237316805aebd271771e5f6/src/geometry/util/norms.rs#L88-L125)
+as labeled reference kernels. These
 adapter timings are benchmark-kernel comparisons, not claims about the speed of
 an identically named public convenience method in every crate. Adapter
 implementations are versioned with the benchmark harness, included in the
@@ -766,7 +779,7 @@ README dimensions. It links the regression tests and current benchmark command.
 Optional saved-baseline reports compare local la-stack measurements against
 saved samples and can show saved peer timings as context. They do not satisfy
 release acquisition. README plots and comparison tables consume the complete
-release plan's paired LU suite, using current-phase nalgebra/faer observations.
+release plan's LU suite, using current-phase nalgebra/faer observations.
 
 ## Exact-Arithmetic Notes
 
@@ -815,6 +828,9 @@ diagnostics remain optional:
   immediately below and exactly at the overflow midpoint. Before timing, both
   canonical and raw-array conversions must return the known output bits
   (including negative zero) or the exact typed reason and component index.
+  Release acquisition retains all eight input families at D=3 and 5, plus
+  dyadic and non-dyadic inputs at D=2 and 4. All four conversion paths run
+  for each selected input. The full target exercises every dimension.
 - `det4_diagnostic_*` checks determinant values and signs against rational
   Gaussian elimination. Dense, sparse, and singular controls are joined by
   positive/negative nonzero near-singular determinants, mixed row exponents,
@@ -887,19 +903,19 @@ The original v0.4.2-to-v0.4.3 report is not library-only evidence for its
 headline `det_sign_exact` rows. The v0.4.3 harness routed those calls through an
 operation enum and constructed a complete matrix/RHS input inside each timed
 iteration, while the saved v0.4.2 samples used direct closures. The current
-shared harness borrows a prevalidated input for both revisions. It also verifies
+shared harness borrows a prevalidated input for each measured revision. It also verifies
 that the D=2–4 headline fixtures resolve through the floating-point filter, so
 those rows continue to measure the intended common path. Use a current
 shared-harness comparison between supported releases before attributing timing
-changes to the library implementation. v0.4.3 and older cannot be rerun with the
-current workflow, which requires v0.5.2 or newer.
+changes to the library implementation. The paired diagnostics require
+compatible APIs and v0.6.0 or newer.
 
 Archived reports may show rows such as `det_exact_rounded_f64 (vs det_exact_f64)`
 or `det_exact_f64_result (vs det_exact_f64)`. Those used the historical lossy
 `*_exact_f64` baseline. New comparisons require matching benchmark identifiers;
 the pre-v0.4.3 name substitutions have been removed.
 
-The default `public-release-and-paired-lu-peers-v5` scope includes canonical exact-arithmetic
+The `public` series includes canonical exact-arithmetic
 groups because their inputs and execution order are fixed across revisions. Historical
 baselines created before the `exact_random_corpus_d*` names were introduced do
 not have comparable full-corpus rows, so those rows appear once both sides of a
@@ -919,21 +935,31 @@ just bench-save-baseline last
 ```
 
 The durable baseline is derived from the accepted Step 1 local acquisition.
-The committed comparison is `docs/performance.md`. Follow
+The promoted report is `docs/performance.md`. Follow
 [Releasing](RELEASING.md#step-2-publish-after-the-pr-is-merged) to verify the
 final clean commit, wait for the tag-triggered draft and stage the original archive.
 
 ### Starting an approved benchmark series
 
-The existing release history uses paired acquisition. When earlier releases predate an approved workload, put the new declaration in
-`benchmark-series/<id>.toml`. Use schema 5 for its first participating tag, retain every native scientific gate,
-and declare the suite contracts and complete per-suite case IDs in `benchmark-series.workloads`.
+Choose a stable, descriptive ID for the series and use `benchmark-series/<id>.toml`.
+Keep versions out of filenames, suite names, contract labels and Criterion IDs.
+Record the benchmark revision once in `tooling/performance-policy.toml` under
+`release.benchmark-version`. Each suite records its own `contract-version` in
+the measurement context. RRT checks the series ID, first release, workload IDs
+and contract labels across tags. Changing revision metadata alone cannot start
+a new series. Choose a new ID for incompatible workloads.
+
+Use schema 5 for the first participating tag, retain every native scientific gate,
+and declare the complete per-suite case IDs in `benchmark-series.workloads`.
 Select this declaration in the release, report and README configurations. Set the release order to `version`.
 Use current-only README series and provenance for the baseline. Report absolute timings and their uncertainty.
 Keep the old archive and use fresh scratch and a distinct owner. Run the normal preparation, acquisition, README and preflight steps.
 
-For a compatible successor, retain the ID, workload inventory, first tag and suite contracts. Switch to schema 6 and the approved paired trial schedule.
-Restore paired provenance, select the README trial and review the selected baseline tag and commit.
+RRT 0.3.7 requires pairing for a compatible successor. Retain the ID, workload inventory, first tag and suite contracts.
+Switch to schema 6 with an approved schedule, restore paired provenance and baseline selectors,
+select the README and plot trial, and review the baseline tag and commit.
+[RRT issue #361](https://github.com/acgetchell/research-repo-tools/issues/361) tracks optional historical comparisons
+for compatible workloads. Until then, keep incompatible pairs out of the release workflow.
 [Series setup](https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/docs/REUSING_BENCHMARKS.md#starting-a-benchmark-series-after-earlier-releases)
 
 ### Hosted Release Verification
@@ -947,10 +973,9 @@ the immutable release identity. Crates.io approval checks the original acceptanc
 
 There is no hosted measurement budget. Local sampling remains 100 samples,
 100,000 resamples, 95% confidence, 3-second warmup and 5-second measurement.
-The 2,802 case observations imply 373.6
-minutes of nominal warmup/measurement plus setup; this is a planning estimate,
-not measured runtime or an upper bound. Resume retains completed suite pairs
-inside the single scheduled trial without discarding original provenance.
+See the [release acquisition policy](#release-acquisition-policy) for the
+current workload counts and nominal timing budget. Resume uses the original
+checkpoint and preserves the provenance of completed suites.
 
 The candidate archive retains `evidence/run.json`, its evidence envelope,
 current Criterion files and `reuse.json`. Final acceptance distinguishes the

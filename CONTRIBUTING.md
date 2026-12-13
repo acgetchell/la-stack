@@ -347,9 +347,10 @@ This cache does not replace project builds or validation. See the
 [integration reference](docs/dev/release-flow-integration.md#hosted-ci-stages)
 for graph ownership and release-evidence boundaries.
 
-`la-stack` intentionally has no notebook validation bucket: the repository has
-no notebooks or supported Python binding surface. Add notebook tooling only
-alongside an actual maintained notebook interface rather than speculatively.
+Keep reusable study analysis in Jupyter notebooks under `notebooks/`.
+Criterion owns timing. A notebook can analyze the retained measurements and
+document their provenance. Add RRT's notebook environment and validation
+when the first maintained notebook lands. This repository currently has none.
 
 ## Project References
 
@@ -410,14 +411,33 @@ summary covering:
 - **Performance:** comparable before-and-after measurements for
   performance-sensitive work, or why measurement is not applicable.
 
-Use the same machine, toolchain, features, inputs, and benchmark configuration
-for before-and-after measurements. The local release comparison is:
+For performance-sensitive changes, [save a local baseline](docs/BENCHMARKING.md#iterate-against-a-local-saved-baseline)
+**before editing**. Run the same suite after the change with the same machine,
+toolchain, features, inputs, and benchmark configuration. This example
+compares the `vs_linalg` suite without building a previous release.
+
+```bash
+just bench-save-baseline before vs_linalg
+# Make the change, then rerun the same suite.
+just bench-vs-linalg
+just bench-compare before
+```
+
+For a standalone snapshot of the [current default-feature benchmarks](docs/BENCHMARKING.md#benchmark-suites),
+use the following command. A snapshot alone cannot establish a speedup or regression.
+
+```bash
+just bench
+```
+
+Use the optional release comparison only when the latest release is v0.6.0
+or newer and supports the same harness.
 
 ```bash
 just performance-local
 ```
 
-It writes `target/bench-reports/full/report.md` without changing committed
+The comparison writes `target/bench-reports/full/report.md` without changing committed
 release documentation or requiring a version bump. Tracked changes and
 nonignored untracked regular files participate; keep scratch output under
 ignored `target/`. Treat regressions as design feedback. If a

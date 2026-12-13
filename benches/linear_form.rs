@@ -5,7 +5,7 @@
 use core::array::from_fn;
 use std::hint::black_box;
 
-use criterion::Criterion;
+use criterion::{BenchmarkGroup, Criterion, measurement::WallTime};
 
 use la_stack::{ArithmeticOperation, Interval, LaError, Vector};
 
@@ -201,8 +201,47 @@ fn dimension_benchmarks<const D: usize>(criterion: &mut Criterion) {
     batch_benchmarks::<D>(criterion);
 }
 
-fn main() {
-    let mut criterion = Criterion::default().configure_from_args();
+fn register_decisions(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    axis: &Vector<4>,
+    left: &Vector<4>,
+    cancellation_left: &Vector<4>,
+    cancellation_right: &Vector<4>,
+) {
+    // The exact projections are 25 and 0. An overlapping interval must
+    // produce an undecided comparison with a valid certificate.
+    let decide = |normal: &Vector<4>, point: &Vector<4>, threshold: Interval| {
+        normal
+            .dot_with_errbound(point)
+            .or_abort("validated projection")
+            .or_abort("representable projection certificate")
+            .certified_greater_than(threshold)
+    };
+    for (name, normal, point, threshold, expected) in [
+        ("decision_above", axis, left, Interval::ZERO, Some(true)),
+        (
+            "decision_below",
+            axis,
+            left,
+            Interval::point(26.0).or_abort("finite threshold"),
+            Some(false),
+        ),
+        (
+            "decision_overlap",
+            cancellation_left,
+            cancellation_right,
+            Interval::ZERO,
+            None,
+        ),
+    ] {
+        assert_eq!(decide(normal, point, threshold), expected);
+        group.bench_function(name, |bencher| {
+            bencher.iter(|| decide(black_box(normal), black_box(point), black_box(threshold)));
+        });
+    }
+}
+
+fn projection_benchmarks(criterion: &mut Criterion) {
     let axis =
         Vector::<4>::try_new([2.0, -1.0, 3.0, 4.0]).or_abort("well-separated axis construction");
     let left = Vector::<4>::try_new([4.0, 1.0, 2.0, 3.0])
@@ -251,54 +290,64 @@ fn main() {
         inconclusive_difference.lower_bound() < 0.0 && inconclusive_difference.upper_bound() > 0.0
     );
 
+    let mut group = criterion.benchmark_group("linear_form_d4");
+    register_decisions(
+        &mut group,
+        &axis,
+        &left,
+        &cancellation_left,
+        &cancellation_right,
+    );
+    group.bench_function("dot_plain_well_separated", |bencher| {
+        bencher.iter(|| {
+            let result = black_box(&axis)
+                .dot(black_box(&left))
+                .or_abort("well-separated plain dot");
+            let _ = black_box(result);
+        });
+    });
+    group.bench_function("dot_bounded_well_separated", |bencher| {
+        bencher.iter(|| {
+            let result = black_box(&axis)
+                .dot_with_errbound(black_box(&left))
+                .or_abort("well-separated bounded dot");
+            let _ = black_box(result);
+        });
+    });
+    group.bench_function("dot_bounded_inconclusive", |bencher| {
+        bencher.iter(|| {
+            let result = black_box(&cancellation_left)
+                .dot_with_errbound(black_box(&cancellation_right))
+                .or_abort("inconclusive bounded dot");
+            let _ = black_box(result);
+        });
+    });
+    group.bench_function("dot_difference_bounded_well_separated", |bencher| {
+        bencher.iter(|| {
+            let result = black_box(&axis)
+                .dot_difference_with_errbound(black_box(&left), black_box(&right))
+                .or_abort("well-separated bounded difference");
+            let _ = black_box(result);
+        });
+    });
+    group.bench_function("dot_difference_bounded_inconclusive", |bencher| {
+        bencher.iter(|| {
+            let result = black_box(&axis)
+                .dot_difference_with_errbound(black_box(&left), black_box(&left))
+                .or_abort("inconclusive bounded difference");
+            let _ = black_box(result);
+        });
+    });
+    group.finish();
+}
+
+fn main() {
+    let mut criterion = Criterion::default().configure_from_args();
     dimension_benchmarks::<2>(&mut criterion);
     dimension_benchmarks::<3>(&mut criterion);
     dimension_benchmarks::<4>(&mut criterion);
     dimension_benchmarks::<5>(&mut criterion);
     dimension_benchmarks::<6>(&mut criterion);
-    {
-        let mut group = criterion.benchmark_group("linear_form_d4");
-        group.bench_function("dot_plain_well_separated", |bencher| {
-            bencher.iter(|| {
-                let result = black_box(&axis)
-                    .dot(black_box(&left))
-                    .or_abort("well-separated plain dot");
-                let _ = black_box(result);
-            });
-        });
-        group.bench_function("dot_bounded_well_separated", |bencher| {
-            bencher.iter(|| {
-                let result = black_box(&axis)
-                    .dot_with_errbound(black_box(&left))
-                    .or_abort("well-separated bounded dot");
-                let _ = black_box(result);
-            });
-        });
-        group.bench_function("dot_bounded_inconclusive", |bencher| {
-            bencher.iter(|| {
-                let result = black_box(&cancellation_left)
-                    .dot_with_errbound(black_box(&cancellation_right))
-                    .or_abort("inconclusive bounded dot");
-                let _ = black_box(result);
-            });
-        });
-        group.bench_function("dot_difference_bounded_well_separated", |bencher| {
-            bencher.iter(|| {
-                let result = black_box(&axis)
-                    .dot_difference_with_errbound(black_box(&left), black_box(&right))
-                    .or_abort("well-separated bounded difference");
-                let _ = black_box(result);
-            });
-        });
-        group.bench_function("dot_difference_bounded_inconclusive", |bencher| {
-            bencher.iter(|| {
-                let result = black_box(&axis)
-                    .dot_difference_with_errbound(black_box(&left), black_box(&left))
-                    .or_abort("inconclusive bounded difference");
-                let _ = black_box(result);
-            });
-        });
-        group.finish();
-    }
+    projection_benchmarks(&mut criterion);
     criterion.final_summary();
 }
