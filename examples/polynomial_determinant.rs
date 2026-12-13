@@ -8,7 +8,19 @@
 
 use la_stack::prelude::*;
 
-fn main() -> Result<(), LaError> {
+#[derive(Debug, PartialEq)]
+enum ExampleError {
+    LinearAlgebra(LaError),
+    UnexpectedDeterminant(SparsePolynomial),
+}
+
+impl From<LaError> for ExampleError {
+    fn from(error: LaError) -> Self {
+        Self::LinearAlgebra(error)
+    }
+}
+
+fn main() -> Result<(), ExampleError> {
     let one = SparsePolynomial::try_from_terms([(0, BigRational::from_integer(1.into()))])?;
     let perturbed = SparsePolynomial::try_from_terms([
         (0, BigRational::from_integer(1.into())),
@@ -41,7 +53,8 @@ fn main() -> Result<(), LaError> {
             requested: 1,
             ..
         }) => {}
-        other => panic!("expected the explicit budget failure, got {other:?}"),
+        Err(error) => return Err(error.into()),
+        Ok(value) => return Err(ExampleError::UnexpectedDeterminant(value)),
     }
     Ok(())
 }

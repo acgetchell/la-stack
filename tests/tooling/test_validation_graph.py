@@ -65,7 +65,7 @@ def graph(tmp_path: Path) -> tuple[Path, set[str]]:
         "import json, os, pathlib, sys, time\n"
         "name = sys.argv[1]\nroot = pathlib.Path.cwd()\n"
         'done = root / (name + ".done")\n'
-        'assert not done.exists(), "validator ran twice: " + name\n'
+        'with (root / (name + ".entered")).open("x", encoding="utf-8"):\n    pass\n'
         'if name in {"clippy-all-targets", "test-python"}:\n'
         '    assert (root / "python-sync.done").exists(), "environment is not synchronized"\n'
         '    (root / (name + ".start")).touch()\n'
@@ -118,6 +118,9 @@ def test_real_graph_runs_each_validator_once_and_propagates_failures(graph: tupl
 def test_managed_cache_contains_compilation_only_and_release_jobs_disable_it() -> None:
     action = read_workflow(ROOT / ".github/actions/setup-tools/action.yml")
     steps = action["runs"]["steps"]
+    uv = next(step for step in steps if step.get("uses", "").startswith("astral-sh/setup-uv@"))
+    assert uv["with"]["enable-cache"] == "${{ inputs.cache }}"
+    assert str(uv["with"]["cache-python"]).lower() == "false"
     cache = next(step for step in steps if step.get("uses", "").startswith("actions/cache@"))
     assert cache["if"] == "inputs.cache == 'true'"
     assert cache["with"]["path"] == "${{ runner.temp }}/rrt-cargo-build"
@@ -140,6 +143,8 @@ def test_managed_cache_contains_compilation_only_and_release_jobs_disable_it() -
                 if step.get("uses") == "./.github/actions/setup-tools":
                     assert str(step["with"]["cache"]).lower() == "false"
                     assert step["with"]["tool"] == "cargo"
+                if step.get("uses", "").startswith("astral-sh/setup-uv@"):
+                    assert str(step["with"]["enable-cache"]).lower() == "false"
                 assert not step.get("uses", "").startswith("actions/cache@")
 
 

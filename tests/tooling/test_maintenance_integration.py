@@ -34,6 +34,8 @@ def actions_consumer(tmp_path: Path) -> Path:
 def actions_arguments(recipe: str, *extra: str) -> list[str]:
     """Exercise the installed Just parser before invoking the shared CLI."""
     command = shlex.split(dry_run(REPO_ROOT, recipe, extra).stderr)
+    if recipe == "actions-check":
+        assert all(option in command for option in ("--no-sync", "--no-python-downloads", "--offline"))
     if recipe == "update-actions":
         assert "positional-arguments" in inspect_justfile(REPO_ROOT).recipes[recipe]["attributes"]
         assert command.pop() == "$@"
@@ -61,8 +63,6 @@ def test_offline_actions_check_rejects_partial_coupled_bumps_without_writes(
         assert count == 1
         path.write_text(source, encoding="utf-8", newline="\n")
     arguments = actions_arguments("actions-check")
-    command = shlex.split(dry_run(REPO_ROOT, "actions-check").stderr)
-    assert all(option in command for option in ("--no-sync", "--no-python-downloads", "--offline"))
     before = snapshot(actions_consumer)
     monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: pytest.fail("offline pin checks must not launch gh or another process"))
     assert main(["--root", str(actions_consumer), *arguments]) == (0 if changed is None else 1)
@@ -209,21 +209,31 @@ def test_release_preview_and_update_preserve_scientific_evidence_and_dependency_
 
 
 @pytest.mark.parametrize("file", ["CITATION.cff", "README.md", "REFERENCES.md"])
-def test_concept_doi_policy_rejects_drift_before_publication(consumer: Path, file: str) -> None:
+def test_concept_doi_policy_rejects_drift_before_publication(consumer: Path, file: str, capsys: pytest.CaptureFixture[str]) -> None:
     path = consumer / file
-    path.write_text(path.read_text(encoding="utf-8").replace("10.5281/zenodo.18158926", "10.5281/zenodo.99999999"), encoding="utf-8")
+    original = path.read_text(encoding="utf-8")
+    assert "10.5281/zenodo.18158926" in original
+    path.write_text(original.replace("10.5281/zenodo.18158926", "10.5281/zenodo.99999999"), encoding="utf-8")
     before = snapshot(consumer)
-    assert main(["--root", str(consumer), "release", "check"]) == 1
-    assert main(release_args(consumer)) == 1
-    assert snapshot(consumer) == before
+    for command in (["--root", str(consumer), "release", "check"], release_args(consumer)):
+        assert main(command) == 1
+        diagnostic = capsys.readouterr().err
+        assert file in diagnostic
+        assert "10.5281/zenodo.18158926" in diagnostic
+        assert snapshot(consumer) == before
 
 
-def test_readme_release_selector_requires_the_reviewed_link_inventory(consumer: Path) -> None:
+def test_readme_release_selector_requires_the_reviewed_link_inventory(consumer: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = consumer / "README.md"
     text = path.read_text(encoding="utf-8")
+    assert "/blob/main/LICENSE" in text
     path.write_text(text.replace("/blob/main/LICENSE", "/blob/removed/LICENSE", 1), encoding="utf-8")
     before = snapshot(consumer)
     assert main(release_args(consumer, "--dry-run")) == 1
+    diagnostic = capsys.readouterr().err
+    assert "README.md" in diagnostic
+    assert "release rule requires exactly" in diagnostic
+    assert "matches" in diagnostic
     assert snapshot(consumer) == before
 
 

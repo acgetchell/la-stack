@@ -397,7 +397,7 @@ def test_python_recipe_preserves_worker_selection_and_failure(consumer: Path, mo
         assert "fixture update failed" in result.stderr
 
 
-def test_declared_tools_are_verified_and_cargo_edit_runs_from_managed_store(capsys: pytest.CaptureFixture[str]) -> None:
+def test_declared_tools_are_verified_and_cargo_edit_runs_from_managed_store(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     """Exercise the installed public CLI on each native CI platform, without installs."""
     assert main(["--root", str(REPO_ROOT), "toolchain", "check", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
@@ -414,7 +414,9 @@ def test_declared_tools_are_verified_and_cargo_edit_runs_from_managed_store(caps
         assert directory.parent.parent.name == package
     assert result.stdout.strip() == f"cargo-edit-upgrade {declared['cargo-edit']}"
     # The checked runner supplies the same managed Rust to subprocesses, including native Python builds.
-    result = run_command("uv", [*CHECKED, "uv", "run", "--locked", "--no-sync", "python", "-c", "import shutil; print(shutil.which('cargo'))"], cwd=REPO_ROOT)
+    probe = tmp_path / "locate cargo.py"
+    probe.write_text("import shutil\nprint(shutil.which('cargo'))\n", encoding="utf-8")
+    result = run_command("uv", [*CHECKED, "uv", "run", "--locked", "--no-sync", "python", "-I", str(probe)], cwd=REPO_ROOT)
     rustup = next(status for status in report if status["name"] == "rustup")
     assert Path(result.stdout.strip()).parent == Path(rustup["path"]).parent
 
@@ -436,12 +438,15 @@ def fixture_wheel(registry: Path, requirement: str) -> None:
         archive.writestr(f"{info}/METADATA", f"Metadata-Version: 2.3\nName: {name}\nVersion: {version}\nRequires-Python: >=3.15\n{extra}")
         archive.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
         archive.writestr(f"{info}/RECORD", "")
+        if name == "research-repo-tools":
+            archive.write(REPO_ROOT / "rust-toolchain.toml", "research_repo_tools/rust-toolchain.toml")
 
 
 def test_python_update_preserves_shared_pin_and_tools_with_explicit_dev_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Run the published updater and real uv against consumer config and offline wheels."""
     root = tmp_path / "offline consumer"
     root.mkdir()
+    copy_repo_files(root, ".python-version", "rust-toolchain.toml", "Cargo.toml")
     registry = tmp_path / "wheels"
     registry.mkdir()
     original = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
@@ -479,21 +484,29 @@ def test_python_update_preserves_shared_pin_and_tools_with_explicit_dev_sync(tmp
         monkeypatch.setenv(name, value)
 
     run_command("uv", ["lock"], cwd=root)
-    assert main(["--root", str(root), "deps", "update-python"]) == 0
+    assert main(["--root", str(root), "deps", "update-python", "--all-projects"]) == 0
     after = tomllib.loads(manifest.read_text(encoding="utf-8"))
     assert "yamllint==99.0.0" in after["dependency-groups"]["dev"]
     assert after["dependency-groups"]["tooling"] == groups["tooling"]
     assert after["dependency-groups"]["build"] == groups["build"]
     assert after["tool"]["research-repo-tools"] == before["tool"]["research-repo-tools"]
     assert after["tool"]["uv"] == before["tool"]["uv"]
-    run_command("uv", ["lock", "--upgrade"], cwd=root)
     lock = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))
     packages = {package["name"]: package["version"] for package in lock["package"]}
     requirement = Requirement(groups["tooling"][0])
     assert packages[requirement.name] in requirement.specifier
     assert packages["yamllint"] == "99.0.0"
-    for name, expected in shared.items():
-        assert packages[name] == expected
+    for name, pinned in shared.items():
+        assert packages[name] == pinned
+    # Observe the updater's environment before any command can repair it.
+    expected = {**shared, "yamllint": "99.0.0", requirement.name: packages[requirement.name]}
+    probe = tmp_path / "installed versions.py"
+    probe.write_text(
+        "import json\nimport sys\nfrom importlib.metadata import version\nprint(json.dumps({key: version(key) for key in sys.argv[1:]}))\n",
+        encoding="utf-8",
+    )
+    inspect = ["run", "--locked", "--no-sync", "python", "-I", str(probe), *expected]
+    assert json.loads(run_command("uv", inspect, cwd=root).stdout) == expected
+    run_command("uv", ["lock", "--upgrade"], cwd=root)
     run_command("uv", ["sync", "--locked", "--group", "dev"], cwd=root)
-    installed = run_command("uv", ["run", "--locked", "--no-sync", "python", "-c", "from importlib.metadata import version; print(version('ruff'))"], cwd=root)
-    assert installed.stdout.strip() == shared["ruff"]
+    assert json.loads(run_command("uv", inspect, cwd=root).stdout) == expected

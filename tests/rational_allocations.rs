@@ -1,4 +1,4 @@
-//! Allocation evidence for rational row clearing and dot products.
+//! Allocation evidence for rational storage extraction, row clearing and dot products.
 //!
 //! The counting allocator is linked only into this test executable; Criterion
 //! timing executables retain their normal allocator. All fixture construction,
@@ -63,11 +63,24 @@ fn record<const D: usize>(kind: RationalInputKind, operation: &str, run: impl Fn
     );
 }
 
+/// Only the move is measured. Keep the returned storage alive for the value check.
+fn assert_storage_transfer<T: Eq + std::fmt::Debug>(expected: &T, extract: impl FnOnce() -> T) {
+    let mut storage = None;
+    let counts = measure(|| storage = Some(black_box(extract())));
+    assert_eq!(counts, AllocationInfo::default());
+    assert_eq!(storage.as_ref(), Some(expected));
+}
+
 fn rational_allocation_evidence<const D: usize>() {
     for kind in RationalInputKind::ALL {
         let input = rational_input::<D>(kind);
         let matrix = input.matrix();
         let rhs = input.rhs();
+        let owned_matrix = matrix.clone();
+        let owned_rhs = rhs.clone();
+        assert_storage_transfer(matrix.as_rows(), || black_box(owned_matrix).into_rows());
+        assert_storage_transfer(rhs.as_array(), || black_box(owned_rhs).into_array());
+
         // Complement Criterion's reciprocal pairs with unrelated fractions.
         let row = RationalVector::try_new(matrix.as_rows()[0].clone()).unwrap();
         let expected: BigRational = row

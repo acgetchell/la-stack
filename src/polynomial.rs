@@ -69,7 +69,7 @@ impl SparsePolynomial {
     /// Input order is immaterial to a successful result. Raw unreduced or
     /// negative-denominator rationals are accepted. Validation precedes zero
     /// removal, so even `0/0` is rejected. The iterator is consumed only up to
-    /// the first invalid coefficient; this constructor has no work budget.
+    /// the first invalid coefficient or unrepresentable term index.
     ///
     /// # Examples
     /// ```
@@ -94,11 +94,23 @@ impl SparsePolynomial {
     /// # Errors
     /// Returns [`LaError::NonFinite`] with input origin and a
     /// [`NonFiniteLocation::PolynomialTerm`] for a zero denominator.
+    /// Returns [`LaError::PolynomialTermIndexOverflow`] if the zero-based
+    /// index exceeds `usize::MAX`, before validating that coefficient.
     pub fn try_from_terms(
         terms: impl IntoIterator<Item = (u128, BigRational)>,
     ) -> Result<Self, LaError> {
+        Self::try_from_terms_at(terms, 0)
+    }
+
+    fn try_from_terms_at(
+        terms: impl IntoIterator<Item = (u128, BigRational)>,
+        first: usize,
+    ) -> Result<Self, LaError> {
         let mut polynomial = Self::zero();
-        for (index, (exponent, coefficient)) in terms.into_iter().enumerate() {
+        let mut next_index = Some(first);
+        for (exponent, coefficient) in terms {
+            let index = next_index.ok_or(LaError::PolynomialTermIndexOverflow { exponent })?;
+            next_index = index.checked_add(1);
             let coefficient = try_canonicalize_rational(
                 coefficient,
                 NonFiniteLocation::PolynomialTerm { index, exponent },
@@ -310,4 +322,35 @@ pub fn polynomial_determinant<const D: usize>(
         }
     }
     Ok(take(&mut partials[state_count - 1]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SparsePolynomial;
+    use crate::{BigRational, LaError, NonFiniteLocation, NonFiniteOrigin};
+
+    #[test]
+    fn last_polynomial_term_index_is_valid_and_never_wraps() {
+        let last = usize::MAX;
+        let zero = (0, BigRational::ZERO);
+        assert_eq!(
+            SparsePolynomial::try_from_terms_at([zero.clone()], last),
+            Ok(SparsePolynomial::zero())
+        );
+        let invalid = BigRational::new_raw(1.into(), 0.into());
+        assert_eq!(
+            SparsePolynomial::try_from_terms_at([(3, invalid.clone())], last),
+            Err(LaError::NonFinite {
+                origin: NonFiniteOrigin::Input,
+                location: NonFiniteLocation::PolynomialTerm {
+                    index: last,
+                    exponent: 3
+                },
+            })
+        );
+        assert_eq!(
+            SparsePolynomial::try_from_terms_at([zero, (7, invalid)], last),
+            Err(LaError::PolynomialTermIndexOverflow { exponent: 7 })
+        );
+    }
 }

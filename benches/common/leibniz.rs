@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
 
-//! Independent determinant oracle for finite binary64 inputs through D=5.
+//! Independent binary64 conversion checks and a Leibniz determinant oracle through D=5.
 
 use core::array::from_fn;
 
-use la_stack::{BigRational, FromPrimitive};
+use la_stack::{BigRational, FromPrimitive, LaError, ToPrimitive, UnrepresentableReason};
 
 /// Convert one finite binary64 value to its exact rational value independently.
 pub(crate) fn rational_from_f64(value: f64) -> BigRational {
@@ -12,6 +12,26 @@ pub(crate) fn rational_from_f64(value: f64) -> BigRational {
         panic!("finite binary64 fixture {value:?} must convert exactly");
     };
     exact
+}
+
+/// A strict conversion succeeds only when the finite binary64 value round-trips exactly.
+pub(crate) fn expected_strict_bits(
+    exact: &BigRational,
+    index: Option<usize>,
+) -> Result<u64, LaError> {
+    let Some(rounded) = exact.to_f64().filter(|value| value.is_finite()) else {
+        return Err(LaError::unrepresentable(
+            index,
+            UnrepresentableReason::NotFinite,
+        ));
+    };
+    if rational_from_f64(rounded) != *exact {
+        return Err(LaError::unrepresentable(
+            index,
+            UnrepresentableReason::RequiresRounding,
+        ));
+    }
+    Ok(rounded.to_bits())
 }
 
 /// Return whether one permutation has even parity.

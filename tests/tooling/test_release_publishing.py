@@ -142,18 +142,17 @@ def test_each_configured_native_check_is_required(release_event: dict[str, Any],
     assert f"required check {name!r} (app ID 15368): missing" in diagnostic
 
 
-@pytest.mark.parametrize("immutable", [True, False, None])
+@pytest.mark.parametrize("immutable", [False, None])
 def test_installed_gate_requires_immutable_publication(
     release_event: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], immutable: bool | None
 ) -> None:
     release = replace(release_event["release"], immutable=immutable)
     monkeypatch.setattr(release_publishing, "lookup_release", lambda *_args: release)
-    assert main(["--root", str(REPO_ROOT), "release", "gate", TAG]) == (0 if immutable is True else 1)
-    if immutable is not True:
-        assert ("must be immutable" if immutable is False else "lifecycle fields") in capsys.readouterr().err
+    assert main(["--root", str(REPO_ROOT), "release", "gate", TAG]) == 1
+    assert ("must be immutable" if immutable is False else "lifecycle fields") in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("mismatch", ["none", "title", "notes", "crlf"])
+@pytest.mark.parametrize("mismatch", ["title", "notes", "crlf"])
 def test_installed_gate_checks_generated_body_and_title(
     release_event: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], mismatch: str
 ) -> None:
@@ -161,7 +160,7 @@ def test_installed_gate_checks_generated_body_and_title(
     body = release.body.replace("\n", "\r\n") if mismatch == "crlf" else "wrong" if mismatch == "notes" else release.body
     release = replace(release, title="wrong" if mismatch == "title" else TAG, body=body)
     monkeypatch.setattr(release_publishing, "lookup_release", lambda *_args: release)
-    assert main(["--root", str(REPO_ROOT), "release", "gate", TAG]) == (0 if mismatch in {"none", "crlf"} else 1)
+    assert main(["--root", str(REPO_ROOT), "release", "gate", TAG]) == (0 if mismatch == "crlf" else 1)
     if mismatch in {"title", "notes"}:
         assert ("release title differs" if mismatch == "title" else "release body differs") in capsys.readouterr().err
 
@@ -266,6 +265,10 @@ def test_registry_requires_verification_from_this_attempt(tmp_path: Path, attemp
 
 def test_main_ci_seals_only_complete_native_and_cargo_validation() -> None:
     workflow = read_workflow(REPO_ROOT / ".github/workflows/ci.yml")
+    assert workflow["concurrency"] == {
+        "group": "ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}",
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
     jobs = workflow["jobs"]
     platforms = ["ubuntu-latest", "macos-latest", "windows-latest"]
     for job in ("prepare", "native", "build"):

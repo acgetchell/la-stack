@@ -15,6 +15,10 @@ use proptest::prelude::*;
 
 use la_stack::prelude::*;
 
+#[path = "../benches/common/gaussian.rs"]
+mod gaussian;
+use gaussian::rational_determinant_gaussian;
+
 #[path = "common/proptest_config.rs"]
 mod proptest_config;
 use proptest_config::with_default_cases;
@@ -136,39 +140,8 @@ fn product_enclosures_at_residual_underflow_boundary() -> Result<(), TestCaseErr
     Ok(())
 }
 
-/// Independent determinant oracle using rational Gaussian elimination.
 fn rational_det<const D: usize>(rows: &[[f64; D]; D]) -> BigRational {
-    let mut work: [[BigRational; D]; D] =
-        from_fn(|row| from_fn(|column| exact_f64(rows[row][column])));
-    let zero = BigRational::from_integer(0.into());
-    let mut negative = false;
-
-    for column in 0..D {
-        let Some(pivot_row) = (column..D).find(|&row| work[row][column] != zero) else {
-            return zero;
-        };
-        if pivot_row != column {
-            work.swap(pivot_row, column);
-            negative = !negative;
-        }
-
-        let (pivot_rows, rows_below) = work.split_at_mut(column + 1);
-        let pivot_row = &pivot_rows[column];
-        let pivot = &pivot_row[column];
-        for row in rows_below {
-            let factor = &row[column] / pivot;
-            for (entry, pivot_entry) in row.iter_mut().zip(pivot_row.iter()).skip(column) {
-                let reduction = &factor * pivot_entry;
-                *entry -= reduction;
-            }
-        }
-    }
-
-    let mut determinant = BigRational::from_integer(1.into());
-    for (index, row) in work.iter().enumerate() {
-        determinant *= &row[index];
-    }
-    if negative { -determinant } else { determinant }
+    rational_determinant_gaussian(rows.map(|row| row.map(exact_f64)))
 }
 
 fn f64_rows<const D: usize>(rows: [[i8; D]; D]) -> [[f64; D]; D] {

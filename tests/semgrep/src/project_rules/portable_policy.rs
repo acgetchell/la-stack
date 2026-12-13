@@ -94,6 +94,19 @@ fn undocumented_expectation_fixture() {}
 #[expect(clippy::too_many_lines, reason = "fixture documents the suppression")]
 fn documented_expectation_fixture() {}
 
+// ruleid: la-stack.rust.expect-requires-reason
+#[expect(
+    clippy::too_many_lines,
+)]
+fn undocumented_multiline_fixture() {}
+
+// ok: la-stack.rust.expect-requires-reason
+#[expect(
+    clippy::too_many_lines,
+    reason = "fixture documents the suppression"
+)]
+fn documented_multiline_fixture() {}
+
 // ruleid: la-stack.rust.no-box-dyn-error-in-doctests
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> { Ok(()) }
 fn doctest_erased_error_fixture() {}

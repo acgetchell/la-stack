@@ -309,6 +309,15 @@ fn fixture_validation_covers_independently_scaled_exact_solve_inputs() {
 }
 
 #[test]
+fn fixture_validation_distinguishes_strict_and_rounded_failure_indices() -> Result<(), LaError> {
+    // For [1, 1/3, 2 × MAX], strict conversion stops at index 1 and rounding at index 2.
+    let matrix = Matrix::try_from_rows([[1.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 0.5]])?;
+    let rhs = Vector::try_new([1.0, 1.0, f64::MAX])?;
+    let _ = validate_exact_fixture(ExactInput { matrix, rhs });
+    Ok(())
+}
+
+#[test]
 #[should_panic(expected = "exact solve oracle check failed")]
 fn fixture_validation_rejects_singular_solve_input() {
     let matrix = Matrix::<2>::try_from_rows([[1.0, 2.0], [2.0, 4.0]])

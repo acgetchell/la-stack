@@ -35,8 +35,24 @@ BASELINE = "v1.2.3"
 RAW_FILES = ("benchmark.json", "estimates.json", "sample.json", "tukey.json")
 
 
+def storage_path(benchmark: str) -> str:
+    """Accept portable relative Criterion directories before creating the fixture."""
+    raw = STORAGE.get(benchmark, benchmark)
+    if not isinstance(raw, str) or "\\" in raw or any(part in {"", ".", ".."} or ":" in part for part in raw.split("/")):
+        raise ValueError(f"unsafe Criterion path: {raw!r}")
+    return raw
+
+
+@pytest.mark.parametrize("path", ["../outside", "a/../outside", "/outside", "C:/outside", "C:outside", r"a\..\outside", "a/D:outside", ""])
+def test_storage_rejects_escaping_paths(path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(STORAGE, "optional", path)
+    with pytest.raises(ValueError, match="unsafe Criterion path"):
+        storage_path("optional")
+
+
 @pytest.fixture
 def dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    paths = {benchmark: storage_path(benchmark) for ids in IDS.values() for benchmark in ids}
     monkeypatch.chdir(tmp_path)
     copy_repo_files(tmp_path, *PYTHON_ENV_FILES, "rust-toolchain.toml", "tooling/criterion-saved.toml", "tooling/criterion-inventory.toml")
     (tmp_path / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "1.2.3"\n', encoding="utf-8")
@@ -44,17 +60,17 @@ def dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     manifest = tmp_path / "target/release-benchmark-inventory.json"
     manifest.parent.mkdir(parents=True)
     manifest.write_bytes(serialize_inventory(CriterionInventory(tuple((name, tuple(ids)) for name, ids in IDS.items()))))
-    estimate = {"point_estimate": 2.0, "confidence_interval": {"confidence_level": 0.95, "lower_bound": 1.0, "upper_bound": 3.0}}
+    estimate = {"point_estimate": 2.0, "confidence_interval": {"confidence_level": 0.95, "lower_bound": 2.0, "upper_bound": 2.0}}
     common_files = {
         "sample.json": deterministic_json({"iters": [1.0] * 100, "times": [2.0] * 100}),
         "estimates.json": deterministic_json({"mean": estimate, "median": estimate}),
-        "tukey.json": deterministic_json([1.0, 2.0, 3.0, 4.0]),
+        "tukey.json": deterministic_json([2.0] * 4),
     }
     for ids in IDS.values():
         for benchmark in ids:
             files = ChainMap({"benchmark.json": deterministic_json({"full_id": benchmark})}, common_files)
             for sample in ("new", BASELINE):
-                directory = criterion / STORAGE.get(benchmark, benchmark) / sample
+                directory = criterion / paths[benchmark] / sample
                 directory.mkdir(parents=True)
                 for name, payload in files.items():
                     (directory / name).write_bytes(payload)
@@ -100,13 +116,14 @@ def assert_scientific_inventory(root: Path) -> None:
 
 def test_configured_inventory_includes_public_workloads_without_peers() -> None:
     assert_scientific_inventory(REPO_ROOT)
-    assert len(CATALOG["release"]["default"]) == 732
-    assert len(CATALOG["release"]["exact"]) == 664
-    assert len(REQUIRED) == 1396
-    assert {name for name in REQUIRED if name.startswith("public_d5/det_")} == {
-        "public_d5/det_direct_unsupported",
-        "public_d5/det_with_bound_unsupported",
-    }
+    assert len(CATALOG["release"]["default"]) == 729
+    assert len(CATALOG["release"]["exact"]) == 656
+    assert len(REQUIRED) == 1385
+    assert {"interval_d4/sparse_sign", "interval_det_sign/d4_inconclusive_lifted", "interval_det_sign/d7_conclusive_lifted"} <= REQUIRED
+    assert "interval_det_sign/d4_conclusive_lifted" not in REQUIRED | DECLARED
+    assert "d5/la_stack_det" in REQUIRED
+    assert not any(name.startswith("public_d5/det_") for name in REQUIRED | DECLARED)
+    assert not any(name.endswith(("/matrix_into_rows", "/vector_into_array")) for name in REQUIRED | DECLARED)
     assert not any("/nalgebra_" in name or "/faer_" in name for name in REQUIRED)
 
 
@@ -116,7 +133,8 @@ def test_configured_inventory_includes_public_workloads_without_peers() -> None:
     [
         "d3/la_stack_norm2_sq",
         "public_d4/interval_det",
-        "public_d5/det_with_bound_unsupported",
+        "public_d4/det_with_bound",
+        "interval_d4/sparse_sign",
         "exact_d3/det_direct_with_errbound",
         "canonical_conversion_dyadic_d3/strict_array",
         "column_basis/8x14/near_dependent",

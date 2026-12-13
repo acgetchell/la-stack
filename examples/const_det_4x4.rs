@@ -23,10 +23,35 @@ const DET: Result<Option<f64>, LaError> = match MAT {
     Err(err) => Err(err),
 };
 
-fn main() -> Result<(), LaError> {
+#[derive(Debug, PartialEq)]
+enum ExampleError {
+    LinearAlgebra(LaError),
+    MissingDirectDeterminant,
+    DeterminantMismatch { expected: f64, actual: f64 },
+}
+
+impl From<LaError> for ExampleError {
+    fn from(error: LaError) -> Self {
+        Self::LinearAlgebra(error)
+    }
+}
+
+fn checked_determinant(result: Result<Option<f64>, LaError>) -> Result<f64, ExampleError> {
+    // Integer cofactor expansion gives 72. All intermediates are exactly representable.
+    const EXPECTED: f64 = 72.0;
+    let actual = result?.ok_or(ExampleError::MissingDirectDeterminant)?;
+    if actual.to_bits() != EXPECTED.to_bits() {
+        return Err(ExampleError::DeterminantMismatch {
+            expected: EXPECTED,
+            actual,
+        });
+    }
+    Ok(actual)
+}
+
+fn main() -> Result<(), ExampleError> {
     let mat = MAT?;
-    // Integer cofactor expansion gives 72, without runtime factorization.
-    assert_eq!(DET?, Some(72.0));
+    let det = checked_determinant(DET)?;
 
     println!("4×4 matrix:");
     for row in mat.as_rows() {
@@ -40,10 +65,28 @@ fn main() -> Result<(), LaError> {
         println!("]");
     }
     println!();
-    match DET? {
-        Some(det) => println!("det (computed at compile time) = {det}"),
-        None => println!("det_direct is only available for D <= 4"),
-    }
+    println!("det (computed at compile time) = {det}");
 
     Ok(())
+}
+
+#[test]
+fn determinant_failures_remain_distinct() {
+    let overflow = LaError::non_finite_computation_scalar(ArithmeticOperation::Determinant);
+    assert_eq!(
+        checked_determinant(Err(overflow)),
+        Err(ExampleError::LinearAlgebra(overflow))
+    );
+    assert_eq!(
+        checked_determinant(Ok(None)),
+        Err(ExampleError::MissingDirectDeterminant)
+    );
+    let actual = 72.0_f64.next_up();
+    assert_eq!(
+        checked_determinant(Ok(Some(actual))),
+        Err(ExampleError::DeterminantMismatch {
+            expected: 72.0,
+            actual,
+        })
+    );
 }

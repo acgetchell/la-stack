@@ -493,37 +493,27 @@ mod tests {
         assert_eq!(permutation, RowPermutation::identity());
     }
 
+    /// Swapping the first two basis vectors forces a pivot in column zero.
+    fn pivoting_lu<const D: usize>() -> Lu<D> {
+        let mut rows = Matrix::<D>::identity().into_rows();
+        rows.swap(0, 1);
+        let a = Matrix::try_from_rows(black_box(rows)).unwrap();
+        let lu_fn: fn(Matrix<D>, Tolerance) -> Result<Lu<D>, LaError> = black_box(Matrix::lu);
+        lu_fn(a, DEFAULT_SINGULAR_TOL).unwrap()
+    }
+
     macro_rules! gen_pivoting_solve_and_det_tests {
         ($d:literal) => {
             paste! {
                 #[test]
                 fn [<lu_solve_pivoting_ $d d>]() {
-                    // Public API path under test:
-                    // Matrix::lu (pub) -> Lu::solve (pub).
+                    let lu = pivoting_lu::<$d>();
 
-                    // Permutation matrix that swaps the first two basis vectors.
-                    // This forces pivoting in column 0 for any D >= 2.
-                    let mut rows = [[0.0f64; $d]; $d];
-                    for i in 0..$d {
-                        rows[i][i] = 1.0;
+                    // Distinct entries make the expected swap observable.
+                    let mut b_arr = [0.0; $d];
+                    for (entry, value) in b_arr.iter_mut().zip(1..) {
+                        *entry = f64::from(value);
                     }
-                    rows.swap(0, 1);
-
-                    let a = Matrix::<$d>::try_from_rows(black_box(rows)).unwrap();
-                    let lu_fn: fn(Matrix<$d>, Tolerance) -> Result<Lu<$d>, LaError> =
-                        black_box(Matrix::<$d>::lu);
-                    let lu = lu_fn(a, DEFAULT_SINGULAR_TOL).unwrap();
-
-                    // Pick a simple RHS with unique entries, so the expected swap is obvious.
-                    let b_arr = {
-                        let mut arr = [0.0f64; $d];
-                        let mut val = 1.0f64;
-                        for dst in arr.iter_mut() {
-                            *dst = val;
-                            val += 1.0;
-                        }
-                        arr
-                    };
                     let mut expected = b_arr;
                     expected.swap(0, 1);
                     let b = Vector::<$d>::new(black_box(b_arr));
@@ -539,20 +529,7 @@ mod tests {
 
                 #[test]
                 fn [<lu_det_pivoting_ $d d>]() {
-                    // Public API path under test:
-                    // Matrix::lu (pub) -> Lu::det (pub).
-
-                    // Permutation matrix that swaps the first two basis vectors.
-                    let mut rows = [[0.0f64; $d]; $d];
-                    for i in 0..$d {
-                        rows[i][i] = 1.0;
-                    }
-                    rows.swap(0, 1);
-
-                    let a = Matrix::<$d>::try_from_rows(black_box(rows)).unwrap();
-                    let lu_fn: fn(Matrix<$d>, Tolerance) -> Result<Lu<$d>, LaError> =
-                        black_box(Matrix::<$d>::lu);
-                    let lu = lu_fn(a, DEFAULT_SINGULAR_TOL).unwrap();
+                    let lu = pivoting_lu::<$d>();
 
                     // Row swap ⇒ determinant sign flip.
                     let det_fn: fn(&Lu<$d>) -> Result<f64, LaError> =
@@ -787,7 +764,7 @@ mod tests {
 
     #[test]
     fn solve_non_finite_back_substitution_overflow() {
-        // Make x[1] overflow during back substitution, then ensure it is detected on the next row.
+        // Row 1 has a finite sum, but division by the tiny diagonal overflows.
         let a = Matrix::<2>::try_from_rows([[1.0, 1.0], [0.0, 2.0e-12]]).unwrap();
         let lu = a.lu(DEFAULT_SINGULAR_TOL).unwrap();
 
@@ -801,12 +778,7 @@ mod tests {
 
     #[test]
     fn solve_non_finite_back_substitution_sum_overflow() {
-        // Upper-triangular U with a very large off-diagonal in row 1 and a
-        // very large x[2] produced by the RHS.  The back-substitution
-        // accumulator `sum = (-row[j]).mul_add(x[j], sum)` overflows while
-        // reducing row 1, so the failure is detected via the `!sum.is_finite()`
-        // branch of the combined diag/sum check (distinct from the
-        // `q = sum / diag` overflow path covered above).
+        // The large off-diagonal times x[2] overflows the row 1 sum before division.
         let a = Matrix::<3>::try_from_rows([[1.0, 0.0, 0.0], [0.0, 1.0, 1.0e200], [0.0, 0.0, 1.0]])
             .unwrap();
         let lu = a.lu(DEFAULT_SINGULAR_TOL).unwrap();

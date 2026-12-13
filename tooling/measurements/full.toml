@@ -18,7 +18,7 @@ order = "sequential"
 
 [[suites]]
 name = "core-default"
-contract = "la-stack-core-default-v1"
+contract = "la-stack-core-default-v2"
 nominal-seconds-per-case = 8
 
 [suites.measurement]
@@ -75,7 +75,7 @@ workloads = [ "benches/**/*.rs" ]
 [suites.measurement.context]
 phase-driver = "just-v1"
 suite = "core-default"
-scope = "public-release-and-paired-lu-peers-v4"
+scope = "public-release-and-paired-lu-peers-v5"
 repository = "acgetchell/la-stack"
 acquisition-owner = "local"
 
@@ -500,7 +500,6 @@ required = [
     "interval_d7/lifted_assembly",
     "interval_d7/lifted_assembly_and_sign",
     "interval_d7/sparse_sign",
-    "interval_det_sign/d4_conclusive_lifted",
     "interval_det_sign/d4_inconclusive_lifted",
     "interval_det_sign/d7_conclusive_lifted",
     "interval_scalar/cancellation/add",
@@ -718,8 +717,6 @@ required = [
     "public_d4/vector_access",
     "public_d4/vector_new",
     "public_d4/vector_zero",
-    "public_d5/det_direct_unsupported",
-    "public_d5/det_with_bound_unsupported",
     "public_d5/first_asymmetry",
     "public_d5/interval_det",
     "public_d5/interval_matrix_access",
@@ -1166,7 +1163,6 @@ required = [
     "interval_d7/lifted_assembly",
     "interval_d7/lifted_assembly_and_sign",
     "interval_d7/sparse_sign",
-    "interval_det_sign/d4_conclusive_lifted",
     "interval_det_sign/d4_inconclusive_lifted",
     "interval_det_sign/d7_conclusive_lifted",
     "interval_scalar/cancellation/add",
@@ -1384,8 +1380,6 @@ required = [
     "public_d4/vector_access",
     "public_d4/vector_new",
     "public_d4/vector_zero",
-    "public_d5/det_direct_unsupported",
-    "public_d5/det_with_bound_unsupported",
     "public_d5/first_asymmetry",
     "public_d5/interval_det",
     "public_d5/interval_matrix_access",
@@ -1443,7 +1437,7 @@ exclude = [ "d*/nalgebra_*", "d*/faer_*" ]
 
 [[suites]]
 name = "core-exact"
-contract = "la-stack-core-exact-v1"
+contract = "la-stack-core-exact-v2"
 nominal-seconds-per-case = 8
 
 [suites.measurement]
@@ -1500,7 +1494,7 @@ workloads = [ "benches/**/*.rs" ]
 [suites.measurement.context]
 phase-driver = "just-v1"
 suite = "core-exact"
-scope = "public-release-and-paired-lu-peers-v4"
+scope = "public-release-and-paired-lu-peers-v5"
 repository = "acgetchell/la-stack"
 acquisition-owner = "local"
 
@@ -1744,41 +1738,33 @@ required = [
     "public_exact_d2/matrix_access",
     "public_exact_d2/matrix_from_fn",
     "public_exact_d2/matrix_from_rows",
-    "public_exact_d2/matrix_into_rows",
     "public_exact_d2/matrix_zero",
     "public_exact_d2/vector_access",
     "public_exact_d2/vector_from_fn",
-    "public_exact_d2/vector_into_array",
     "public_exact_d2/vector_new",
     "public_exact_d2/vector_zero",
     "public_exact_d3/matrix_access",
     "public_exact_d3/matrix_from_fn",
     "public_exact_d3/matrix_from_rows",
-    "public_exact_d3/matrix_into_rows",
     "public_exact_d3/matrix_zero",
     "public_exact_d3/vector_access",
     "public_exact_d3/vector_from_fn",
-    "public_exact_d3/vector_into_array",
     "public_exact_d3/vector_new",
     "public_exact_d3/vector_zero",
     "public_exact_d4/matrix_access",
     "public_exact_d4/matrix_from_fn",
     "public_exact_d4/matrix_from_rows",
-    "public_exact_d4/matrix_into_rows",
     "public_exact_d4/matrix_zero",
     "public_exact_d4/vector_access",
     "public_exact_d4/vector_from_fn",
-    "public_exact_d4/vector_into_array",
     "public_exact_d4/vector_new",
     "public_exact_d4/vector_zero",
     "public_exact_d5/matrix_access",
     "public_exact_d5/matrix_from_fn",
     "public_exact_d5/matrix_from_rows",
-    "public_exact_d5/matrix_into_rows",
     "public_exact_d5/matrix_zero",
     "public_exact_d5/vector_access",
     "public_exact_d5/vector_from_fn",
-    "public_exact_d5/vector_into_array",
     "public_exact_d5/vector_new",
     "public_exact_d5/vector_zero",
     "public_exact_scalar/rounded",
@@ -2381,41 +2367,33 @@ required = [
     "public_exact_d2/matrix_access",
     "public_exact_d2/matrix_from_fn",
     "public_exact_d2/matrix_from_rows",
-    "public_exact_d2/matrix_into_rows",
     "public_exact_d2/matrix_zero",
     "public_exact_d2/vector_access",
     "public_exact_d2/vector_from_fn",
-    "public_exact_d2/vector_into_array",
     "public_exact_d2/vector_new",
     "public_exact_d2/vector_zero",
     "public_exact_d3/matrix_access",
     "public_exact_d3/matrix_from_fn",
     "public_exact_d3/matrix_from_rows",
-    "public_exact_d3/matrix_into_rows",
     "public_exact_d3/matrix_zero",
     "public_exact_d3/vector_access",
     "public_exact_d3/vector_from_fn",
-    "public_exact_d3/vector_into_array",
     "public_exact_d3/vector_new",
     "public_exact_d3/vector_zero",
     "public_exact_d4/matrix_access",
     "public_exact_d4/matrix_from_fn",
     "public_exact_d4/matrix_from_rows",
-    "public_exact_d4/matrix_into_rows",
     "public_exact_d4/matrix_zero",
     "public_exact_d4/vector_access",
     "public_exact_d4/vector_from_fn",
-    "public_exact_d4/vector_into_array",
     "public_exact_d4/vector_new",
     "public_exact_d4/vector_zero",
     "public_exact_d5/matrix_access",
     "public_exact_d5/matrix_from_fn",
     "public_exact_d5/matrix_from_rows",
-    "public_exact_d5/matrix_into_rows",
     "public_exact_d5/matrix_zero",
     "public_exact_d5/vector_access",
     "public_exact_d5/vector_from_fn",
-    "public_exact_d5/vector_into_array",
     "public_exact_d5/vector_new",
     "public_exact_d5/vector_zero",
     "public_exact_scalar/rounded",
@@ -2867,7 +2845,7 @@ workloads = [ "benches/**/*.rs" ]
 [suites.measurement.context]
 phase-driver = "just-v1"
 suite = "lu-solve"
-scope = "public-release-and-paired-lu-peers-v4"
+scope = "public-release-and-paired-lu-peers-v5"
 repository = "acgetchell/la-stack"
 acquisition-owner = "local"
 
@@ -3100,7 +3078,7 @@ workloads = [ "benches/**/*.rs" ]
 [suites.measurement.context]
 phase-driver = "just-v1"
 suite = "column-basis"
-scope = "public-release-and-paired-lu-peers-v4"
+scope = "public-release-and-paired-lu-peers-v5"
 repository = "acgetchell/la-stack"
 acquisition-owner = "local"
 
@@ -3367,7 +3345,7 @@ workloads = [ "benches/**/*.rs" ]
 [suites.measurement.context]
 phase-driver = "just-v1"
 suite = "interval-solve"
-scope = "public-release-and-paired-lu-peers-v4"
+scope = "public-release-and-paired-lu-peers-v5"
 repository = "acgetchell/la-stack"
 acquisition-owner = "local"
 
@@ -3594,7 +3572,7 @@ workloads = [ "benches/**/*.rs" ]
 [suites.measurement.context]
 phase-driver = "just-v1"
 suite = "polynomial"
-scope = "public-release-and-paired-lu-peers-v4"
+scope = "public-release-and-paired-lu-peers-v5"
 repository = "acgetchell/la-stack"
 acquisition-owner = "local"
 
@@ -3749,7 +3727,7 @@ workloads = [ "benches/**/*.rs" ]
 [suites.measurement.context]
 phase-driver = "just-v1"
 suite = "rational-dot"
-scope = "public-release-and-paired-lu-peers-v4"
+scope = "public-release-and-paired-lu-peers-v5"
 repository = "acgetchell/la-stack"
 acquisition-owner = "local"
 

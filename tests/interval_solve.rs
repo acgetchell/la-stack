@@ -211,6 +211,8 @@ fn solve_extreme_scale_and_typed_range_failures() {
     for (matrix, rhs) in [
         ([[0.5, 0.0], [0.0, 1.0]], [f64::MAX, 0.0]),
         ([[1.0, f64::MAX], [1.0, -f64::MAX]], [0.0, 0.0]),
+        // Only the right-hand side overflows during forward elimination.
+        ([[1.0, 0.0], [-1.0, 1.0]], [f64::MAX, f64::MAX]),
         ([[1.0, f64::MAX], [0.0, 1.0]], [0.0, 2.0]),
     ] {
         let matrix = IntervalMatrix::try_from_point_rows(matrix).unwrap();
@@ -223,6 +225,21 @@ fn solve_extreme_scale_and_typed_range_failures() {
         );
         assert_eq!(matrix, before);
     }
+}
+
+#[test]
+fn elimination_factor_can_exceed_range_even_with_a_zero_free_pivot() -> Result<(), LaError> {
+    // The wide interval contains zero, so only the first row can pivot.
+    // Dividing either endpoint by 1/2 exceeds the finite range.
+    let wide = Interval::try_new(-f64::MAX, f64::MAX)?;
+    let matrix = IntervalMatrix::from_rows([[point(0.5), Interval::ZERO], [wide, Interval::ONE]]);
+    assert_eq!(
+        matrix.solve(&[point(0.25), Interval::ZERO]),
+        Err(LaError::interval_range_exhausted(
+            ArithmeticOperation::IntervalSolve
+        ))
+    );
+    Ok(())
 }
 
 #[test]

@@ -1056,8 +1056,7 @@ const EPS: f64 = f64::EPSILON; // 2^-52
 /// multiplier that turns the matrix's absolute Leibniz sum into a conservative
 /// bound on floating-point roundoff in the closed-form 2×2 determinant formula.
 ///
-/// For a 2×2 matrix `A = [[a, b], [c, d]]` whose closed-form determinant
-/// intermediates do not undergo gradual underflow,
+/// For a 2×2 matrix `A = [[a, b], [c, d]]` under the range conditions below,
 ///
 /// ```text
 /// |A.det_direct() - det_exact(A)|  ≤  ERR_COEFF_2 · (|a·d| + |b·c|)
@@ -1075,6 +1074,16 @@ const EPS: f64 = f64::EPSILON; // 2^-52
 /// Prefer [`Matrix::det_direct_with_errbound`] for the estimate and bound.
 /// The [adaptive guide](guide::adaptive) shows how to certify a nonzero sign
 /// without applying the coefficient manually.
+///
+/// # Custom filters
+///
+/// Check the range of **every operation** in the determinant, the absolute
+/// Leibniz sum (permanent), and the final coefficient multiplication.
+/// The analysis assumes finite normal results or proven exact zeros.
+/// A rounded zero alone cannot rule out underflow. A cofactor in the
+/// permanent can underflow even when the diagonal determinant stays normal.
+/// If those conditions or the stated rounding depths cannot be established,
+/// treat the filter as inconclusive. Use the paired API or an exact fallback.
 ///
 /// # Examples
 /// ```
@@ -1100,8 +1109,8 @@ pub const ERR_COEFF_2: f64 = (16.0 * EPS).mul_add(EPS, 3.0 * EPS);
 /// multiplier that turns the matrix's absolute Leibniz sum into a conservative
 /// bound on floating-point roundoff in the closed-form 3×3 determinant formula.
 ///
-/// For a 3×3 matrix `A` whose closed-form determinant intermediates do not
-/// undergo gradual underflow,
+/// For a 3×3 matrix `A` under the [custom filter conditions](ERR_COEFF_2#custom-filters)
+/// on the determinant, permanent and final bound multiplication,
 ///
 /// ```text
 /// |A.det_direct() - det_exact(A)|  ≤  ERR_COEFF_3 · p(|A|)
@@ -1112,8 +1121,9 @@ pub const ERR_COEFF_2: f64 = (16.0 * EPS).mul_add(EPS, 3.0 * EPS);
 /// products in each 2×2 minor and add all three outer terms.
 /// For example, duplicate positive rows give a zero exact determinant
 /// and a strictly positive permanent.
-/// `det_direct` for D=3 uses three 2×2 FMA minors combined by a nested
-/// FMA. The determinant and permanent each have at most five rounding events
+/// For triangular matrices, `det_direct` uses a scaled diagonal product
+/// and the permanent reduces to its absolute magnitude. Otherwise it uses
+/// three 2×2 FMA minors combined by a nested FMA. The determinant and permanent each have at most five rounding events
 /// per monomial; `8·EPS + 64·EPS²` also covers rounding the permanent and final
 /// bound product. See [`ERR_COEFF_2`] for the derivation link and
 /// the [analysis framework](https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#absolute-error-bound-for-closed-form-determinants)
@@ -1147,15 +1157,17 @@ pub const ERR_COEFF_3: f64 = (64.0 * EPS).mul_add(EPS, 8.0 * EPS);
 /// multiplier that turns the matrix's absolute Leibniz sum into a conservative
 /// bound on floating-point roundoff in the closed-form 4×4 determinant formula.
 ///
-/// For a 4×4 matrix `A` whose closed-form determinant intermediates do not
-/// undergo gradual underflow,
+/// For a 4×4 matrix `A` under the [custom filter conditions](ERR_COEFF_2#custom-filters)
+/// on the determinant, permanent and final bound multiplication,
 ///
 /// ```text
 /// |A.det_direct() - det_exact(A)|  ≤  ERR_COEFF_4 · p(|A|)
 /// ```
 ///
-/// where `p(|A|)` is the absolute Leibniz sum. `det_direct` for D=4
-/// evaluates four nested 3×3 cofactors, sharing their six 2×2 minors when
+/// where `p(|A|)` is the absolute Leibniz sum. For triangular matrices,
+/// `det_direct` uses a scaled diagonal product and the permanent reduces
+/// to its absolute magnitude. Otherwise the determinant uses four nested
+/// 3×3 cofactors, sharing their six 2×2 minors when
 /// every coefficient in the first two rows is non-zero, and reduces them with
 /// an FMA row combination. Dense and sparse trees each have at most nine
 /// rounding events per monomial, as does the permanent tree. The coefficient

@@ -1,7 +1,6 @@
 """Installed preparation saves independent assertions and rejects stale inputs."""
 
 import os
-import shlex
 import stat
 import subprocess
 from collections import ChainMap
@@ -30,8 +29,6 @@ def consumer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (root / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.5.4"\n', encoding="utf-8")
     (root / ".gitignore").write_bytes(b"/target/\n")
     copy_repo_files(root, "tooling/measurements/full.toml", "tooling/performance-release.toml")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "absent-gitconfig"))
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     fixture_git(root, "init", "--quiet")
     for tag in ("v0.5.1", "v0.5.2", "v0.5.3", "head"):
         release = "0.5.4" if tag == "head" else tag.removeprefix("v")
@@ -196,7 +193,7 @@ def test_release_prepares_before_measurement_and_readme_remains_separate() -> No
     measurement = dry_run(ROOT, "performance-release").stderr
     assert measurement.count("performance prepare tooling/performance-release.toml --fetch-tags --allow-git-mutations") == 1
     assert measurement.count("--release-intent") == 2
-    assert measurement.count("research-repo-tools performance release") == 1
+    assert measurement.count("research-repo-tools performance release tooling/performance-release.toml --release-intent") == 1
     assert measurement.index("performance prepare") < measurement.index("research-repo-tools performance release")
     assert "performance readme" not in measurement
     assert "--progress 'human' --progress-cadence '300'" in measurement
@@ -224,8 +221,10 @@ def test_release_recipe_stops_on_failure_without_publishing_readme(tmp_path: Pat
     launcher.write_text(
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
-        'printf "%s\\n" "$*" >> "$PERFORMANCE_COMMAND_LOG"\n'
-        'if [[ " $* " == *" performance $PERFORMANCE_FAIL_PHASE "* ]]; then\n'
+        'printf "%s\\0" "$@" >> "$PERFORMANCE_COMMAND_LOG"\n'
+        'printf "\\0" >> "$PERFORMANCE_COMMAND_LOG"\n'
+        'while (( $# )) && [[ "$1" != performance ]]; do shift; done\n'
+        'if [[ "$2" == "$PERFORMANCE_FAIL_PHASE" ]]; then\n'
         '    printf "fixture %s failure\\n" "$PERFORMANCE_FAIL_PHASE" >&2\n'
         "    exit 7\n"
         "fi\n",
@@ -236,7 +235,18 @@ def test_release_recipe_stops_on_failure_without_publishing_readme(tmp_path: Pat
     log = root / "commands.log"
     result = run_command(
         "just",
-        ["--no-deps", "--justfile", str(ROOT / "justfile"), "--working-directory", str(root), "performance-release", "human", "300", "target/checkpoint", mode],
+        [
+            "--no-deps",
+            "--justfile",
+            str(ROOT / "justfile"),
+            "--working-directory",
+            str(root),
+            "performance-release",
+            "human",
+            "300",
+            "target/custom checkpoint",
+            mode,
+        ],
         cwd=root,
         env=ChainMap(
             {
@@ -248,13 +258,26 @@ def test_release_recipe_stops_on_failure_without_publishing_readme(tmp_path: Pat
         ),
         check=False,
     )
-    commands = [shlex.split(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    # All arguments here are nonempty. A second NUL terminates each command.
+    recorded = log.read_bytes().decode("utf-8")
+    assert recorded.endswith("\0\0")
+    commands = [command.split("\0") for command in recorded[:-2].split("\0\0")]
     # Preparation and acquisition must observe the same managed Cargo cache.
     for command in commands:
         assert command[:9] == ["run", "--locked", "--no-sync", "--no-python-downloads", "research-repo-tools", "toolchain", "run", "--", "uv"]
     phases = [command[command.index("performance") + 1 :] for command in commands]
     expected = (
-        [["prepare", "tooling/performance-release.toml", "--fetch-tags", "--allow-git-mutations", "--release-intent", "--checkpoint", "target/checkpoint"]]
+        [
+            [
+                "prepare",
+                "tooling/performance-release.toml",
+                "--fetch-tags",
+                "--allow-git-mutations",
+                "--release-intent",
+                "--checkpoint",
+                "target/custom checkpoint",
+            ]
+        ]
         if mode == "fresh"
         else []
     )
@@ -270,7 +293,7 @@ def test_release_recipe_stops_on_failure_without_publishing_readme(tmp_path: Pat
                 "--progress-cadence",
                 "300",
                 "--checkpoint",
-                "target/checkpoint",
+                "target/custom checkpoint",
             ]
             + (["--resume"] if mode == "resume" else [])
         )

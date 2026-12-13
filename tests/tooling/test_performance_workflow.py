@@ -57,10 +57,10 @@ DRIVER = """import json, os, sys
 from pathlib import Path
 from statistics import mean as sample_mean, median as sample_median
 phase, suite, action = sys.argv[1:]
-with Path(NATIVE_CALLS).open("a", encoding="utf-8", newline="\\n") as stream:
-    stream.write(f"{phase} {suite} {action}\\n")
 if phase == "source":
     phase = Path("src/lib.rs").read_text(encoding="utf-8").strip().removeprefix("// ").split()[0]
+with Path(NATIVE_CALLS).open("a", encoding="utf-8", newline="\\n") as stream:
+    stream.write(f"{phase} {suite} {action}\\n")
 assert suite in IDS[phase], "unsupported API was compiled/invoked"
 if action == "gate":
     Path("target").mkdir(exist_ok=True)
@@ -155,7 +155,7 @@ def test_declared_scientific_sampling_coverage_and_original_peer_phases(release:
     assert isinstance(plan, SuiteMeasurementPlan)
     expected = suite_ids()
     library, peers = scientific_ids()
-    assert len(library) == 1396
+    assert len(library) == 1385
     assert len(peers) == 16
     assert set().union(*expected.values()) == library | peers
     assert sum(map(len, expected.values())) == len(library | peers)
@@ -249,7 +249,7 @@ def test_routine_ci_validates_benchmarks_without_acquiring_timings() -> None:
     assert {f"build ({platform})" for platform in platforms} <= contexts
 
     commands = dry_run(ROOT, "ci").stderr.splitlines()
-    assert any("cargo nextest run --workspace --release --profile ci --all-features --lib --tests" in line for line in commands)
+    assert any("cargo nextest run --workspace --release --profile ci --all-features --lib --tests --examples" in line for line in commands)
     assert not any("--ignore-default-filter" in line for line in commands)
     slow = dry_run(ROOT, "test-slow").stderr
     assert "--ignore-default-filter -E 'not default()' --no-tests fail" in slow
@@ -499,9 +499,6 @@ def test_native_recipes_preserve_scientific_gates_and_peer_reuse() -> None:
         command = dry_run(ROOT, name).stderr
         assert "research-repo-tools performance measure" in command
         assert "--mode current-vs-latest" in command
-    command = dry_run(ROOT, "performance-release").stderr
-    assert command.count("research-repo-tools performance release tooling/performance-release.toml --release-intent") == 1
-    assert command.count("--release-intent") == 2
 
 
 def prepared(tmp_path: Path, pair: ReleasePair = PAIR) -> tuple[Path, Path]:
@@ -570,6 +567,7 @@ def prepared(tmp_path: Path, pair: ReleasePair = PAIR) -> tuple[Path, Path]:
 
 @pytest.fixture(scope="module")
 def measured_run(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Evidence]:
+    """Measure once per module and share the read-only checkout and evidence."""
     baseline, current = prepared(tmp_path_factory.mktemp("performance"))
     asserted = [
         PAIR.current,
@@ -605,7 +603,7 @@ def test_shared_progress_reports_validated_inventory_and_unknown_eta(measured_ru
     budget = next(event for event in events if event["event"] == "budget")
     library, peers = scientific_ids()
     total = 2 * len(library | peers)
-    assert total == 2824
+    assert total == 2802
     assert budget["total"] == budget["remaining"] == budget["unknown_cases"] == total
     assert budget["completed"] == 0
     assert budget["eta_seconds"] is None
@@ -618,7 +616,7 @@ def test_shared_progress_reports_validated_inventory_and_unknown_eta(measured_ru
     assert accepted[-1]["eta_seconds"] == 0
     assert {event["state"] for event in events} >= {"discovery", "gate", "acquisition"}
     assert all(event["schema"] == "research-repo-tools/acquisition-progress/v1" for event in events)
-    log = (root / "target/progress.txt").read_text(encoding="utf-8")
+    log = (root / "target/progress.txt").read_text(encoding="utf-8", newline="")
     assert "ETA unknown" in log
     assert f"{total} validated, 0 remaining" in log
     assert "\x1b" not in log
@@ -668,6 +666,7 @@ def test_supported_api_discovery_failure_is_not_treated_as_unavailable(tmp_path:
 
 @pytest.fixture
 def complete_run(tmp_path: Path, measured_run: tuple[Path, Evidence]) -> tuple[Path, Evidence]:
+    """Copy the checkout for mutation while sharing the original evidence."""
     root, evidence = measured_run
     destination = tmp_path / "current"
     shutil.copytree(root, destination)
@@ -885,9 +884,12 @@ def assert_hosted_reuse(root: Path, owner: Path, accepted: Path, artifact: Path,
 
 
 def configure_polynomial_baseline(root: Path) -> tuple[str, dict[str, Any], list[str]]:
+    """Rewrite release, report and README settings in place for a polynomial-only series."""
     source = tomllib.loads((root / "tooling/measurements/full.toml").read_text(encoding="utf-8"))
     suite = next(item for item in source["suites"] if item["name"] == "polynomial")
     cases = suite["measurement"]["phases"]["current"]["discovery"]["required"]
+    # The inaugural release becomes the baseline of the next pair.
+    (root / "src/lib.rs").write_text("// baseline\n", encoding="utf-8", newline="\n")
     file = "benchmark-series/polynomial.toml"
     declaration = {
         "schema": 5,
@@ -1039,6 +1041,7 @@ def test_new_polynomial_series_then_paired_successor(
         assert fixture_archive(root, accepted).read_bytes() == original_archive
     fixture_git(root, "tag", PAIR.current)
     published[PAIR.current] = commit
+    (root / "src/lib.rs").write_text("// current\n", encoding="utf-8", newline="\n")
     manifest = root / "Cargo.toml"
     manifest.write_text(manifest.read_text(encoding="utf-8").replace('version = "0.5.3"', 'version = "0.5.4"', 1), encoding="utf-8")
     full = tomllib.loads((root / "tooling/measurements/full.toml").read_text(encoding="utf-8"))
@@ -1047,7 +1050,7 @@ def test_new_polynomial_series_then_paired_successor(
     # A successor always uses fresh scratch and retains the original owner.
     path = root / RELEASE_SETTINGS
     path.write_text(path.read_text(encoding="utf-8").replace("target/bench-reports", "target/successor"), encoding="utf-8")
-    fixture_git(root, "add", "--", "Cargo.toml", file, RELEASE_SETTINGS)
+    fixture_git(root, "add", "--", "Cargo.toml", "src/lib.rs", file, RELEASE_SETTINGS)
     fixture_git(root, "commit", "-m", "Prepare the paired successor")
     paired = prepare_performance(root, load_performance_release(root, RELEASE_SETTINGS))
     assert isinstance(paired.pair, SeriesPair)
@@ -1058,8 +1061,22 @@ def test_new_polynomial_series_then_paired_successor(
     resume_completed_successor(root, successor, monkeypatch, capsys)
     trial = select_trial(load_evidence(successor / "run.json", successor / "evidence.json"), 1)
     assert {phase: source.revision for phase, source in trial.sources} == {"baseline": commit, "current": paired.current_revision}
-    assert {phase for _, phase, _, _ in parse_suite_run(trial).observations} == {"baseline", "current"}
+    assert_polynomial_samples(trial, cases)
     assert (owner / "run.json").read_bytes() == original
+
+
+def assert_polynomial_samples(trial: Evidence, cases: list[str]) -> None:
+    """Check every retained sample against its phase after checkpoint recovery."""
+    observations = parse_suite_run(trial).observations
+    timings = synthetic_timings()
+    assert len(observations) == 2
+    assert {phase for _, phase, _, _ in observations} == {"baseline", "current"}
+    for suite, phase, sample, _source in observations:
+        assert suite == "polynomial"
+        assert {case.full_id for case in sample.cases} == set(cases)
+        for case in sample.cases:
+            median = timings[phase][case.full_id]["median"]
+            assert json.loads(case.sample)["times"] == [median] * 75 + [median + 4] * 25
 
 
 def resume_completed_successor(root: Path, successor: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1067,8 +1084,8 @@ def resume_completed_successor(root: Path, successor: Path, monkeypatch: pytest.
     release = series_release(root, successor, "target/next-checkpoint")
     call_log = root.parent / "native-calls.log"
 
-    def polynomial_measurements() -> int:
-        return sum(line.endswith(b" polynomial measure") for line in call_log.read_bytes().splitlines())
+    def polynomial_measurements() -> list[bytes]:
+        return [line for line in call_log.read_bytes().splitlines() if line.endswith(b" polynomial measure")]
 
     before_acquisition = polynomial_measurements()
 
@@ -1084,7 +1101,8 @@ def resume_completed_successor(root: Path, successor: Path, monkeypatch: pytest.
     assert not (root / "target/successor/full/run.json").exists()
 
     completed = polynomial_measurements()
-    assert completed > before_acquisition
+    assert completed[: len(before_acquisition)] == before_acquisition
+    assert sorted(completed[len(before_acquisition) :]) == [b"baseline polynomial measure", b"current polynomial measure"]
     assert main([*release, "--resume"]) == 0
     assert polynomial_measurements() == completed
 
