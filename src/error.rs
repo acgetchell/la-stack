@@ -422,9 +422,10 @@ pub enum SingularityReason {
 
 /// Reason an exact result cannot satisfy an exact-to-`f64` conversion contract.
 ///
-/// `RequiresRounding` is recoverable when the caller is willing to opt into a
-/// rounded exact-to-`f64` API. `NotFinite` means no finite `f64` can represent
-/// the result even after rounding.
+/// [`Self::RequiresRounding`] means the rejected value rounds to a finite
+/// `f64`. For vectors, conversion stops at the first failing component.
+/// Retrying with rounding can still return [`Self::NotFinite`] if a later
+/// component overflows.
 ///
 /// # Examples
 /// ```
@@ -664,8 +665,10 @@ pub enum LaError {
 }
 
 impl LaError {
-    /// Construct a [`LaError::Singular`] error proving that the pivot at
-    /// `pivot_col` is exactly zero.
+    /// Record [`SingularityReason::Exact`] in a [`LaError::Singular`] error.
+    ///
+    /// The caller must establish that no nonzero pivot remains in column
+    /// `pivot_col`. This constructor performs no pivot check.
     #[inline]
     #[must_use]
     pub const fn singular_exact(pivot_col: usize) -> Self {

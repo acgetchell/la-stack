@@ -138,9 +138,11 @@ a matching Python 3.15 wheel.
 ### Numerical logging false positives
 
 CodeQL's `rust/cleartext-logging` query uses name-based heuristics to identify
-potentially sensitive data. Here, `Matrix::certified_error_bound` and the
-benchmark helper's `certified_bound` refer to numerical rounding-error bounds.
-They contain no credentials, cryptographic certificates, or personal information.
+potentially sensitive data. Earlier alerts referred to `Matrix::certified_error_bound`
+and the benchmark variable `certified_bound`. The current determinant benchmarks
+read the same kind of numerical quantity through
+`DeterminantWithErrorBound::absolute_error_bound()`. This bound measures
+rounding error and contains no credentials or personal information.
 
 Assertion and panic diagnostics for deterministic numerical fixtures can
 therefore produce false positives. Keep the query enabled and preserve

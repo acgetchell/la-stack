@@ -75,15 +75,55 @@ for that operation before retrying it.
 ## Recover metadata and notes
 
 If `release/$TAG` is absent, [create the release branch](RELEASING.md#12-create-the-release-branch). If it already exists, confirm it belongs to this release.
+After a maintenance merge, [bring the existing release branch up to date](#resume-after-a-maintenance-merge) before continuing.
 On the intended branch, resume at [update the metadata](RELEASING.md#13-update-the-release-metadata) or, once the versions agree,
 [generate the notes](RELEASING.md#14-generate-the-release-notes).
 
 After a partial edit, inspect the working tree and staged diff. Restore a backup or repeat preparation after reconciling the edits. For offline metadata
 preparation, pass the independently confirmed stable tag to `just update-version "$TAG" --previous-release "$PREVIOUS_TAG"`. To deliberately change the
 citation date, use `just update-version "$TAG" --date YYYY-MM-DD`. If the metadata is ready, rerun `just changelog-release "$TAG"` from the prepared branch.
-If generation reports conflicting archived notes, preview RRT’s changelog rebuild and review the historical changes before applying them.
+Once the metadata and generated notes agree, continue with the [release checks](RELEASING.md#15-build-the-dependency-receipts).
 
-Resume with the [release checks](RELEASING.md#15-build-the-dependency-receipts) once the metadata and generated notes agree.
+### Resolve a conflict with archived notes
+
+If generation reports a conflicting retained release, compare the archived entry with the original commits.
+Before leaving the release branch, back up all prepared changes, including staged and untracked files. Verify the backup and leave the working tree clean.
+For a renderer change, preview the rebuild on a clean maintenance branch off `main` with full Git history and all tags available.
+Leave off `--tag` so the preview keeps pending changes under `Unreleased`.
+
+```bash
+just tools-run -- research-repo-tools changelog rebuild
+```
+
+Review every affected release, including dates, links and any removed text. If published wording must stay unchanged, follow
+[RRT's published-history instructions][rrt-notes] and skip the rebuild. To adopt the new formatting, apply the reviewed rebuild with the same inputs.
+
+```bash
+just tools-run -- research-repo-tools changelog rebuild --apply
+just tools-run -- research-repo-tools changelog rebuild
+just changelog-check
+just changelog-preview
+```
+
+Before committing a rebuild, confirm that the second preview shows no diff and ordinary generation succeeds.
+The maintenance commit itself will appear under `Unreleased` in the next preview.
+
+### Resume after a maintenance merge
+
+If benchmark acquisition has started, follow [candidate correction](#correct-the-candidate-after-acquisition) before changing the checkout.
+Otherwise, confirm that any prepared work is backed up and the working tree is clean before switching branches.
+
+[Prepare the environment](RELEASING.md#11-prepare-the-environment) on current `main` and confirm it contains the maintenance PR's merge commit.
+If `release/$TAG` is absent, [create it from main](RELEASING.md#12-create-the-release-branch). For an existing release branch, try a fast-forward first.
+
+```bash
+git switch "release/$TAG" && git merge --ff-only main
+```
+
+If the branches have diverged, review the release-only commits and merge `main` into the release branch, resolving any conflicts before continuing.
+On `release/$TAG`, verify that `git --no-pager merge-base --is-ancestor main HEAD` succeeds. Reconcile the saved edits with the updated files.
+Keep the rebuilt changelogs and reviewed dependency updates. [Update the metadata](RELEASING.md#13-update-the-release-metadata) if needed,
+then [regenerate the notes](RELEASING.md#14-generate-the-release-notes).
 
 ## Recover the release checks
 
@@ -476,3 +516,4 @@ Native CI and successful approved publication remain separate rollout evidence.
 Once the registration and environment are correct, [dispatch the crates.io workflow](RELEASING.md#215-dispatch-the-cratesio-workflow).
 
 [draft-recovery]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/docs/PREPARING_DRAFTS.md#retry-and-recovery
+[rrt-notes]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/docs/GENERATING_CHANGELOGS.md#preserving-published-notes-when-changing-renderers

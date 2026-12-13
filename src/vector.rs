@@ -565,8 +565,9 @@ impl<const D: usize> Vector<D> {
     /// ```
     ///
     /// # Errors
-    /// Returns [`LaError::NonFinite`] when the accumulated dot product overflows
-    /// to NaN or infinity.
+    /// Returns [`LaError::NonFinite`] if the accumulator becomes non-finite.
+    /// The error identifies [`ArithmeticOperation::VectorDotProduct`] and
+    /// records the first failing coordinate index in [`crate::NonFiniteLocation::Step`].
     #[inline]
     pub const fn dot(&self, other: &Self) -> Result<f64, LaError> {
         self.dot_with_operation(other, ArithmeticOperation::VectorDotProduct)
@@ -803,8 +804,9 @@ impl<const D: usize> Vector<D> {
     /// ```
     ///
     /// # Errors
-    /// Returns [`LaError::NonFinite`] when the accumulated norm overflows to NaN
-    /// or infinity.
+    /// Returns [`LaError::NonFinite`] if the accumulator becomes non-finite.
+    /// The error identifies [`ArithmeticOperation::VectorSquaredNorm`] and
+    /// records the first failing coordinate index in [`crate::NonFiniteLocation::Step`].
     #[inline]
     pub const fn norm_squared(&self) -> Result<f64, LaError> {
         self.dot_with_operation(self, ArithmeticOperation::VectorSquaredNorm)

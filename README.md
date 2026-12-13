@@ -112,7 +112,9 @@ values and sparse polynomials use heap allocation.
 
 ## 🚀 Quickstart
 
-The minimum supported Rust version (MSRV) is 1.100.1.
+This checkout requires Rust 1.100.1 or newer. The installation examples and
+[API reference][api-reference] target the latest published release. On
+`main`, see the [changelog][changelog] for changes since that release.
 
 Add this to your `Cargo.toml`:
 
@@ -152,6 +154,10 @@ provide a certified solution error bound.
 
 ### Feature flags
 
+The default build gains `DeterminantSign`, `certified_nonzero_sign()`, and
+`certified_greater_than()` in 0.6. In 0.5.x, `DeterminantSign` requires
+`exact` and the two comparison methods are unavailable.
+
 - `bench`: repository-development gate used only by benchmark targets and
   benchmark-input tests; application crates should not enable it
 - `default`: no runtime dependencies. Includes `DeterminantSign`, certified
@@ -178,6 +184,7 @@ cargo run --locked --example solve_5x5
 ```
 
 [contributor-setup]: https://github.com/acgetchell/la-stack/blob/main/CONTRIBUTING.md#getting-started
+[changelog]: https://github.com/acgetchell/la-stack/blob/main/CHANGELOG.md
 
 ## 🔢 Scalar and bounded-value types
 
@@ -211,8 +218,8 @@ cases better served by broader linear-algebra libraries.
 ## 🧩 API at a glance
 
 Import [`la_stack::prelude::*`][api-prelude] for common types, functions, and
-traits. The [API reference][api-reference] lists the complete public surface,
-and the [worked examples][api-guide] show how to combine operations.
+traits. The [worked examples][api-guide] show how to combine operations.
+To browse the API for this checkout, run `cargo doc --locked --no-deps --features exact --open`.
 
 | Capability | Main entry points |
 |---|---|
@@ -441,7 +448,7 @@ for the algorithms, validity boundaries, and supporting references.
 - ✅ Overflow- and underflow-safe Euclidean vector norms (`norm`)
 - ✅ `unsafe` forbidden
 
-See [CHANGELOG.md](https://github.com/acgetchell/la-stack/blob/main/CHANGELOG.md)
+See [CHANGELOG.md][changelog]
 for release history and
 [docs/roadmap.md](https://github.com/acgetchell/la-stack/blob/main/docs/roadmap.md)
 for current release planning.
@@ -468,7 +475,7 @@ for current release planning.
 - [Benchmarking](https://github.com/acgetchell/la-stack/blob/main/docs/BENCHMARKING.md) — benchmark suites, comparison workflows, and measurement methodology.
 - [Coverage](https://github.com/acgetchell/la-stack/blob/main/docs/MEASURING_COVERAGE.md) — local and CI coverage commands and report locations.
 - [Mathematical basis](https://github.com/acgetchell/la-stack/blob/main/docs/mathematical_basis.md) — algorithms, numerical guarantees, and limitations.
-- [Performance reports](https://github.com/acgetchell/la-stack/blob/main/docs/performance.md) — release-to-release measurement results and provenance.
+- [Performance reports](https://github.com/acgetchell/la-stack/blob/main/docs/performance.md) — release timings, confidence intervals, and measurement provenance.
 - [Releasing](https://github.com/acgetchell/la-stack/blob/main/docs/RELEASING.md) — release preparation, validation, and publication.
 - [Roadmap](https://github.com/acgetchell/la-stack/blob/main/docs/roadmap.md) — release planning, future directions, and non-goals.
 - [Validation records](https://github.com/acgetchell/la-stack/blob/main/docs/validation/README.md) — numerical contracts, evidence, and decisions.
