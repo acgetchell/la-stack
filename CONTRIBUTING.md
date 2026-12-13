@@ -411,17 +411,27 @@ summary covering:
 - **Performance:** comparable before-and-after measurements for
   performance-sensitive work, or why measurement is not applicable.
 
-Use the same machine, toolchain, features, inputs, and benchmark configuration
-for before-and-after measurements. If the latest release predates v0.6.0 or
-cannot run the current harness, take a snapshot of the
-[current benchmark suite](docs/BENCHMARKING.md#benchmark-suites).
+For performance-sensitive changes, [save a local baseline](docs/BENCHMARKING.md#iterate-against-a-local-saved-baseline)
+**before editing**. Run the same suite after the change with the same machine,
+toolchain, features, inputs, and benchmark configuration. This example
+compares the `vs_linalg` suite without building a previous release.
+
+```bash
+just bench-save-baseline before vs_linalg
+# Make the change, then rerun the same suite.
+just bench-vs-linalg
+just bench-compare before
+```
+
+For a standalone snapshot of the [current default-feature benchmarks](docs/BENCHMARKING.md#benchmark-suites),
+use the following command. A snapshot alone cannot establish a speedup or regression.
 
 ```bash
 just bench
 ```
 
-When the latest release is v0.6.0 or newer and supports the same harness,
-you can compare it directly with the working tree.
+Use the optional release comparison only when the latest release is v0.6.0
+or newer and supports the same harness.
 
 ```bash
 just performance-local
