@@ -1,17 +1,17 @@
 # la-stack
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.18158926.svg)](https://doi.org/10.5281/zenodo.18158926)
-[![Crates.io](https://badgen.net/crates/v/la-stack)](https://crates.io/crates/la-stack)
-[![Downloads](https://badgen.net/crates/d/la-stack)](https://crates.io/crates/la-stack)
-[![License](https://badgen.net/github/license/acgetchell/la-stack)](https://github.com/acgetchell/la-stack/blob/main/LICENSE)
-[![Docs.rs](https://docs.rs/la-stack/badge.svg)](https://docs.rs/la-stack)<br>
+[![Crates.io][crates-badge]][crates-page]
+[![Downloads][downloads-badge]][crates-page]
+[![License][license-badge]][license-file]
+[![Docs.rs][docs-badge]][docs-page]
 [![CI][ci-badge]][ci-workflow]
+[![codecov][codecov-badge]][codecov-report]
 [![Clippy][clippy-badge]][clippy-workflow]
-[![codecov](https://codecov.io/gh/acgetchell/la-stack/graph/badge.svg?token=4eKXa5QjuZ)](https://codecov.io/gh/acgetchell/la-stack)<br>
 [![CodeQL][codeql-badge]][codeql-workflow]
+[![Repository Rule SARIF][semgrep-badge]][semgrep-workflow]
 [![Audit dependencies][audit-badge]][audit-workflow]
 [![zizmor][zizmor-badge]][zizmor-workflow]
-[![Repository Rule SARIF][semgrep-badge]][semgrep-workflow]
 
 ![la-stack](https://raw.githubusercontent.com/acgetchell/la-stack/main/docs/assets/la-stack.jpg)
 
@@ -25,6 +25,7 @@ while keeping the API intentionally small and explicit.
 - [Introduction](#-introduction)
 - [Use this crate when](#-use-this-crate-when)
 - [Quickstart](#-quickstart)
+  - [Migrating from v0.5.x to v0.6.0](#migrating-from-v05x-to-v060)
 - [Scalar and bounded-value types](#-scalar-and-bounded-value-types)
 - [API at a glance](#-api-at-a-glance)
 - [Features](#-features)
@@ -120,7 +121,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-la-stack = "0.5.4"
+la-stack = "0.6.0"
 ```
 
 ### Solve a 5×5 system
@@ -154,10 +155,6 @@ provide a certified solution error bound.
 
 ### Feature flags
 
-The default build gains `DeterminantSign`, `certified_nonzero_sign()`, and
-`certified_greater_than()` in 0.6. In 0.5.x, `DeterminantSign` requires
-`exact` and the two comparison methods are unavailable.
-
 - `bench`: repository-development gate used only by benchmark targets and
   benchmark-input tests; application crates should not enable it
 - `default`: no runtime dependencies. Includes `DeterminantSign`, certified
@@ -185,6 +182,24 @@ cargo run --locked --example solve_5x5
 
 [contributor-setup]: https://github.com/acgetchell/la-stack/blob/main/CONTRIBUTING.md#getting-started
 [changelog]: https://github.com/acgetchell/la-stack/blob/main/CHANGELOG.md
+
+### Migrating from v0.5.x to v0.6.0
+
+Use Rust 1.100.1 or newer. The default build now includes `DeterminantSign`,
+`certified_nonzero_sign()`, and `certified_greater_than()`.
+
+| v0.5.x | v0.6.0 |
+|---|---|
+| `a.det_errbound()?` | Call `a.det_direct_with_errbound()?` and extract `absolute_error_bound()` from the estimate when present. Preserve `None` for fallback. |
+| `a.solve_exact_f64(b)?` | `a.solve_exact(b)?.try_to_f64()?` requires an exactly representable result. |
+| `a.solve_exact_rounded_f64(b)?` | `a.solve_exact(b)?.to_rounded_f64()?` allows rounding. |
+| `IntervalOperand` and `VectorOperand` | Use `Operand` for both. The variants remain `Left` and `Right`. |
+| `LaError::invalid_tolerance(value)` | Validate with `Tolerance::try_new(value)?` to propagate `LaError::InvalidTolerance` on failure. |
+| `LaError::asymmetric(…)` and `LaError::Asymmetric` | Remove the `allowed_abs_diff` argument from calls and the field from match patterns. |
+
+Exact solves still require the `exact` feature. Import `ExactF64Conversion`
+from the [prelude][api-prelude] to use either conversion. If you need both,
+[solve once and reuse the result](#exact-arithmetic-exact-feature).
 
 ## 🔢 Scalar and bounded-value types
 
@@ -296,12 +311,15 @@ filter where available and handles exact fallback.
 
 ### Certified dot products and affine differences
 
-`dot_with_errbound()` and `dot_difference_with_errbound()` return certified
-bounds for dot products and `axis · (left - right)` over the original stored
-coordinates. On the certificate, `certified_greater_than(Interval::ZERO)`
-tests strict positivity. Pass `Interval::point(t)?` for another threshold
-or an interval enclosing a computed threshold. An undecided comparison
-returns `None` and needs a fallback.
+`dot_with_errbound()` and `dot_difference_with_errbound()` estimate dot products
+and `axis · (left - right)` over the original stored coordinates. Both return
+`Ok(Some(certificate))` when they can bound the rounding error. Even with finite
+inputs, underflow can prevent certification and produce `Ok(None)`.
+
+On a certificate, `certified_greater_than(Interval::ZERO)` tests strict positivity.
+Pass `Interval::point(t)?` for another threshold or an interval enclosing a computed
+threshold. The comparison returns `None` when the bounds leave the result undecided.
+Use a fallback if the certificate is unavailable or the comparison is inconclusive.
 [Worked examples for positivity and affine thresholds][guide-certified].
 
 ### Compile-time determinants (D ≤ 4)
@@ -318,7 +336,7 @@ Enable `exact` for automatic sign fallback, exact determinant values, and solves
 
 ```toml
 [dependencies]
-la-stack = { version = "0.5.4", features = ["exact"] }
+la-stack = { version = "0.6.0", features = ["exact"] }
 ```
 
 The exact methods on [`Matrix`][api-matrix] treat each stored `f64` as an
@@ -533,61 +551,50 @@ cargo run --locked --example vector_angles
 
 ![LU solve (factor + solve): median time vs dimension][rrt-performance-link-3]
 
-Complete run: `c71813e122e5fde26d26511b6a57ca21e5a24ed1b03bce2905029cf518ffd29e`.
+Run: `c1c1c3e1630bdfbde057b0e4f7495b73ef7c49c43e50b9307ee12ec2062e3c85`. Statistic: median. Unit: ns. Confidence level: 95%.
 
-Trial 1 of this complete run (separate trial; no pooled significance claim).
+All three libraries were measured in the current phase of the v0.6.0 run.
+In the CSV, `release` and `harness_sha256` describe the run. The `revision` and `source_sha256` fields identify each library’s source.
 
-Selected trial run (CSV/plot identity): `101e290cf103e37c0b9a40481c018b59d7547019cd44245b8dda4f04f6cae94d`. Statistic: median. Unit: ns. Confidence level: 95%.
+- The **la-stack v0.6.0** working-tree snapshot is based on commit `76e4e43977dd00bc4c2fd6b6efcf867ee7015da0`.
+  The measured source SHA-256 is `525a313cafec8a196eefb36a4b6aacbb7494253875b106880d632a037f08c0cb`.
+- **nalgebra 0.35.0** records commit `5f927f6c821d0ced07a0e086e5f37251cab2a8c3` in its package metadata.
+  The crate archive SHA-256 is `adc43a60c217b0c6ff46e47f26911015ad8d2e5a8be1af668c67e370d99a4346`.
+- **faer 0.24.4** records commit `0539947ffb757a739d7e703a7d2fa0c792a909c1` in its package metadata.
+  The crate archive SHA-256 is `5ab6df3dd147fe8d702a288b95bcd8fcc499ab572fc80da6828f60cd4d524d67`.
 
-- la-stack v0.5.4: current phase, v0.5.4 working-tree snapshot based on commit 531f75eb58eb8ac810ad5d89bf1d3e66a301e84e; measured source SHA-256
-  50d72eb42299ad56e00e6838b34b10824c560a3eb5ae9c9a05e48859fd3cfe46.
-- nalgebra 0.35.0: current phase, v0.5.4 working-tree snapshot based on commit 531f75eb58eb8ac810ad5d89bf1d3e66a301e84e; measured source SHA-256
-  50d72eb42299ad56e00e6838b34b10824c560a3eb5ae9c9a05e48859fd3cfe46.
-- faer 0.24.4: current phase, v0.5.4 working-tree snapshot based on commit 531f75eb58eb8ac810ad5d89bf1d3e66a301e84e; measured source SHA-256
-  50d72eb42299ad56e00e6838b34b10824c560a3eb5ae9c9a05e48859fd3cfe46.
+| Dimension | la-stack v0.6.0 | nalgebra 0.35.0 | faer 0.24.4 |
+| --- | --- | --- | --- |
+| 2 | 2.03522<br>[2.03489, 2.03605] | 4.52296<br>[4.51785, 4.52771] | 126.184<br>[124.515, 126.88] |
+| 3 | 11.0981<br>[11.078, 11.114] | 31.5454<br>[31.4993, 31.6015] | 156.797<br>[155.685, 158.452] |
+| 4 | 23.9501<br>[23.9203, 23.962] | 51.0751<br>[50.9445, 51.1916] | 181.408<br>[181.299, 181.715] |
+| 5 | 49.026<br>[48.8077, 49.1691] | 72.529<br>[71.9585, 72.945] | 247.596<br>[247.113, 248.013] |
+| 8 | 129.071<br>[128.488, 129.87] | 164.244<br>[164.11, 164.591] | 340.574<br>[339.287, 341.338] |
+| 16 | 612.798<br>[611.875, 613.799] | 572.915<br>[571.572, 574.501] | 867.493<br>[866.485, 869.395] |
+| 32 | 2779.96<br>[2756.71, 2902.68] | 2669.19<br>[2660.59, 2681.52] | 2890.79<br>[2886.63, 2896.35] |
+| 64 | 17701.2<br>[17497.2, 17801.8] | 14319.8<br>[14302.9, 14335] | 12635.4<br>[12609.5, 12662.9] |
 
-| Dimension | la-stack v0.5.4 | nalgebra 0.35.0 | faer 0.24.4 | Speedup vs nalgebra | Speedup vs faer |
-| --- | --- | --- | --- | --- | --- |
-| 2 | 2.03568<br>[2.03521, 2.03768] | 4.45772<br>[4.45145, 4.46162] | 127.938<br>[127.501, 128.618] | 2.18979× | 62.8477× |
-| 3 | 9.80694<br>[9.78888, 9.82592] | 31.3746<br>[31.2597, 32.2559] | 155.795<br>[155.273, 156.394] | 3.19923× | 15.8862× |
-| 4 | 23.0854<br>[23.0361, 23.1269] | 50.005<br>[49.8659, 50.167] | 180.604<br>[180.112, 181.261] | 2.16608× | 7.8233× |
-| 5 | 46.8005<br>[46.6284, 46.996] | 71.0579<br>[70.8848, 71.2155] | 248.634<br>[248.008, 249.091] | 1.51832× | 5.31264× |
-| 8 | 128.594<br>[128.299, 128.732] | 163.316<br>[163.059, 163.603] | 330.342<br>[329.317, 331.311] | 1.27001× | 2.56887× |
-| 16 | 648.762<br>[640.587, 650.581] | 565.132<br>[564.443, 565.645] | 868.305<br>[865.979, 870.438] | 0.871093× | 1.3384× |
-| 32 | 2707.39<br>[2698.58, 2714.77] | 2675.44<br>[2668.25, 2681.65] | 2910.33<br>[2906.48, 2915.35] | 0.988201× | 1.07496× |
-| 64 | 17915.3<br>[17788.1, 17947.7] | 14234.3<br>[14216, 14273.7] | 12540.4<br>[12526.9, 12563.7] | 0.794533× | 0.69998× |
+Brackets show the 95% confidence interval for each median.
 
-Intervals are recorded marginal timing intervals; ratios are point estimates, with no ratio intervals or significance claims.
-Ratio is numerator time / denominator time; greater than one means less denominator time.
+The table shows all 24 LU solve measurements across eight dimensions and three libraries.
+The complete release benchmark suite contains 1,089 measurements.
 
-- Speedup vs nalgebra: ratio; numerator = nalgebra 0.35.0; denominator = la-stack v0.5.4.
-- Speedup vs faer: ratio; numerator = faer 0.24.4; denominator = la-stack v0.5.4.
-
-Selection coverage:
-
-- la-stack v0.5.4: 8 selected; 0 unavailable rows; 1411 phase cases omitted. Complete evidence is retained independently.
-- nalgebra 0.35.0: 8 selected; 0 unavailable rows; 1411 phase cases omitted. Complete evidence is retained independently.
-- faer 0.24.4: 8 selected; 0 unavailable rows; 1411 phase cases omitted. Complete evidence is retained independently.
 - [Complete run evidence][rrt-performance-link-1]
 - [Evidence envelope][rrt-performance-link-2]
-- [Selected timings CSV](https://github.com/acgetchell/la-stack/blob/v0.5.4/docs/assets/bench/vs_linalg_lu_solve_median_log.csv)
+- [Selected timings CSV](https://github.com/acgetchell/la-stack/blob/v0.6.0/docs/assets/bench/vs_linalg_lu_solve_median_log.csv)
 
 [rrt-performance-link-1]:
-  <https://github.com/acgetchell/la-stack/blob/v0.5.4/docs/performance-runs/runs/c71813e122e5fde26d26511b6a57ca21e5a24ed1b03bce2905029cf518ffd29e/run.json>
+  <https://github.com/acgetchell/la-stack/blob/v0.6.0/docs/performance-runs/runs/c1c1c3e1630bdfbde057b0e4f7495b73ef7c49c43e50b9307ee12ec2062e3c85/run.json>
 
 [rrt-performance-link-2]:
-  <https://github.com/acgetchell/la-stack/blob/v0.5.4/docs/performance-runs/runs/c71813e122e5fde26d26511b6a57ca21e5a24ed1b03bce2905029cf518ffd29e/evidence.json>
+  <https://github.com/acgetchell/la-stack/blob/v0.6.0/docs/performance-runs/runs/c1c1c3e1630bdfbde057b0e4f7495b73ef7c49c43e50b9307ee12ec2062e3c85/evidence.json>
 
 [rrt-performance-link-3]:
-  <https://raw.githubusercontent.com/acgetchell/la-stack/v0.5.4/docs/assets/bench/vs_linalg_lu_solve_median_log.svg>
+  <https://raw.githubusercontent.com/acgetchell/la-stack/v0.6.0/docs/assets/bench/vs_linalg_lu_solve_median_log.svg>
 
 <!-- BENCHMARKS:END -->
 
-`lu_solve` factors the matrix and solves for one right-hand side. Lower median
-times are better. Where a speedup is shown, it divides the peer median by
-the la-stack median. A value above 1× means the recorded la-stack median was
-lower. This ratio alone cannot establish statistical significance or
-performance across other operations.
+`lu_solve` factors the matrix and solves for one right-hand side. Lower median times are better.
 
 Timings count only when the implementation preserves the documented
 correctness guarantees and invariants. Performance claims require comparable
@@ -667,8 +674,17 @@ BSD 3-Clause License. See [LICENSE](https://github.com/acgetchell/la-stack/blob/
 [ci-workflow]: https://github.com/acgetchell/la-stack/actions/workflows/ci.yml
 [clippy-badge]: https://github.com/acgetchell/la-stack/actions/workflows/rust-clippy.yml/badge.svg?branch=main
 [clippy-workflow]: https://github.com/acgetchell/la-stack/actions/workflows/rust-clippy.yml
+[codecov-badge]: https://codecov.io/gh/acgetchell/la-stack/graph/badge.svg?token=4eKXa5QjuZ
+[codecov-report]: https://codecov.io/gh/acgetchell/la-stack
 [codeql-badge]: https://github.com/acgetchell/la-stack/actions/workflows/codeql.yml/badge.svg?branch=main
 [codeql-workflow]: https://github.com/acgetchell/la-stack/actions/workflows/codeql.yml
+[crates-badge]: https://badgen.net/crates/v/la-stack
+[crates-page]: https://crates.io/crates/la-stack
+[docs-badge]: https://docs.rs/la-stack/badge.svg
+[docs-page]: https://docs.rs/la-stack
+[downloads-badge]: https://badgen.net/crates/d/la-stack
+[license-badge]: https://badgen.net/github/license/acgetchell/la-stack
+[license-file]: https://github.com/acgetchell/la-stack/blob/main/LICENSE
 [refs-det-bound]: https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#absolute-error-bound-for-closed-form-determinants
 [refs-exact-sign]: https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#exact-determinant-sign-adaptive-precision-integer-arithmetic
 [refs-exact-solve]: https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#exact-linear-system-solve-hybrid-bareiss--bigrational
