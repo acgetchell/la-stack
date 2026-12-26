@@ -20,6 +20,8 @@ reviews:
   commit_status: true
   fail_commit_status: true
   tools:
+    # The required Clippy SARIF workflow uses the Rust toolchain pinned by this crate.
+    clippy:
+      enabled: false
     github-checks:
       enabled: true
-      timeout_ms: 90000

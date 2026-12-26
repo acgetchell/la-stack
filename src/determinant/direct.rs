@@ -1446,6 +1446,25 @@ mod tests {
     }
 
     #[test]
+    fn det_direct_with_errbound_d4_includes_last_column_after_cancellation() {
+        let m = Matrix::<4>::try_from_rows([
+            [1.0, 0.0, 0.0, 2.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [3.0, 0.0, 0.0, 5.0],
+        ])
+        .unwrap();
+        let pair = m.det_direct_with_errbound().unwrap().unwrap();
+        // The two nonzero terms subtract in the determinant but add in the bound.
+        assert_abs_diff_eq!(pair.determinant(), 5.0 - 6.0, epsilon = 0.0);
+        assert_abs_diff_eq!(
+            pair.absolute_error_bound(),
+            ERR_COEFF_4 * (5.0 + 6.0),
+            epsilon = 0.0
+        );
+    }
+
+    #[test]
     fn det_bound_fast_path_matches_underflow_tracking() {
         let threshold = f64::from_bits(1007_u64 << 52); // 2^-16
         let at_threshold = Matrix::<2>::try_from_rows([[threshold, 0.0], [0.0, 2.0]]).unwrap();

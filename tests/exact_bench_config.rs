@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 use core::array::from_fn;
+use core::hint::black_box;
 use std::error::Error;
 
 use pastey::paste;
@@ -141,6 +142,14 @@ fn assert_filter_sign<const D: usize>(matrix: &Matrix<D>, expected: Option<Deter
         expected.is_some()
     );
     assert_eq!(estimate.certified_nonzero_sign(), expected);
+    if let Some(sign) = expected {
+        // At D=5 the direct API can replay an uncertain expansion on the stack.
+        // The exact sign path would instead allocate for integer elimination.
+        let counts = allocation_counter::measure(|| {
+            assert_eq!(black_box(matrix).det_sign_exact(), sign);
+        });
+        assert_eq!(counts.count_total, 0, "D={D}, expected a filtered sign");
+    }
 }
 
 #[test]

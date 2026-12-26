@@ -170,8 +170,8 @@ Confirm that `release/$TAG` is checked out at the reviewed `chore(release): prep
 ```bash
 git --no-pager status --short --branch --untracked-files=all
 git --no-pager show --stat --format='%H %s' HEAD
-git --no-pager ls-remote --heads origin "refs/heads/release/$TAG"
-gh pr list --head "release/$TAG" --state all --json number,state,headRefOid | cat
+git --no-pager ls-remote --heads origin "refs/heads/release/$TAG" &&
+  GH_PAGER=cat gh pr list --head "release/$TAG" --state all --json number,state,headRefOid
 ```
 
 Both remote queries must succeed and find no matches. Confirm from the release history that the branch was never pushed.
@@ -243,8 +243,8 @@ If a push or PR command was interrupted, compare the remote branch with the revi
 
 ```bash
 git --no-pager rev-parse HEAD
-git --no-pager ls-remote origin "refs/heads/release/$TAG"
-gh pr list --head "release/$TAG" --base main --state all --json number,state,headRefOid,mergeCommit,url | cat
+git --no-pager ls-remote origin "refs/heads/release/$TAG" &&
+  GH_PAGER=cat gh pr list --head "release/$TAG" --base main --state all --json number,state,headRefOid,mergeCommit,url
 ```
 
 - If the branch and PR are absent, [push the release branch](RELEASING.md#118-push-the-release-branch).
@@ -280,7 +280,7 @@ Keep the redacted history and working-tree reports with the SHA.
 Set `RELEASE_COMMIT` to the full merge commit SHA shown on the release PR. Inspect the original main-push run and its exact attempt.
 
 ```bash
-gh run list --workflow ci.yml --event push --branch main --commit "$RELEASE_COMMIT" --json databaseId,attempt,status,conclusion,url | cat
+GH_PAGER=cat gh run list --workflow ci.yml --event push --branch main --commit "$RELEASE_COMMIT" --json databaseId,attempt,status,conclusion,url
 ```
 
 Restore missing local receipts with `just release-dependency-builds`. Let any pending run finish.
@@ -338,7 +338,7 @@ Hold for reconciliation if the lookup fails or the identities differ.
 Set `RELEASE_COMMIT` to the full reviewed merge SHA. Locate the original tag-push run by its workflow, tag, and commit.
 
 ```bash
-gh run list --workflow prepare-release.yml --event push --branch "$TAG" --commit "$RELEASE_COMMIT" --json databaseId,attempt,status,conclusion,url | cat
+GH_PAGER=cat gh run list --workflow prepare-release.yml --event push --branch "$TAG" --commit "$RELEASE_COMMIT" --json databaseId,attempt,status,conclusion,url
 ```
 
 The `prepare` job retries downloads of the same authenticated artifact on attempt one.
