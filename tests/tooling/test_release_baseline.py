@@ -1,8 +1,11 @@
 """Exercise complete release archives and the workflow's publication barriers."""
 
 import re
+import shlex
+import sys
 import tomllib
 from collections import ChainMap
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -17,7 +20,6 @@ from tests.tooling.support_workflow import read_workflow
 
 if TYPE_CHECKING:
     import subprocess
-    from pathlib import Path
 
 WORKFLOW = REPO_ROOT / ".github/workflows/release-benchmarks.yml"
 CATALOG = tomllib.loads((REPO_ROOT / "tooling/performance-policy.toml").read_text(encoding="utf-8"))
@@ -75,6 +77,42 @@ def dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
                 for name, payload in files.items():
                     (directory / name).write_bytes(payload)
     return criterion
+
+
+def test_discovery_isolates_existing_samples_and_preserves_inventory(tmp_path: Path) -> None:
+    """Run the real discovery plan against native listings without timing benchmarks."""
+    copy_repo_files(tmp_path, *PYTHON_ENV_FILES, "justfile", "rust-toolchain.toml", "tooling/criterion-inventory.toml")
+    retained = tmp_path / "saved samples"
+    retained.mkdir()
+    (retained / "sample.json").write_bytes(b"retained")
+    driver = f"{shlex.quote(Path(sys.executable).as_posix())} -I -X utf8 tooling/listing.py"
+    (tmp_path / "tooling/listing.py").write_text(
+        "import os, sys\nfrom pathlib import Path\n"
+        "suite, mode = sys.argv[1:]\n"
+        "Path(suite + '.' + mode).write_text(os.environ['CRITERION_HOME'], encoding='utf-8')\n"
+        f"for name in {IDS!r}[suite]: print(name + ': benchmark')\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tooling/performance.just").write_text(
+        "".join(f"{suite} mode:\n    {driver} {suite} {{{{mode}}}}\n" for suite in IDS), encoding="utf-8", newline="\n"
+    )
+
+    def discover() -> subprocess.CompletedProcess[str]:
+        return run_command("just", ["--no-deps", "bench-release-inventory"], cwd=tmp_path, env=installed_python_env(CRITERION_HOME=str(retained)), check=False)
+
+    result = discover()
+    assert result.returncode == 0, result.stdout + result.stderr
+    homes = {Path((tmp_path / f"{suite}.list").read_text(encoding="utf-8")) for suite in IDS}
+    assert len(homes) == len(IDS)
+    assert all(not home.exists() for home in homes)
+    assert (retained / "sample.json").read_bytes() == b"retained"
+    inventory = tmp_path / "target/release-benchmark-inventory.json"
+    expected = serialize_inventory(CriterionInventory(tuple((name, tuple(ids)) for name, ids in IDS.items())))
+    assert inventory.read_bytes() == expected
+    repeat = discover()
+    assert repeat.returncode != 0
+    assert "inventory output already exists" in repeat.stderr
+    assert inventory.read_bytes() == expected
 
 
 def verify_saved(root: Path) -> subprocess.CompletedProcess[str]:

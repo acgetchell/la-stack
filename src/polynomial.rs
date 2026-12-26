@@ -11,7 +11,7 @@ use std::mem::take;
 use num_rational::BigRational;
 use num_traits::Zero;
 
-use crate::rational::try_canonicalize_rational;
+use crate::rational::{add_reduced, multiply_reduced, try_canonicalize_rational};
 use crate::{LaError, NonFiniteLocation, PolynomialWork};
 
 /// Largest matrix order supported by [`polynomial_determinant`] with the `exact` feature.
@@ -128,7 +128,7 @@ impl SparsePolynomial {
 
     /// Whether every coefficient is exactly zero.
     #[must_use]
-    pub fn is_zero(&self) -> bool {
+    pub const fn is_zero(&self) -> bool {
         self.terms.is_empty()
     }
 
@@ -152,21 +152,13 @@ impl SparsePolynomial {
                 entry.insert(coefficient);
             }
             Entry::Occupied(mut entry) => {
-                *entry.get_mut() += coefficient;
+                let previous = take(entry.get_mut());
+                *entry.get_mut() = add_reduced(previous, coefficient);
                 if entry.get().is_zero() {
                     entry.remove();
                 }
             }
         }
-    }
-}
-
-/// Integer coefficients multiply without any denominator cancellation.
-fn multiply_coefficients(left: &BigRational, right: &BigRational) -> BigRational {
-    if left.is_integer() && right.is_integer() {
-        BigRational::from_integer(left.numer() * right.numer())
-    } else {
-        left * right
     }
 }
 
@@ -315,7 +307,7 @@ pub fn polynomial_determinant<const D: usize>(
                                 left,
                                 right,
                             })?;
-                    let coefficient = multiply_coefficients(left_coefficient, right_coefficient);
+                    let coefficient = multiply_reduced(left_coefficient, right_coefficient);
                     next.add_term(exponent, if negative { -coefficient } else { coefficient });
                 }
             }

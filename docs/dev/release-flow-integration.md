@@ -18,7 +18,7 @@ coalesces shared prerequisites. `just --jobs 1 ci` serializes the same graph.
 | `_ci-policy` | Workflow, Markdown/spelling, version/changelog, TOML/YAML/CFF/JSON, Just, Python static, Cargo lock/format, Semgrep/fixtures, unused-dependency and shell checks |
 | `_ci-rust` | Clippy, default/exact rustdoc and doctests, native Rust tests, benchmark compilation, exact benchmark test mode and examples |
 | `test-python` | Complete Python consumer suite, isolated from root Cargo output |
-| `publish-check` | Separate default/exact Cargo package validation |
+| `publish-check` | Exact-feature Cargo dry run and RRT verification of identical default and all-feature archives |
 | Acquisition | Explicit benchmark collection; never a dependency of validation |
 
 Root Cargo output users remain sequential. Python fixture workspaces use

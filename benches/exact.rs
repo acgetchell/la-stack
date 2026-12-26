@@ -113,8 +113,8 @@ const CORPUS_AND_EXTREME_OPERATIONS: &[ExactOperation] = &[
 ];
 
 /// Compare row-cleared integer arithmetic with `BigRational` Gaussian elimination.
-/// The historical `bareiss` IDs include direct determinant and sign expansions
-/// through D=4. Larger determinants and general solves use Bareiss elimination.
+/// The historical `bareiss` IDs cover the public methods, including direct
+/// determinant expansions and solves that cancel wide row factors.
 ///
 /// Both algorithms measure a complete operation on borrowed, accepted input.
 /// The consuming Gaussian references therefore make their required working

@@ -1280,19 +1280,23 @@ impl<const D: usize> IntervalMatrix<D> {
             // ascending order as the full scan, preserving every interval
             // operation and the first range-exhaustion error.
             let mut remaining = subset;
-            while remaining != 0 {
-                let column = remaining.trailing_zeros() as usize;
-                let column_bit = 1_usize << column;
-                remaining &= remaining - 1;
+            // The first column has `row` active columns to its right. Each
+            // later column has one fewer, so the cofactor sign alternates.
+            let mut negative = !row.is_multiple_of(2);
+            while let Some(column) = remaining.lowest_one() {
+                let column = column as usize;
+                let column_bit = remaining.isolate_lowest_one();
+                remaining ^= column_bit;
                 let previous = subset ^ column_bit;
                 let mut term =
                     match partials[previous].try_mul_for(&self.rows[row][column], operation) {
                         Ok(term) => term,
                         Err(error) => return Err(error),
                     };
-                if !remaining.count_ones().is_multiple_of(2) {
+                if negative {
                     term = term.negate();
                 }
+                negative.toggle();
                 sum = match sum.try_add_for(&term, operation) {
                     Ok(next_sum) => next_sum,
                     Err(error) => return Err(error),

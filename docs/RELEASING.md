@@ -39,6 +39,7 @@ Start on a clean, current `main` with the [development tools](../CONTRIBUTING.md
 ```bash
 TAG=vX.Y.Z
 just setup && just tools-check && gh auth status
+just shared-python-workflows-check
 ```
 
 Confirm that the project and isolated release jobs use the same published RRT version. Identify the scientific acceptance criteria in the milestone’s
@@ -122,8 +123,9 @@ just test-slow
 just performance-release
 ```
 
-Review the workloads, host, compiler and uncertainty in the promoted report. The first release in a series reports absolute timings. Compatible successors
-use paired trials. Record the absolute acquisition path and back up the directory with its acquisition and publication digests. The default is
+Review the workloads, host, compiler and uncertainty in the promoted report. Each release verifies the published series history and reports
+absolute timings for the current candidate. Use paired diagnostics separately for cross-release comparisons.
+Record the absolute acquisition path and back up the directory with its acquisition and publication digests. The default is
 `../release-handoffs/acgetchell/la-stack/$TAG/acquisition/`. For a custom location, restore `RRT_RELEASE_ACQUISITION` to the recorded path in each new shell.
 [Release acquisition policy](BENCHMARKING.md#release-acquisition-policy).
 [Resume an interrupted acquisition or promotion](RECOVERING_RELEASES.md#resume-benchmarks-or-report-promotion).
@@ -181,7 +183,7 @@ just release-preflight
 
 ### 1.14 Dry-run Cargo publication
 
-Check the package with default and `exact` features.
+Check the package with default features, `exact` and all features. RRT compares the default and all-feature archives.
 
 ```bash
 just publish-check
@@ -252,6 +254,7 @@ git switch main && git pull --ff-only origin main && git --no-pager rev-parse HE
 ```
 
 [Check out the merge commit if main has advanced](RECOVERING_RELEASES.md#check-out-the-release-commit).
+Set `RELEASE_COMMIT` to the reviewed full SHA for the tag check in step 2.5.
 
 ### 2.2 Wait for CI on the merge commit
 
@@ -274,14 +277,15 @@ Check the commit, CI run and attempt, crate checksum in the signed validation ma
 
 Back up the entire commit directory printed by `just release-status` outside the handoff, preserving its layout. Keep the candidate’s `policy.json` and
 `acceptance.json` alongside the native `evidence/` directory, including its ZIP, `selection.json` and separate `acceptance.json`. Verify the ZIP
-against `artifact.digest` in `evidence/selection.json` before tagging.
+against `artifact.digest` in `evidence/selection.json` before tagging. Set `HANDOFF` to the original commit directory containing the candidate’s
+top-level `acceptance.json`.
 
 [Preserve the original signed evidence](RECOVERING_RELEASES.md#preserve-the-original-signed-evidence).
 
 ### 2.5 Create the annotated tag
 
 ```bash
-just tag "$TAG"
+just tag "$TAG" --commit "$RELEASE_COMMIT" --acceptance "$HANDOFF/acceptance.json"
 ```
 
 Inspect the local tag’s annotation and commit.

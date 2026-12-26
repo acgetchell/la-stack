@@ -57,8 +57,9 @@ Existing patterns include:
   `gen_tridiagonal_smoke_solve_and_det_tests!`.
 - [`src/ldlt.rs`](../../src/ldlt.rs): `gen_ldlt_identity_tests!` and
   `gen_ldlt_diagonal_tests!`.
-- [`src/exact.rs`](../../src/exact.rs): `gen_exact_identity_tests!`,
-  `gen_det_exact_f64_agrees_with_det_direct!`, `gen_solve_exact_tests!`, and
+- [`src/exact/determinant.rs`](../../src/exact/determinant.rs): `gen_exact_identity_tests!`
+  and `gen_det_exact_f64_agrees_with_det_direct!`.
+- [`src/exact/solve.rs`](../../src/exact/solve.rs): `gen_solve_exact_tests!` and
   `gen_exact_solution_agrees_with_lu!`.
 
 Single-dimension tests are appropriate for inherently dimension-specific known

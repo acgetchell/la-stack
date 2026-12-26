@@ -294,6 +294,133 @@ fn overflow_midpoint_classification_is_symmetric_and_bit_exact() {
 }
 
 #[test]
+fn rounded_quotients_do_not_round_components_above_the_integer_limit() {
+    let limit = BigInt::ONE << f64::MANTISSA_DIGITS;
+    // (2^53 + 1)/3 is an exact integer. Rounding the numerator first
+    // changes it by half a unit. Rounding the second denominator gives 1.0.
+    // At the limit, 2^53/(2^53 - 1) is just above 1 + 2^-53.
+    let values = [
+        BigRational::new_raw(&limit + 1_u8, 3.into()),
+        BigRational::new_raw(limit.clone(), &limit + 1_u8),
+        BigRational::new_raw(limit.clone(), &limit - 1_u8),
+    ];
+    let expected = [
+        3_002_399_751_580_331.0,
+        1.0_f64.next_down(),
+        1.0_f64.next_up(),
+    ]
+    .map(f64::to_bits);
+    assert_eq!(
+        values
+            .to_rounded_f64()
+            .unwrap()
+            .into_array()
+            .map(f64::to_bits),
+        expected
+    );
+    let canonical = RationalVector::try_new(values).unwrap();
+    assert_eq!(
+        canonical
+            .to_rounded_f64()
+            .unwrap()
+            .into_array()
+            .map(f64::to_bits),
+        expected
+    );
+}
+
+#[test]
+fn wide_quotients_resolve_midpoints_even_when_the_leading_words_agree() {
+    // Perturb the exact midpoint by one unit in the low word of an
+    // unreduced numerator. Both sides and the tie share 64 leading bits.
+    let odd = (BigInt::ONE << 256_u32) + 3_u8;
+    for lower in [
+        0.0,
+        f64::from_bits(1),
+        f64::MIN_POSITIVE.next_down(),
+        1.0,
+        1.0_f64.next_up(),
+        2.0_f64.next_down(),
+        f64::from_bits((1023_u64 + 1000) << 52),
+    ] {
+        let upper = lower.next_up();
+        let midpoint = (BigRational::from_float(lower).unwrap()
+            + BigRational::from_float(upper).unwrap())
+            / BigInt::from(2);
+        let numerator = midpoint.numer() * &odd;
+        let denominator = midpoint.denom() * &odd;
+        let even = if lower.to_bits().is_multiple_of(2) {
+            lower
+        } else {
+            upper
+        };
+        for (delta, expected) in [(-1_i32, lower), (0, even), (1, upper)] {
+            for (divisor, result) in [(denominator.clone(), expected), (-&denominator, -expected)] {
+                let value = BigRational::new_raw(&numerator + delta, divisor);
+                assert_eq!(value.to_rounded_f64().unwrap().to_bits(), result.to_bits());
+            }
+        }
+    }
+}
+
+#[test]
+fn raw_strict_conversion_requires_every_odd_factor_to_cancel() {
+    let odd = (BigInt::ONE << 4096_u32) + 3_u8;
+    for shift in [0_u32, 1, 64, 1074] {
+        let denominator = -(&odd << shift);
+        let numerator = &odd * 3_u8;
+        let raw = BigRational::new_raw(numerator.clone(), denominator.clone());
+        let expected = BigRational::new((-3).into(), BigInt::ONE << shift);
+        assert_eq!(
+            raw.try_to_f64().unwrap().to_bits(),
+            expected.try_to_f64().unwrap().to_bits()
+        );
+        for offset in [-1_i32, 1] {
+            let inexact = BigRational::new_raw(&numerator + offset, denominator.clone());
+            assert_unrepresentable(
+                &[raw.clone(), inexact].try_to_f64(),
+                Some(1),
+                UnrepresentableReason::RequiresRounding,
+            );
+        }
+    }
+}
+
+#[test]
+fn non_dyadic_overflow_is_decided_on_the_correct_side_of_the_midpoint() {
+    // The two reduced fractions differ from the exact midpoint by ±1/3.
+    let midpoint = (BigInt::ONE << 1024_u32) - (BigInt::ONE << 970_u32);
+    for sign in [-1_i32, 1] {
+        let below = BigRational::new((&midpoint * 3_i32 - 1_i32) * sign, 3.into());
+        let above = BigRational::new((&midpoint * 3_i32 + 1_i32) * sign, 3.into());
+        let factor = -((BigInt::ONE << 257_u32) + 3_u8) << 64_u32;
+        for (value, reason) in [
+            (&below, UnrepresentableReason::RequiresRounding),
+            (&above, UnrepresentableReason::NotFinite),
+        ] {
+            let raw = BigRational::new_raw(value.numer() * &factor, value.denom() * &factor);
+            assert_unrepresentable(&raw.try_to_f64(), None, reason);
+        }
+        let values = RationalVector::try_new([BigRational::ONE, below, above.clone()]).unwrap();
+        assert_unrepresentable(
+            &values.try_to_f64(),
+            Some(1),
+            UnrepresentableReason::RequiresRounding,
+        );
+        assert_unrepresentable(
+            &values.to_rounded_f64(),
+            Some(2),
+            UnrepresentableReason::NotFinite,
+        );
+        assert_unrepresentable(&above.try_to_f64(), None, UnrepresentableReason::NotFinite);
+        assert_eq!(
+            values.as_array()[1].to_rounded_f64().unwrap().to_bits(),
+            (f64::from(sign) * f64::MAX).to_bits()
+        );
+    }
+}
+
+#[test]
 fn strict_dyadics_distinguish_one_low_bit_at_the_overflow_midpoint() {
     // Keep a raw common power of two at the tie. On either side, the
     // deciding bit is more than a thousand places below the binary point.
@@ -309,6 +436,23 @@ fn strict_dyadics_distinguish_one_low_bit_at_the_overflow_midpoint() {
             let value = BigRational::new_raw(signed, denominator.clone());
             let raw = [BigRational::ONE, value];
             assert_unrepresentable(&raw.try_to_f64(), Some(1), reason);
+            if delta < 0 {
+                let expected = if raw[1].numer() < &BigInt::ZERO {
+                    -f64::MAX
+                } else {
+                    f64::MAX
+                };
+                assert_eq!(
+                    raw.to_rounded_f64().unwrap().as_array()[1].to_bits(),
+                    expected.to_bits()
+                );
+            } else {
+                assert_unrepresentable(
+                    &raw.to_rounded_f64(),
+                    Some(1),
+                    UnrepresentableReason::NotFinite,
+                );
+            }
             let canonical = RationalVector::try_new(raw).unwrap();
             assert_unrepresentable(&canonical.try_to_f64(), Some(1), reason);
         }

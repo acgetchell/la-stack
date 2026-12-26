@@ -6,7 +6,8 @@ same unit and integration test surface, and select nextest's `coverage`
 profile:
 
 ```bash
-cargo llvm-cov nextest --features exact --workspace --lib --tests -P coverage
+cargo llvm-cov nextest --features exact --workspace --lib --tests \
+  --remap-path-prefix --ignore-filename-regex '^/cargo/(registry|git)/' -P coverage
 ```
 
 ## Local HTML
@@ -48,10 +49,13 @@ target/nextest/coverage/test-results/junit.xml
 The Codecov workflow uses the shared tool setup to install the `cargo-llvm-cov`
 and `cargo-nextest` versions declared in `pyproject.toml` under
 `[tool.research-repo-tools.toolchain.cargo]`, plus the `llvm-tools-preview`
-component declared in `rust-toolchain.toml`, and runs `just coverage-ci`. It verifies both
-reports, uploads the Cobertura and JUnit files to Codecov, and archives each
-report directory as a workflow artifact. Local setup via `just setup-tools`
-installs the same Rust component and cargo subcommands.
+component declared in `rust-toolchain.toml`, and runs `just coverage-ci`.
+The recipe uses RRT to parse Cobertura XML and summarize line coverage by file.
+It also checks that nextest wrote a nonempty JUnit report. The workflow uploads
+both reports to Codecov and archives each report directory as a workflow artifact.
+Local setup via `just setup-tools` installs the same Rust component and Cargo
+subcommands. Run `just coverage-report` to summarize the saved XML again without
+rerunning tests.
 
 ## Coverage policy
 
@@ -66,9 +70,11 @@ installs the same Rust component and cargo subcommands.
 - Use `--open --output-dir target/llvm-cov` for local reports.
 - Preserve the crate's full coverage surface with the `exact` feature and
   `--workspace --lib --tests`.
-- `cargo-llvm-cov` excludes workspace `tests/`, `examples/`, and `benches/`
-  source files from reports by default, while still allowing integration tests
-  to exercise library code. This matches the intended reporting surface here:
-  library implementation coverage, not test harness coverage.
+- Report library coverage while still running integration tests. With Cargo's
+  `trim-paths`, workspace paths are relative. Use `--remap-path-prefix` so
+  `cargo-llvm-cov` recognizes `tests/`, `examples/`, and `benches/` at those
+  paths. Exclude dependencies under the virtual `/cargo/registry/` and
+  `/cargo/git/` roots. Codecov applies [its configuration](../.codecov.yml)
+  to the resulting report.
 - Doc-test coverage remains intentionally disabled because `cargo-llvm-cov`
   marks that path as unstable.

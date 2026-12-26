@@ -56,17 +56,14 @@ impl ProductSum {
     const fn add_term(&mut self, product: u128, exponent: i64) {
         let shift = (exponent - PRODUCT_BASE_EXPONENT) as usize;
         let index = shift / u64::BITS as usize;
-        let offset = shift % u64::BITS as usize;
+        let offset = (shift % u64::BITS as usize) as u32;
         let low = product as u64;
         let high = (product >> u64::BITS) as u64;
 
         self.add_word(index, low << offset);
-        if offset == 0 {
-            self.add_word(index + 1, high);
-        } else {
-            self.add_word(index + 1, (high << offset) | (low >> (64 - offset)));
-            self.add_word(index + 2, high >> (64 - offset));
-        }
+        self.add_word(index + 1, high.funnel_shl(low, offset));
+        // A word-aligned product has no spill into the third word.
+        self.add_word(index + 2, high.unbounded_shr(u64::BITS - offset));
     }
 
     /// Compare with one squared positive normal binary64 value.
@@ -156,7 +153,7 @@ pub(crate) fn norm_near_overflow<const D: usize>(
     let mut lower = scale.to_bits();
     let mut upper = f64::MAX.to_bits();
     while upper - lower > 1 {
-        let middle = lower + (upper - lower) / 2;
+        let middle = lower.midpoint(upper);
         match sum.compare_square(f64::from_bits(middle)) {
             Ordering::Less => upper = middle,
             Ordering::Greater => lower = middle,
@@ -170,4 +167,28 @@ pub(crate) fn norm_near_overflow<const D: usize>(
         Ordering::Equal => lower + (lower & 1),
     };
     Ok(f64::from_bits(rounded))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PRODUCT_BASE_EXPONENT, ProductSum, SUM_WORDS};
+
+    #[test]
+    fn shifted_products_preserve_all_bits_and_carries() {
+        // Adding twice shifts the three set bits one place, including
+        // carries across word boundaries at offsets zero and 63.
+        let product = (1_u128 << 105) | (1_u128 << 63) | 1;
+        for offset in 0_u32..64 {
+            let mut sum = ProductSum::ZERO;
+            let exponent = PRODUCT_BASE_EXPONENT + i64::from(offset);
+            sum.add_term(product, exponent);
+            sum.add_term(product, exponent);
+            let mut expected = [0_u64; SUM_WORDS];
+            for bit in [1, 64, 106] {
+                let position = bit + offset as usize;
+                expected[position / 64] |= 1 << (position % 64);
+            }
+            assert_eq!(sum.words, expected);
+        }
+    }
 }

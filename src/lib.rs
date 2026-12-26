@@ -999,7 +999,30 @@ mod angle;
 mod column_basis;
 mod error;
 #[cfg(feature = "exact")]
-mod exact;
+mod exact {
+    //! Exact arithmetic over the finite binary64 values stored in
+    //! [`Matrix`](crate::Matrix) and [`Vector`](crate::Vector). Each value is
+    //! lifted without loss. Information rounded away before construction
+    //! cannot be recovered.
+    //!
+    //! The constructors establish finiteness. Decomposition relies on that
+    //! proof, and the determinant and solve paths share integer elimination.
+    //! Exact results support strict and rounded conversion to binary64.
+
+    mod bareiss;
+    mod conversion;
+    mod decomposition;
+    mod determinant;
+    mod modular;
+    mod solve;
+    #[cfg(test)]
+    mod test_support;
+
+    pub use conversion::ExactF64Conversion;
+    pub(crate) use conversion::shifted_magnitude_to_u64;
+    pub(crate) use determinant::det_big_int;
+    pub(crate) use solve::solve_big_int;
+}
 mod gram;
 mod interval;
 mod ldlt;
@@ -1009,7 +1032,24 @@ mod norm;
 #[cfg(feature = "exact")]
 mod polynomial;
 #[cfg(feature = "exact")]
-mod rational;
+mod rational {
+    //! Exact rational inputs. Matrices and vectors store canonical coefficients
+    //! without a binary64 round trip. General solves clear row denominators
+    //! and share the integer solver with [`crate::Matrix::solve_exact`].
+    //! See the [row-clearing construction](https://github.com/acgetchell/la-stack/blob/main/docs/mathematical_basis.md#exact-arithmetic-over-rational-inputs)
+    //! and REFERENCES.md \[7\], \[12\] and \[25\].
+
+    mod fraction;
+    mod gcd;
+    mod matrix;
+    mod vector;
+
+    pub(crate) use fraction::{
+        add_reduced, multiply_reduced, reduced_fraction, try_canonicalize_rational,
+    };
+    pub use matrix::RationalMatrix;
+    pub use vector::{RationalVector, rational_dot};
+}
 mod rounding;
 mod scaled_product;
 mod tolerance;

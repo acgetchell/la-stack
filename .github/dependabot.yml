@@ -11,8 +11,9 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 10
-    # The shared updater owns coupled workflow/composite and CodeQL bumps.
+    # RRT manages its reusable workflow with the Python pin and the other coupled Actions separately.
     ignore:
+      - dependency-name: "acgetchell/research-repo-tools"
       - dependency-name: "astral-sh/setup-uv"
       - dependency-name: "github/codeql-action/*"
     labels:

@@ -12,7 +12,7 @@ use std::{array::from_fn, hint::black_box};
 use allocation_counter::{AllocationInfo, measure};
 use pastey::paste;
 
-use la_stack::{BigInt, BigRational, RationalVector, rational_dot};
+use la_stack::{BigInt, BigRational, Matrix, RationalVector, Vector, rational_dot};
 
 #[path = "../benches/common/bench_utils.rs"]
 mod bench_utils;
@@ -24,6 +24,68 @@ mod rational_oracle;
 mod rational_solve;
 
 use rational_bench::{RationalInputKind, rational_input};
+
+#[test]
+fn exact_binary64_solves_cancel_row_factors_before_allocation() {
+    let counts = |scales: [f64; 3]| {
+        let matrix = Matrix::try_from_rows(from_fn(|i| {
+            from_fn(|j| if i == j { 3.0 * scales[i] } else { scales[i] })
+        }))
+        .unwrap();
+        let rhs = Vector::try_new(scales.map(|s| 5.0 * s)).unwrap();
+        assert_eq!(
+            matrix.solve_exact(rhs).unwrap().into_array(),
+            [const { BigRational::ONE }; 3]
+        );
+        measure(|| {
+            drop(black_box(matrix.solve_exact(rhs).unwrap()));
+        })
+    };
+    let odd = 35_184_372_088_831.0;
+    let scaled = [f64::from_bits(1), -odd, odd * 2.0_f64.powi(900)];
+    assert_eq!(counts(scaled), counts([1.0; 3]));
+}
+
+#[test]
+fn wide_row_factors_do_not_add_solve_allocations() {
+    let counts = |kind| {
+        let input = rational_input::<2>(kind);
+        measure(|| {
+            drop(black_box(input.matrix().solve(input.rhs()).unwrap()));
+        })
+    };
+    let small = counts(RationalInputKind::Small);
+    assert_eq!(counts(RationalInputKind::Wide256), small);
+    assert_eq!(counts(RationalInputKind::Wide1024), small);
+}
+
+#[test]
+fn rejected_shared_scale_has_no_allocation_overhead() {
+    let wide = (BigInt::ONE << 1024_u32) + 1_u8;
+    let left = [
+        BigRational::new(2.into(), 3.into()),
+        BigRational::new((-2).into(), 3.into()),
+        BigRational::new(1.into(), &wide * 3_u8),
+        BigRational::new(1.into(), &wide * 5_u8),
+    ];
+    let right = [
+        BigRational::new(3.into(), 2.into()),
+        BigRational::new(3.into(), 2.into()),
+        BigRational::new(1.into(), wide.clone()),
+        BigRational::new(1.into(), &wide + 2_u8),
+    ];
+    // The leading +1 and -1 send the remaining products directly to
+    // ordinary accumulation. Without them, the left scale is compatible
+    // but the right denominators differ only in their low bits.
+    let dot = |start| rational_dot(&left[start..], &right[start..]).unwrap();
+    assert_eq!(dot(0).into_raw(), dot(2).into_raw());
+    let counts = |start| {
+        measure(|| {
+            black_box(dot(start));
+        })
+    };
+    assert_eq!(counts(2), counts(0));
+}
 
 /// Reproduce the positive-canonical branch before a62e72a removed its clones.
 fn scaled_cloned(value: &BigRational, scale: &BigInt) -> BigInt {
@@ -65,12 +127,29 @@ fn record<const D: usize>(kind: RationalInputKind, operation: &str, run: impl Fn
     );
 }
 
-/// Only the move is measured. Keep the returned storage alive for the value check.
+/// Keep the returned storage alive for the value check.
 fn assert_storage_transfer<T: Eq + std::fmt::Debug>(expected: &T, extract: impl FnOnce() -> T) {
     let mut storage = None;
     let counts = measure(|| storage = Some(black_box(extract())));
     assert_eq!(counts, AllocationInfo::default());
     assert_eq!(storage.as_ref(), Some(expected));
+}
+
+#[test]
+fn coprime_word_and_wide_component_reuse_input_storage() {
+    // 2^8192 + 1 is 2 modulo 3. Neither orientation needs cancellation.
+    let wide = (BigInt::ONE << 8192_u32) + 1_u8;
+    let values = [
+        BigRational::new_raw(wide.clone(), 3.into()),
+        BigRational::new_raw(3.into(), wide),
+    ];
+    let expected = values.clone().map(BigRational::into_raw);
+    assert_storage_transfer(&expected, || {
+        RationalVector::try_new(values)
+            .unwrap()
+            .into_array()
+            .map(BigRational::into_raw)
+    });
 }
 
 fn rational_allocation_evidence<const D: usize>() {

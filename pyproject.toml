@@ -96,7 +96,7 @@ allowed-elements = [ "a", "br" ]
 
 [tool.uv]
 package = false
-required-version = "==0.13.15"
+required-version = "==0.14.0"
 # Semgrep requires its wheel-bundled native engine.
 no-build-package = [ "semgrep" ]
 # Adopt shared Semgrep compatibility overrides and retain the patched PyJWT constraint.
@@ -105,7 +105,7 @@ override-dependencies = [
     "pyjwt[crypto]>=2.15.1,<3",
     "mcp==1.30.0",
     "tomli==2.5.0",
-    "wcmatch==11.2",
+    "wcmatch==13.0.2",
 ]
 
 [dependency-groups]
@@ -113,16 +113,17 @@ build = [
     "cython==3.3.2",
     "hatchling==1.33.0",
     "requests==2.34.2",
-    "semver==3.2.1",
+    "semver==3.2.2",
     "setuptools==84.2.1",
     "wheel==0.48.0",
 ]
-tooling = [ "research-repo-tools[python-tools,semgrep]==0.3.7" ]
+tooling = [ "research-repo-tools[python-tools]==0.3.8" ]
 dev = [
     { include-group = "tooling" },
     "actionlint-py==1.7.12.25",
     "pytest-xdist==3.9.0",
-    "shellcheck-py==0.11.0.1",
+    "research-repo-tools[python-tools,semgrep]==0.3.8",
+    "shellcheck-py==0.12.0.1",
     "shfmt-py==4.3.0",
     "yamllint==1.38.0",
 ]
@@ -136,19 +137,24 @@ inherit-python-tools = true
 inherit-rust = true
 inherit-rust-msrv = true
 
+[[tool.research-repo-tools.toolchain.supplier-workflows]]
+path = ".github/workflows/dependabot-auto-merge.yml"
+job = "approve-and-enable-auto-merge"
+reusable = "dependabot-approve.yml"
+
 [tool.research-repo-tools.toolchain.binaries]
 gitleaks = "8.30.1"
-osv-scanner = "2.7.1"
+osv-scanner = "2.8.1"
 
 [tool.research-repo-tools.toolchain.cargo]
 cargo-edit = "0.13.14"
 cargo-llvm-cov = "0.9.4"
 cargo-machete = "0.10.1"
-cargo-nextest = "0.9.152"
+cargo-nextest = "0.9.154"
 clippy-sarif = "0.8.0"
-dprint = "0.67.1"
+dprint = "0.67.2"
 git-cliff = "2.14.2"
-rumdl = "0.4.2"
+rumdl = "0.4.4"
 sarif-fmt = "0.8.0"
 taplo-cli = "0.10.0"
 typos-cli = "1.53.0"
@@ -220,6 +226,8 @@ fixtures = "tests/semgrep"
 namespace = "la-stack."
 shared-rules = [
     "rrt.github-actions.checkout-persist-credentials-false",
+    "rrt.github-actions.external-action-sha-pinned",
+    "rrt.github-actions.external-action-version-comment",
     "rrt.github-actions.github-script-no-expression-interpolation",
     "rrt.github-actions.no-pull-request-target",
     "rrt.github-actions.uv-sync-locked-in-workflows",
@@ -235,4 +243,5 @@ timeout = 120
 
 
 [tool.uv.dependency-groups]
+dev = { requires-python = ">=3.15" }
 tooling = { requires-python = ">=3.15" }

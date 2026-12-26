@@ -22,6 +22,48 @@ from research_repo_tools.release_metadata import read_package_info
 from research_repo_tools.selection import select_files
 
 from tests.tooling.support_checkout import PYTHON_ENV_FILES, REPO_ROOT, copy_repo_files, fixture_git, installed_python_env
+from tests.tooling.support_workflow import read_workflow
+
+
+@pytest.mark.parametrize("recipe", ["coverage", "coverage-ci"])
+def test_coverage_filters_trimmed_paths(recipe: str) -> None:
+    """Exercise integration tests while reporting coverage of the library sources."""
+    args = shlex.split(dry_run(REPO_ROOT, recipe).stderr)
+    assert "--tests" in args
+    assert "--remap-path-prefix" in args
+    excluded = args[args.index("--ignore-filename-regex") + 1]
+    assert re.search(excluded, "/cargo/registry/25cdd57fae9f0462/proptest-1.12.0/src/sugar.rs")
+    assert not re.search(excluded, "src/rational/vector.rs")
+
+
+def test_codecov_checks_both_reports_before_upload(tmp_path: Path) -> None:
+    """Keep the real report checks while substituting only the expensive Cargo acquisition."""
+    steps = read_workflow(REPO_ROOT / ".github/workflows/codecov.yml")["jobs"]["coverage"]["steps"]
+    assert next(step["run"] for step in steps if step["name"] == "Run coverage") == "just coverage-ci"
+    copy_repo_files(tmp_path, *PYTHON_ENV_FILES, "justfile")
+
+    def check_reports() -> subprocess.CompletedProcess[str]:
+        return run_command("just", ["--no-deps", "--set", "_run", "echo", "coverage-ci"], cwd=tmp_path, env=installed_python_env(), check=False)
+
+    report = tmp_path / "coverage/cobertura.xml"
+    report.parent.mkdir()
+    report.write_text('<coverage><class filename="src/lib.rs"><lines><line number="1" hits="1"/></lines></class></coverage>', encoding="utf-8")
+    junit = tmp_path / "target/nextest/coverage/test-results/junit.xml"
+    junit.parent.mkdir(parents=True)
+    junit.touch()
+    missing = check_reports()
+    assert missing.returncode != 0
+    assert "Missing or empty nextest report" in missing.stderr
+
+    junit.write_text("<testsuites/>", encoding="utf-8")
+    valid = check_reports()
+    assert valid.returncode == 0, valid.stderr
+    assert "100.00%  src/lib.rs" in valid.stdout
+
+    report.write_text("<coverage>", encoding="utf-8")
+    malformed = check_reports()
+    assert malformed.returncode != 0
+    assert "Coverage report must be valid XML" in malformed.stderr
 
 
 @pytest.fixture
@@ -298,6 +340,8 @@ def test_semgrep_fixture_recipe_uses_the_published_cli() -> None:
     assert config["namespace"] == "la-stack."
     assert set(config["shared-rules"]) == {
         "rrt.github-actions.checkout-persist-credentials-false",
+        "rrt.github-actions.external-action-sha-pinned",
+        "rrt.github-actions.external-action-version-comment",
         "rrt.github-actions.github-script-no-expression-interpolation",
         "rrt.github-actions.no-pull-request-target",
         "rrt.github-actions.uv-sync-locked-in-workflows",
@@ -317,7 +361,7 @@ def test_semgrep_runs_in_the_root_python_315_environment_with_compatible_depende
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
     versions = {package["name"]: Version(package["version"]) for package in lock["package"]}
     assert overrides.keys().isdisjoint({"semgrep", "pywin32"})
-    for name, vulnerable, patched in (("mcp", "1.29.0", "1.30.0"), ("pyjwt", "2.15.0", "2.15.1")):
+    for name, vulnerable, patched in (("mcp", "1.29.0", "1.30.0"), ("pyjwt", "2.15.0", "2.15.1"), ("wcmatch", "11.2", "13.0.2")):
         assert Version(vulnerable) not in overrides[name]
         assert Version(patched) in overrides[name]
         assert versions[name] in overrides[name]
@@ -364,7 +408,14 @@ def test_production_scan_combines_shared_workflow_rules_and_local_python_rules(t
     shutil.copyfile(tmp_path / "tests/semgrep/scripts/tests/python_exceptions.py", target)
     workflow = tmp_path / ".github/workflows/unsafe.yaml"
     workflow.parent.mkdir(parents=True)
-    workflow.write_text("on: [push, pull_request_target]\n", encoding="utf-8", newline="\n")
+    workflow.write_text(
+        "on: [push, pull_request_target]\njobs:\n  build:\n    uses: org/shared/.github/workflows/build.yml@main\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    composite = tmp_path / ".github/actions/setup/action.yml"
+    composite.parent.mkdir(parents=True)
+    composite.write_text(f"runs:\n  using: composite\n  steps:\n    - uses: actions/cache@{'a' * 40}\n", encoding="utf-8", newline="\n")
     result = run_command("just", ["--no-deps", "semgrep"], cwd=tmp_path, env=installed_python_env(), check=False)
     assert result.returncode == 1, result.stderr
     assert main(["--root", str(tmp_path), "semgrep", "check-reports"]) == 0
@@ -372,12 +423,15 @@ def test_production_scan_combines_shared_workflow_rules_and_local_python_rules(t
     report = json.loads((reports / "semgrep.json").read_bytes())
     assert report["errors"] == []
     findings = report["results"]
-    assert {(tmp_path / finding["path"]).resolve() for finding in findings} == {target.resolve(), workflow.resolve()}
-    assert {item["path"] for item in report["input_coverage"]} == {"tests/tooling/test_policy.py", ".github/workflows/unsafe.yaml", "justfile"}
+    inputs = {target.resolve(), workflow.resolve(), composite.resolve()}
+    assert {(tmp_path / finding["path"]).resolve() for finding in findings} == inputs
+    assert {item["path"] for item in report["input_coverage"]} == {"justfile", *(path.relative_to(tmp_path.resolve()).as_posix() for path in inputs)}
     expected = {
         "la-stack.python.explicit-path-text-encoding-in-tests": 2,
         "la-stack.python.no-adhoc-completedprocess-mock": 4,
         "la-stack.python.no-broad-exception": 2,
+        "rrt.github-actions.external-action-sha-pinned": 1,
+        "rrt.github-actions.external-action-version-comment": 1,
         "rrt.github-actions.no-pull-request-target": 1,
     }
     assert Counter(finding["check_id"] for finding in findings) == expected

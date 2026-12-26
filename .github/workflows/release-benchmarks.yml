@@ -92,8 +92,8 @@ jobs:
   fetch:
     needs: runtime
     runs-on: ubuntu-24.04
-    # Allow the staged downloads to finish their bounded retries.
-    timeout-minutes: 210
+    # Reserve 30 minutes beyond RRT's shared 300-minute download and recovery budget.
+    timeout-minutes: 330
     permissions:
       actions: read
       contents: write
@@ -283,8 +283,8 @@ jobs:
   confirm-draft:
     needs: [runtime, verify]
     runs-on: ubuntu-24.04
-    # Draft, inventory and tag checks each have a separate retry budget.
-    timeout-minutes: 120
+    # Eight reads with retries and backoff can take 241 minutes before setup and reporting.
+    timeout-minutes: 270
     permissions:
       actions: read
       contents: write

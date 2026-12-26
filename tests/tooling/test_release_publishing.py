@@ -14,9 +14,9 @@ from unittest.mock import Mock
 
 import pytest
 from research_repo_tools import cargo_handoff, changelog, config, dependency_provenance, registry, registry_dispatch, release_publishing, release_workflow
-from research_repo_tools.cli import main
+from research_repo_tools.cli import main, parser
 from research_repo_tools.just_inspect import dry_run
-from research_repo_tools.release_assets import ReleaseTarget, serialize_release_target
+from research_repo_tools.release_assets import ReleaseAsset, ReleaseTarget, serialize_release_target
 
 from tests.tooling.support_checkout import REPO_ROOT
 from tests.tooling.support_evidence import (
@@ -105,8 +105,10 @@ def release_event(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
         draft=False,
         immutable=True,
         prerelease=False,
-        assets=((f"la-stack-{TAG}-criterion-baseline.tar.gz", 7, 100, "digest"), (f"la-stack-{VERSION}.crate", 8, 42, "a" * 64)),
-        asset_states=((7, "uploaded"), (8, "uploaded")),
+        asset_records=(
+            ReleaseAsset(f"la-stack-{TAG}-criterion-baseline.tar.gz", 7, 100, "b" * 64, "uploaded"),
+            ReleaseAsset(f"la-stack-{VERSION}.crate", 8, 42, "a" * 64, "uploaded"),
+        ),
         title=TAG,
         body=changelog.notes(POLICY, TAG)[0],
     )
@@ -258,7 +260,30 @@ def test_workflow_requires_approval_revalidation_and_absence_before_oidc(monkeyp
     receipt = event["jobs"]["published-release"]
     assert receipt["runs-on"] == "ubuntu-24.04"
     assert receipt["permissions"] == read_permissions
-    assert "release workflow event-receipt" in receipt["steps"][-2]["run"]
+    command = shlex.split(receipt["steps"][-2]["run"])
+    interpreter = ["python", "-I", "-m", "research_repo_tools"]
+    release = command.index("release")
+    assert command[:release] == [
+        "uv",
+        "run",
+        "--isolated",
+        "--locked",
+        "--managed-python",
+        "--only-group",
+        "tooling",
+        "--no-python-downloads",
+        *interpreter,
+        "toolchain",
+        "run",
+        "--tool",
+        "cargo",
+        "--",
+        *interpreter,
+    ]
+    parsed = parser().parse_args(command[release:])
+    assert parsed.isolated_runtime
+    assert (parsed.action, parsed.operation) == ("workflow", "event-receipt")
+    assert parsed.output.as_posix() == "$RUNNER_TEMP/published-release.json"
     assert receipt["steps"][-1]["with"]["name"] == "published-release-${{ github.run_id }}-${{ github.run_attempt }}"
 
 
@@ -527,9 +552,10 @@ def test_release_visibility_checks_remote_state_without_local_release_preparatio
         draft=outcome == "draft",
         immutable=outcome != "draft",
         prerelease=False,
-        assets=() if outcome == "missing-asset" else ((f"la-stack-{TAG}-criterion-baseline.tar.gz", 7, 100, None),),
+        asset_records=()
+        if outcome == "missing-asset"
+        else (ReleaseAsset(f"la-stack-{TAG}-criterion-baseline.tar.gz", 7, 100, None, "starter" if outcome == "incomplete-asset" else "uploaded"),),
         title=TAG,
-        asset_states=((7, "starter" if outcome == "incomplete-asset" else "uploaded"),),
     )
 
     def github(root: Path, repository: str, tag: str) -> release_publishing.GitHubRelease:

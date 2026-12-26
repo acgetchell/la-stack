@@ -22,12 +22,22 @@ mirrors, and the public prelude. Import common workflows with
 The custom filter coefficients `ERR_COEFF_2`, `ERR_COEFF_3`, and `ERR_COEFF_4`
 require explicit crate-root imports. There is no `src/main.rs`.
 
+The private `exact` and `rational` modules are declared inline in
+[`src/lib.rs`](../src/lib.rs). Their child files own the implementations.
+The public types, traits, and functions remain available at the crate root.
+
 | Module | Owns |
 |--------|------|
 | [`src/angle.rs`](../src/angle.rs) | `VectorAngle` slice extension trait, direction scaling, and the shared unsigned-angle kernel |
 | [`src/column_basis.rs`](../src/column_basis.rs) | `column_basis` and `ColumnBasis<R, C>`, provisional rectangular column selection with explicit absolute tolerance |
 | [`src/error.rs`](../src/error.rs) | `LaError` and typed singularity, non-finite, positive-semidefinite, tolerance, factorization, arithmetic-operation, and exact-conversion categories |
-| [`src/exact.rs`](../src/exact.rs) | Exact determinants and solves, integer fallback for determinant signs, and exact-to-`f64` conversion |
+| [`src/exact/bareiss.rs`](../src/exact/bareiss.rs) | Fraction-free elimination for determinants and augmented systems |
+| [`src/exact/conversion.rs`](../src/exact/conversion.rs) | `ExactF64Conversion`, strict representability, and nearest-even rounding |
+| [`src/exact/decomposition.rs`](../src/exact/decomposition.rs) | Lossless binary64 decomposition, row content, and integer scaling |
+| [`src/exact/determinant.rs`](../src/exact/determinant.rs) | Exact determinants, direct integer expansions, and the integer fallback for determinant signs |
+| [`src/exact/modular.rs`](../src/exact/modular.rs) | Modular elimination, bounded rational reconstruction, and exact residual checks shared by both exact solve APIs |
+| [`src/exact/solve.rs`](../src/exact/solve.rs) | `Matrix::solve_exact`, the shared integer solver, back-substitution, and solution rescaling |
+| [`src/exact/test_support.rs`](../src/exact/test_support.rs) | Shared test fixtures, independent binary64 lifting, and error assertions |
 | [`src/gram.rs`](../src/gram.rs) | Fixed-size Gram construction from vector dot products |
 | [`src/interval.rs`](../src/interval.rs) | Interval scalars including direct division, matrices, determinant-sign certification, and linear solution enclosures |
 | [`src/ldlt.rs`](../src/ldlt.rs) | Unpivoted `Ldlt<D>` factorization for exactly symmetric positive-definite matrices, solves, and determinants |
@@ -35,7 +45,10 @@ require explicit crate-root imports. There is no `src/main.rs`.
 | [`src/matrix.rs`](../src/matrix.rs) | `Matrix<D>`, finite storage, accessors, matrix operations, norms, `DeterminantWithErrorBound`, its nonzero sign test, and `DeterminantSign` |
 | [`src/norm.rs`](../src/norm.rs) | Exact sums of products near the range limits of vector norms, matrix row sums and scaled symmetry tolerances |
 | [`src/polynomial.rs`](../src/polynomial.rs) | Canonical `SparsePolynomial` coefficients, explicit determinant budgets, and the exact column-subset kernel through order eight |
-| [`src/rational.rs`](../src/rational.rs) | `RationalMatrix<D>` and `RationalVector<D>`, exact dot products and the checked `rational_dot` slice adapter, canonical rational inputs, and denominator clearing |
+| [`src/rational/fraction.rs`](../src/rational/fraction.rs) | Canonical rational inputs, fraction arithmetic, and verified ratios of wide integers |
+| [`src/rational/gcd.rs`](../src/rational/gcd.rs) | Shared integer GCD for rational arithmetic, with stack storage for up to 64 words per operand and heap storage for larger operands |
+| [`src/rational/matrix.rs`](../src/rational/matrix.rs) | `RationalMatrix<D>`, denominator clearing, determinants, and triangular and general solves |
+| [`src/rational/vector.rs`](../src/rational/vector.rs) | `RationalVector<D>`, exact dot products, and the checked `rational_dot` slice adapter |
 | [`src/rounding.rs`](../src/rounding.rs) | Shared binary64 rounding primitives for certificates, exact products and sums |
 | [`src/scaled_product.rs`](../src/scaled_product.rs) | Allocation-free diagonal products for triangular matrices and factorizations |
 | [`src/tolerance.rs`](../src/tolerance.rs) | Validated singular-tolerance policy |
@@ -50,7 +63,7 @@ belong in [Mathematical basis](mathematical_basis.md) and
 
 The [Cargo manifest](../Cargo.toml) owns feature and dependency declarations.
 
-- **`exact`** gates `src/exact.rs`, `src/polynomial.rs`, `src/rational.rs`, their additional tests,
+- **`exact`** gates `src/exact/`, `src/polynomial.rs`, `src/rational/`, their additional tests,
   exact guides, and exact-arithmetic examples. It enables `det_exact()`,
   strict `det_exact_f64()`, rounded `det_exact_rounded_f64()`,
   `det_sign_exact()`, and `solve_exact()` for finite binary64 inputs, plus
@@ -73,11 +86,14 @@ The [Cargo manifest](../Cargo.toml) owns feature and dependency declarations.
 - The scaled `BigInt` determinant core uses direct expansions for D≤4 and
   fraction-free Bareiss elimination for D≥5. For D≤4, `Matrix::det_sign_exact()`
   tries the default sign filter first. `RationalMatrix::det_sign()` uses the
-  integer core directly. Exact solves use fraction-free forward elimination with
-  first-non-zero pivoting and integer back-substitution over a common denominator,
-  reducing each final component into `BigRational`. Rational inputs
-  use direct substitution for triangular systems (including row permutations),
-  and otherwise clear denominators before reusing the integer backend.
+  integer core directly.
+- `RationalMatrix::solve()` uses direct substitution for triangular systems,
+  including row permutations. Otherwise it clears row denominators and uses
+  the same [integer solver](../src/exact/solve.rs) as `Matrix::solve_exact()`.
+  The solver uses Cramer's rule for D=2. For other dimensions with wide
+  coefficients it can return a modular reconstruction after verifying full
+  rank and a zero residual. The fallback uses fraction-free Bareiss elimination
+  with first-nonzero pivoting and integer back-substitution.
 - **`bench`** gates benchmark targets and selected fixture tests. It adds no
   library dependencies. Cargo can build Criterion and its native `alloca`
   dependency for test and example targets even when `bench` is disabled.
@@ -87,7 +103,7 @@ The [Cargo manifest](../Cargo.toml) owns feature and dependency declarations.
 
 ## Tests and examples
 
-- Rust unit tests live in inline `#[cfg(test)]` modules in `src/*.rs`.
+- Rust unit tests live in inline `#[cfg(test)]` modules alongside their implementations under `src/`.
 - `tests/interval_solve.rs` owns D=1–6 solution and consumer-equation enclosures,
   typed fallback regressions, allocation evidence, and benchmark fixture gates.
   `tests/common/interval_solve_oracle.rs` owns its independent rational
@@ -105,8 +121,9 @@ The [Cargo manifest](../Cargo.toml) owns feature and dependency declarations.
 - `tests/vector_angles.rs` owns independent analytical angle regressions,
   typed operand/shape errors, and allocation evidence. `tests/angle_bench_inputs.rs`
   runs the independent fixture gates shared with the angle benchmark.
-- `tests/rational_allocations.rs` checks allocation-free storage extraction
-  and records allocation evidence for row clearing and dot products.
+- `tests/rational_allocations.rs` checks allocation-free storage extraction,
+  verifies that rejecting a shared denominator adds no allocations, and records
+  allocation evidence for row clearing and dot products.
 - `tests/rational_structured_solve.rs` checks triangular solves against the
   independent Gaussian reference, exact residuals, and typed singularity metadata
   through D=8, including arbitrary row permutations and wide rational inputs.
@@ -224,7 +241,8 @@ records the shared package's development and release responsibilities. The insta
 CLI verifies the Semgrep scanner in the locked Python 3.15 environment.
 
 `osv-scanner.toml` owns temporary advisory-specific dependency exceptions, and
-`.gitleaks.toml` owns narrow secret-scan false-positive exceptions. Their rationale
+`.gitleaks.toml` owns the historical identifier exception. RRT verifies retained
+Criterion statistics against the scanned run and evidence envelope. Their rationale
 and review policy belong in [Security Checks](../SECURITY.md#security-checks).
 
 The shared package also owns managed tool installation, verification, and update
@@ -238,7 +256,9 @@ package and exports verified paths for CI. Release callers disable its caches.
 
 `.github/actions-allowlist.json` owns approved action identities for local
 validation. `.github/action-updates.toml` separately owns coupled update targets
-and offline pin consistency across workflows and composites.
+and offline pin consistency across workflows and composites. RRT's
+`toolchain.supplier-workflows` in `pyproject.toml` couples the Dependabot
+approval job to the published Python release.
 Historical payloads under `.github/settings/` describe
 live GitHub settings separately; consult the
 [configuration guide](dev/MANAGING_CHANGES.md#dependabot-approval-configuration) before applying them.
@@ -265,7 +285,7 @@ owns common-harness orchestration, completeness, worktrees, complete run retenti
 validated latest selection, and transactional report publication.
 Its `RunTableStyle` API owns compact README table formatting; the consumer selects
 dimension headings, intervals below timings and a common confidence legend.
-The first release in a series reports absolute timings.
+The public series reports absolute timings for each release.
 Generic parsing, staging, and rollback tests belong upstream; local
 tests verify the scientific and retained-artifact integration boundaries.
 
@@ -285,7 +305,7 @@ saved samples, and attachment workflow. Release archives reuse accepted local ev
 `tooling/performance.just` declares native Cargo discovery, correctness gates
 and measurements. [The public benchmark declaration](../benchmark-series/public.toml)
 owns the v0.6.0 series, seven suite contracts, workload IDs, source and harness
-inputs, probes, environment and sampling. Its first run measures only the current
+inputs, probes, environment and sampling. Each release verifies the series history and measures only the current
 revision, including all 16 LU peer cases. `tooling/performance-policy.toml`
 is the independent scientific catalog used by consumer acceptance tests.
 `tooling/measurements/{full,non-exact}.toml` owns optional paired diagnostics.
@@ -330,7 +350,7 @@ Original artifacts, including the v0.5.0/v0.4.6 complete run, remain frozen
 without regeneration or invented acquisition records. New complete runs
 support offline rendering through the declared eligibility policy.
 
-The root Python 3.15 environment owns Semgrep alongside the other development
+The Python 3.15 `dev` group owns Semgrep alongside the other development
 tools. The shared package declares the supported scanner range. The native-wheel
 requirement and compatibility overrides live in `pyproject.toml`. Local scans,
 shared fixture validation and hosted SARIF use the same scanner from `uv.lock`.
@@ -342,7 +362,7 @@ alongside the project rules in `semgrep.yaml` and cases under `tests/semgrep/`.
 locked fixture command and its failure statuses. Git-ignored dependencies, environments, caches, and build
 outputs remain outside production scans.
 
-`.github/workflows/ci.yml` owns native checks, default/exact Cargo dry-runs and
+`.github/workflows/ci.yml` owns native checks, default, exact and all-feature Cargo dry-runs and
 signed main-push validation evidence. `tooling/release-evidence.toml` supplies
 native/Cargo and signer policy to the installed verifier;
 `tests/tooling/test_release_evidence.py` owns its provider-boundary regressions.

@@ -49,6 +49,8 @@ def test_hosted_release_jobs_install_the_runtime_recorded_from_the_lock(filename
     for name in ("runtime-id", "runtime-digest", "runtime-policy", "runtime-uv"):
         assert outputs[name] == template[producer]["outputs"][name]
     for name in (producer, *consumers):
+        if filename == "release-benchmarks.yml":
+            assert jobs[name]["timeout-minutes"] >= template[name]["timeout-minutes"]
         actual = {step.get("name"): step for step in jobs[name]["steps"]}
         expected = {step.get("name"): step for step in template[name]["steps"]}
         names = (
@@ -183,9 +185,14 @@ def test_draft_verification_handoff_uses_the_installed_cli_path_contract(tmp_pat
         ),
         ("release-upload", [TAG, "41"], ["release", "workflow", "upload", TAG, "41", "--approve"]),
         ("release-verify", [TAG], ["release", "workflow", "verify", TAG]),
-        ("tag", [TAG], ["changelog", "tag", TAG]),
-        ("tag", [TAG, "--commit", COMMIT, "--dry-run"], ["changelog", "tag", TAG, "--commit", COMMIT, "--dry-run"]),
-        ("tag", [TAG, "--force"], ["changelog", "tag", TAG, "--force"]),
+        ("tag", [TAG], ["changelog", "tag", TAG, "--isolated-runtime"]),
+        ("tag", [TAG, "--commit", COMMIT, "--dry-run"], ["changelog", "tag", TAG, "--commit", COMMIT, "--dry-run", "--isolated-runtime"]),
+        (
+            "tag",
+            [TAG, "--commit", COMMIT, "--acceptance", "reviewed candidate/acceptance.json"],
+            ["changelog", "tag", TAG, "--commit", COMMIT, "--acceptance", "reviewed candidate/acceptance.json", "--isolated-runtime"],
+        ),
+        ("tag", [TAG, "--force"], ["changelog", "tag", TAG, "--force", "--isolated-runtime"]),
     ],
 )
 def test_shared_release_recipes_preserve_order_and_approvals(tmp_path: Path, recipe: str, args: list[str], command: list[str]) -> None:
@@ -201,6 +208,12 @@ def test_shared_release_recipes_preserve_order_and_approvals(tmp_path: Path, rec
     controller = Path(invocation[1])
     assert controller.parent == tmp_path.parent / "release-handoffs/.controllers"
     assert re.fullmatch(r"[0-9a-f]{64}", controller.name)
+    # The release CLI must retain Python isolation after managed Cargo selection.
+    runtime = ["python", "-I", "-m", "research_repo_tools"]
+    runner = [] if recipe == "tag" else ["toolchain", "run", "--tool", "cargo", "--", *runtime]
+    if recipe != "tag":
+        assert command[0] == "release"
+        command = ["release", "--isolated-runtime", *command[1:]]
     assert invocation[2:] == [
         "run",
         "--locked",
@@ -208,16 +221,8 @@ def test_shared_release_recipes_preserve_order_and_approvals(tmp_path: Path, rec
         "--only-group",
         "tooling",
         "--no-python-downloads",
-        "python",
-        "-I",
-        "-m",
-        "research_repo_tools",
-        "toolchain",
-        "run",
-        "--tool",
-        "cargo",
-        "--",
-        "research-repo-tools",
+        *runtime,
+        *runner,
         *command,
     ]
     parser().parse_args(command)
