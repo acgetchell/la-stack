@@ -29,29 +29,7 @@ jobs:
         uses: ./.github/actions/setup-tools # zizmor: ignore[self-repository] actionlint 1.7.12 does not accept $/...
 
       - name: Run coverage
-        run: |
-          mkdir -p coverage
-          chmod 755 coverage
-
-          echo "::group::Running coverage"
-          # Single source of truth: coverage configuration lives in justfile
-          just coverage-ci
-          echo "::endgroup::"
-
-          echo "::group::Coverage verification"
-          ls -la coverage/ || true
-
-          if [ ! -f coverage/cobertura.xml ]; then
-            echo "::error::coverage/cobertura.xml not found. cargo-llvm-cov failed to generate XML output."
-            exit 2
-          fi
-          echo "::notice::Coverage report generated successfully: $(wc -l < coverage/cobertura.xml) lines"
-          if [ ! -f target/nextest/coverage/test-results/junit.xml ]; then
-            echo "::error::nextest JUnit report was not generated."
-            exit 2
-          fi
-          echo "::notice::Test results generated successfully."
-          echo "::endgroup::"
+        run: just coverage-ci
         env:
           RUST_BACKTRACE: 1
 

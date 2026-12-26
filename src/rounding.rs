@@ -41,7 +41,8 @@ pub(crate) const fn two_sum_error(left: f64, right: f64, rounded: f64) -> f64 {
     small - virtual_small
 }
 
-/// Decompose a nonzero finite binary64 magnitude as `significand × 2^exponent`.
+/// Decompose a finite binary64 magnitude as `significand × 2^exponent`.
+/// Zero uses the subnormal grid with a zero significand.
 ///
 /// The implicit leading bit is set only for normal numbers. See the binary64
 /// encoding in \[[9](https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#ref-9)\], §3.4, and the parameters in §3.6, Table 3.5.
@@ -63,7 +64,7 @@ pub(crate) const fn decompose_magnitude(value: f64) -> (u128, i64) {
 
 /// Round an exact nonnegative integer times `2^exponent` to binary64.
 /// Words are little-endian, with optional high zero padding. Callers supply
-/// a product of matrix entries or a fixed-size sum of products.
+/// a diagonal product, a fixed-size sum of products or a rational quotient bound.
 /// Return `None` only when rounding would overflow.
 #[expect(
     clippy::cast_possible_wrap,
@@ -104,19 +105,18 @@ pub(crate) const fn round_binary_magnitude(words: &[u64], exponent: i64) -> Opti
         // Two adjacent words cover the guard bit and all retained bits.
         let guard = (shift - 1).cast_unsigned() as usize;
         let word = guard / 64;
-        let bit = guard % 64;
-        let mut pair = words[word] as u128;
-        if word + 1 < used {
-            pair |= (words[word + 1] as u128) << 64;
-        }
-        let kept = (pair >> (bit + 1)) as u64;
+        let bit = (guard % 64) as u32;
+        let low = words[word];
+        let high = if word + 1 < used { words[word + 1] } else { 0 };
+        // Include the guard in the window so even bit 63 needs no shift by 64.
+        let window = high.funnel_shr(low, bit);
+        let kept = window >> 1;
         // A guard bit with a nonzero tail rounds up. At a midpoint,
         // round up only if the retained significand is odd.
-        let guard_mask = 1_u128 << bit;
-        if pair & guard_mask == 0 {
+        if window & 1 == 0 {
             kept
         } else {
-            let mut up = kept & 1 != 0 || pair & (guard_mask - 1) != 0;
+            let mut up = kept & 1 != 0 || low & ((1_u64 << bit) - 1) != 0;
             let mut i = 0;
             while !up && i < word {
                 up = words[i] != 0;
@@ -285,6 +285,24 @@ mod tests {
                     round_binary_magnitude(&words[..len], -1074).map(f64::to_bits),
                     Some(bits)
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn guard_and_sticky_bits_straddle_word_boundaries() {
+        for shift in [63_u32, 64, 65] {
+            // Spacing at 1.0 is 2^-52. Put the guard just below the retained unit.
+            let half = 1_u128 << (shift - 1);
+            let one = 1_u128 << (52 + shift);
+            for (extra, ulps) in [(half - 1, 0), (half, 0), (half + 1, 1), (3 * half, 2)] {
+                let value = one + extra;
+                let words = [
+                    u64::try_from(value & u128::from(u64::MAX)).unwrap(),
+                    u64::try_from(value >> 64).unwrap(),
+                ];
+                let rounded = round_binary_magnitude(&words, -52 - i64::from(shift));
+                assert_eq!(rounded.map(f64::to_bits), Some(1.0_f64.to_bits() + ulps));
             }
         }
     }

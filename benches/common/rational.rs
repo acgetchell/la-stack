@@ -112,7 +112,7 @@ pub(crate) fn rational_input<const D: usize>(kind: RationalInputKind) -> Validat
     assert_eq!(
         matrix
             .solve(&rhs)
-            .or_abort("row-cleared Bareiss benchmark validation solve")
+            .or_abort("row-cleared benchmark validation solve")
             .into_array(),
         expected_solution
     );

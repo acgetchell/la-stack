@@ -9,8 +9,15 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 _python := trim(read(justfile_directory() / ".python-version"))
 _run := "uv run --locked --no-sync --no-python-downloads research-repo-tools toolchain run --"
+_managed_rrt := _run + " research-repo-tools"
+_require := "uv run --isolated --locked --managed-python --only-group tooling research-repo-tools validation require"
 _release_cargo := "uv run --locked --no-sync research-repo-tools toolchain run --tool cargo --"
-release_environment := absolute_path("../release-handoffs/.controllers/" + sha256(justfile_directory()))
+# Keep the selected checkout when invoking a Justfile from a different directory.
+release_environment := absolute_path("../release-handoffs/.controllers/" + sha256(absolute_path(".")))
+_release_cli := "just --justfile " + quote(justfile()) + " --working-directory . release-run --exec-uv " + quote(release_environment) + " run --locked --active --only-group tooling --no-python-downloads python -I -m research_repo_tools"
+# Verify Cargo before RRT filters the controller's executable search path.
+_release := _release_cli + " toolchain run --tool cargo -- python -I -m research_repo_tools release --isolated-runtime"
+_supplier_update := "uv run --isolated --locked --only-group tooling research-repo-tools deps update-python --adopt-supplier tooling"
 
 _pytest_parallel := "-n " + quote(env("LA_STACK_TEST_WORKERS", "4")) + " --dist worksteal --max-worker-restart 0"
 
@@ -20,12 +27,20 @@ _actions_inputs := quote(".github/workflows") + " " + quote(".github/actions")
 # One active-document selection for formatting and checks; retain measured history.
 _markdown_inputs := "--include '*.md' --exclude CHANGELOG.md --exclude 'docs/archive/**' --exclude 'docs/archives/changelog/**' --exclude docs/performance.md --exclude 'docs/performance-runs/**'"
 
-# Coverage (cargo-llvm-cov)
-#
-# Common cargo-llvm-cov arguments for all coverage runs.
+# Share the Cobertura parser across CI and existing reports.
+_coverage_report := "uv run --locked --no-sync research-repo-tools coverage report --report"
+# trim-paths makes workspace paths relative and gives dependencies a virtual /cargo root.
 _coverage_base_args := '''--features exact \
   --workspace --lib --tests \
+  --remap-path-prefix --ignore-filename-regex '^/cargo/(registry|git)/' \
   --verbose'''
+
+# Check the exact feature alone as well as RRT's default and all-feature package comparison.
+[positional-arguments]
+[private]
+_check-package *args:
+    {{ _release_cargo }} cargo publish --locked --package la-stack --registry crates-io --dry-run --features exact
+    {{ _release_cargo }} research-repo-tools validation cargo-package --package la-stack "$@"
 
 # All parallel work shares the completed policy/setup phase in this invocation.
 [parallel]
@@ -49,12 +64,12 @@ _default:
 _ensure-actionlint: _ensure-uv
     uv run --locked actionlint -version >/dev/null
 
-# System prerequisites remain consumer-owned.
+# Setup needs these system executables before the full dev environment exists.
 _ensure-gh:
-    @command -v gh >/dev/null || { echo "GitHub CLI is required on PATH." >&2; exit 1; }
+    {{ _require }} gh
 
 _ensure-jq:
-    @command -v jq >/dev/null || { echo "jq is required on PATH." >&2; exit 1; }
+    {{ _require }} jq
 
 # Check the release bootstrap before Just starts its isolated Python script.
 _ensure-release-uv:
@@ -75,12 +90,6 @@ _ensure-uv:
 
 _ensure-yamllint: _ensure-uv
     uv run --locked yamllint --version >/dev/null
-
-# Run the locked release controller outside the observed checkout, with managed Cargo.
-[positional-arguments]
-[private]
-_release-controller +args:
-    just --justfile {{ quote(justfile()) }} release-run --exec-uv {{ quote(release_environment) }} run --locked --active --only-group tooling --no-python-downloads python -I -m research_repo_tools toolchain run --tool cargo -- research-repo-tools "$@"
 
 # Ordinary checks accept unreleased history; final release validation is stricter.
 [private]
@@ -105,7 +114,7 @@ bench:
 
 # Compare every available Criterion row with a saved baseline; exploratory only.
 bench-compare baseline="last": python-sync
-    {{ _run }} uv run --locked research-repo-tools performance compare target/criterion target/criterion --baseline-sample {{ quote(baseline) }} --format markdown --output target/bench-reports/performance.md
+    {{ _managed_rrt }} performance compare target/criterion target/criterion --baseline-sample {{ quote(baseline) }} --format markdown --output target/bench-reports/performance.md
 
 # Compile benchmark targets with warnings denied; do not measure timings.
 bench-compile:
@@ -131,14 +140,11 @@ bench-linear-form:
 
 # Verify all raw files in a local saved Criterion baseline.
 bench-release-check tag criterion_dir="target/criterion": _ensure-uv
-    {{ _run }} uv run --locked research-repo-tools performance verify-saved tooling/criterion-saved.toml --saved-sample {{ quote(tag) }} --criterion-dir {{ quote(criterion_dir) }}
+    {{ _managed_rrt }} performance verify-saved tooling/criterion-saved.toml --saved-sample {{ quote(tag) }} --criterion-dir {{ quote(criterion_dir) }}
 
-# Discover benchmarks with a fresh Criterion directory and write a local inventory.
-bench-release-inventory: _ensure-uv
-    #!/usr/bin/env bash
-    set -euo pipefail
-    [[ ! -e "${CRITERION_HOME:-target/criterion}" ]] || { echo "Release discovery requires a fresh Criterion directory" >&2; exit 1; }
-    {{ _run }} uv run --locked research-repo-tools performance discover tooling/criterion-inventory.toml --output target/release-benchmark-inventory.json
+# Discover benchmarks in RRT's private per-suite Criterion directories.
+bench-release-inventory: _ensure-uv _ensure-jq
+    {{ _managed_rrt }} performance discover tooling/criterion-inventory.toml --output target/release-benchmark-inventory.json
     jq -r '.suites | to_entries[] | "[release-baseline] \(.key): \(.value | length) benchmarks; nominal warmup + measurement \((.value | length) * 8 / 60) min; planning estimate at 12 s/benchmark \((.value | length) * 12 / 60) min (not an upper bound)"' target/release-benchmark-inventory.json
 
 # Save a local Criterion baseline. Defaults to all public la-stack cases.
@@ -167,14 +173,7 @@ bench-save-baseline tag suite="all":
 
 # Bench the la-stack vs nalgebra/faer comparison suite.
 bench-vs-linalg filter="":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    filter={{ quote(filter) }}
-    if [ -n "$filter" ]; then
-        {{ _run }} cargo bench --locked -p la-stack-comparison --features bench --bench vs_linalg -- "$filter"
-    else
-        {{ _run }} cargo bench --locked -p la-stack-comparison --features bench --bench vs_linalg
-    fi
+    {{ _run }} cargo bench --locked -p la-stack-comparison --features bench --bench vs_linalg {{ if filter == "" { "" } else { "-- " + quote(filter) } }}
 
 # Measure only la-stack rows without generating incomplete peer HTML reports.
 bench-vs-linalg-la-stack:
@@ -182,14 +181,7 @@ bench-vs-linalg-la-stack:
 
 # Quick iteration (reduced runtime, no Criterion HTML).
 bench-vs-linalg-quick filter="":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    filter={{ quote(filter) }}
-    if [ -n "$filter" ]; then
-        {{ _run }} cargo bench --locked -p la-stack-comparison --features bench --bench vs_linalg -- "$filter" --quick --noplot
-    else
-        {{ _run }} cargo bench --locked -p la-stack-comparison --features bench --bench vs_linalg -- --quick --noplot
-    fi
+    {{ _run }} cargo bench --locked -p la-stack-comparison --features bench --bench vs_linalg -- {{ if filter == "" { "" } else { quote(filter) } }} --quick --noplot
 
 # Build the library in the debug profile.
 build:
@@ -205,7 +197,7 @@ cargo-lock-check:
 
 # Generate, normalize, and rotate completed minor series with the pinned shared CLI.
 changelog: tools-check python-sync
-    {{ _run }} research-repo-tools changelog generate
+    {{ _managed_rrt }} changelog generate
 
 # Rotate existing history without regenerating release notes.
 changelog-archive: python-sync
@@ -213,22 +205,17 @@ changelog-archive: python-sync
 
 # Check release headings and all archives without writing files.
 changelog-check: tools-check python-sync
-    #!/usr/bin/env bash
-    set -euo pipefail
-    shopt -s nullglob
     uv run --locked --group dev research-repo-tools changelog check
-    {{ _run }} rumdl check --no-cache --config pyproject.toml CHANGELOG.md docs/archives/changelog/*.md
+    {{ _managed_rrt }} files run --include CHANGELOG.md --include 'docs/archives/changelog/*.md' -- rumdl check --no-cache --config pyproject.toml
 
 # Preview changelog generation; tagged previews default to the prepared citation date.
 [positional-arguments]
 changelog-preview *args: tools-check python-sync
-    #!/usr/bin/env bash
-    set -euo pipefail
-    {{ _run }} uv run --locked --no-sync research-repo-tools changelog generate --dry-run "$@"
+    {{ _managed_rrt }} changelog generate --dry-run "$@"
 
 # Generate a prospective release using the citation date unless an ISO date is supplied.
 changelog-release tag date="": tools-check python-sync
-    {{ _run }} uv run --locked --no-sync research-repo-tools changelog generate --tag {{ quote(tag) }} {{ if date == "" { "" } else { "--date " + quote(date) } }}
+    {{ _managed_rrt }} changelog generate --tag {{ quote(tag) }} {{ if date == "" { "" } else { "--date " + quote(date) } }}
 
 # Check code, documentation and configuration without changing sources.
 check: lint-code lint-docs lint-config
@@ -273,11 +260,15 @@ ci-rust: python-sync tools-check _ci-rust
 citation-check: _ensure-uv
     uvx --python {{ quote(_python) }} --from cffconvert==2.0.0 cffconvert --validate -i CITATION.cff
 
-# Clean build artifacts
+# Clean local Cargo artifacts and the exported coverage report.
 clean:
     {{ _run }} cargo clean
-    rm -rf target/llvm-cov
-    rm -rf coverage
+    rm -f coverage/cobertura.xml
+
+# Remove obsolete tools, old coverage runs and stale reviews, then prune the shared uv cache. Preview with --dry-run.
+[positional-arguments]
+clean-shared *args:
+    uv run --no-cache --locked --no-sync --no-python-downloads research-repo-tools clean "$@"
 
 # Check every workspace target with default and all features.
 clippy-all-targets:
@@ -295,38 +286,34 @@ clippy-exact:
 
 # Coverage analysis for local development (HTML output)
 coverage: tools-check
-    #!/usr/bin/env bash
-    set -euo pipefail
-
     mkdir -p target/llvm-cov
     {{ _run }} cargo llvm-cov nextest {{ _coverage_base_args }} --open --output-dir target/llvm-cov -P coverage
     echo "Coverage report generated: target/llvm-cov/html/index.html"
 
 # Coverage analysis for CI (XML output for Codecov)
 coverage-ci: tools-check
-    #!/usr/bin/env bash
-    set -euo pipefail
-
     mkdir -p coverage
     {{ _run }} cargo llvm-cov nextest {{ _coverage_base_args }} --cobertura --output-path coverage/cobertura.xml -P coverage
+    {{ _coverage_report }} coverage/cobertura.xml
+    @report=target/nextest/coverage/test-results/junit.xml; [[ -f "$report" && -s "$report" ]] || { echo "Missing or empty nextest report: $report" >&2; exit 2; }
 
 # Summarize an existing Cobertura report without rerunning coverage.
 coverage-report report="coverage/cobertura.xml": python-sync
-    uv run --locked research-repo-tools coverage report --report {{ quote(report) }}
+    {{ _coverage_report }} {{ quote(report) }}
 
 # Preview a configured Python/Cargo source transition; pass --apply to publish manifests and locks.
 [positional-arguments]
 dependency-source name *args:
-    {{ _run }} uv run --locked --no-sync research-repo-tools deps source "$@"
+    uv run --locked --only-group tooling --inexact research-repo-tools deps source "$@"
 
-# Documentation build checks for the default and exact-feature public APIs.
+# Check the packaged library documentation on pinned Rust with default and exact features.
 doc-check:
-    RUSTDOCFLAGS='-D warnings' {{ _run }} cargo doc --no-deps
-    RUSTDOCFLAGS='-D warnings' {{ _run }} cargo doc --no-deps --features exact
+    {{ _release_cargo }} research-repo-tools validation cargo-docs la-stack
+    {{ _release_cargo }} research-repo-tools validation cargo-docs la-stack --features exact
 
 # Build and run all library examples, including exact arithmetic.
 examples:
-    {{ _run }} research-repo-tools validation cargo-examples tooling/examples.toml
+    {{ _managed_rrt }} validation cargo-examples tooling/examples.toml
 
 # Fix (mutating): apply formatters/auto-fixes
 fix: toml-fix fmt python-fix shell-fix markdown-fix yaml-fix
@@ -361,7 +348,7 @@ lint-docs: markdown-ci _version-check changelog-check
 
 # Check active Markdown formatting, local links, and line lengths.
 markdown-check: tools-check _ensure-uv
-    {{ _run }} research-repo-tools files run {{ _markdown_inputs }} -- rumdl check
+    {{ _managed_rrt }} files run {{ _markdown_inputs }} -- rumdl check
     uv run --locked research-repo-tools files run {{ _markdown_inputs }} --exclude README.md -- research-repo-tools docs check-lines
 
 # Check active Markdown and spelling without changing files.
@@ -370,7 +357,7 @@ markdown-ci: markdown-check spell-check
 
 # Format active Markdown files; preserve generated and archived records.
 markdown-fix: tools-check
-    {{ _run }} research-repo-tools files run {{ _markdown_inputs }} -- rumdl check --fix
+    {{ _managed_rrt }} files run {{ _markdown_inputs }} -- rumdl check --fix
 
 # Capture retained scratch evidence. Pass --promote to publish its report in the same operation.
 [positional-arguments]
@@ -389,34 +376,32 @@ performance-capture *args:
     if [[ $default_intent == true ]]; then
         set -- --release-intent "$@"
     fi
-    {{ _run }} uv run --locked --no-sync research-repo-tools performance capture tooling/performance-release.toml "$@"
+    {{ _managed_rrt }} performance capture tooling/performance-release.toml "$@"
 
 # Render the retained release report offline, with independent eligibility checks.
 performance-doc: python-sync
-    {{ _run }} uv run --locked research-repo-tools performance promote tooling/performance-report.toml
+    {{ _managed_rrt }} performance promote tooling/performance-report.toml
 
 # Compare the working tree with a compatible latest release from v0.6.0 onward.
 performance-local: _ensure-gh python-sync
-    {{ _run }} uv run --locked research-repo-tools performance measure tooling/measurements/full.toml --mode current-vs-latest --repository acgetchell/la-stack --payload target/bench-reports/full/run.json --manifest target/bench-reports/full/evidence.json --report target/bench-reports/full/report.md
+    {{ _managed_rrt }} performance measure tooling/measurements/full.toml --mode current-vs-latest --repository acgetchell/la-stack --payload target/bench-reports/full/run.json --manifest target/bench-reports/full/evidence.json --report target/bench-reports/full/report.md
 
 # Compare eight non-exact metrics with current nalgebra and faer timings.
 performance-local-non-exact: _ensure-gh python-sync
-    {{ _run }} uv run --locked research-repo-tools performance measure tooling/measurements/non-exact.toml --mode current-vs-latest --repository acgetchell/la-stack --payload target/bench-reports/non-exact/run.json --manifest target/bench-reports/non-exact/evidence.json --report target/bench-reports/non-exact/report.md
+    {{ _managed_rrt }} performance measure tooling/measurements/non-exact.toml --mode current-vs-latest --repository acgetchell/la-stack --payload target/bench-reports/non-exact/run.json --manifest target/bench-reports/non-exact/evidence.json --report target/bench-reports/non-exact/report.md
 
 # Measure two existing tags with the full or non-exact declaration.
 performance-measure current_tag baseline_tag view="full": python-sync
-    {{ _run }} uv run --locked research-repo-tools performance measure {{ quote("tooling/measurements/" + view + ".toml") }} {{ quote(current_tag) }} {{ quote(baseline_tag) }} --payload {{ quote("target/bench-reports/" + view + "/run.json") }} --manifest {{ quote("target/bench-reports/" + view + "/evidence.json") }} --report {{ quote("target/bench-reports/" + view + "/report.md") }}
+    {{ _managed_rrt }} performance measure {{ quote("tooling/measurements/" + view + ".toml") }} {{ quote(current_tag) }} {{ quote(baseline_tag) }} --payload {{ quote("target/bench-reports/" + view + "/run.json") }} --manifest {{ quote("target/bench-reports/" + view + "/evidence.json") }} --report {{ quote("target/bench-reports/" + view + "/report.md") }}
 
 # Save independent source assertions; opt in to fetching with --fetch-tags --allow-git-mutations.
 [positional-arguments]
 performance-prepare *args: _ensure-gh python-sync
-    #!/usr/bin/env bash
-    set -euo pipefail
-    {{ _run }} uv run --locked --no-sync research-repo-tools performance prepare tooling/performance-release.toml "$@"
+    {{ _managed_rrt }} performance prepare tooling/performance-release.toml "$@"
 
 # Promote the release series scratch run; missing inputs never fall back.
 performance-promote: python-sync
-    {{ _run }} uv run --locked research-repo-tools performance promote tooling/performance-report.toml --payload target/bench-reports/public/run.json --manifest target/bench-reports/public/evidence.json
+    {{ _managed_rrt }} performance promote tooling/performance-report.toml --payload target/bench-reports/public/run.json --manifest target/bench-reports/public/evidence.json
 
 # Publish the README using preparation, an explicit current series baseline, or a pair.
 [positional-arguments]
@@ -435,7 +420,7 @@ performance-readme *args: python-sync
             *) echo "Expected a release and revision for each selected benchmark source." >&2; exit 2 ;;
         esac
     fi
-    {{ _run }} uv run --locked --no-sync research-repo-tools performance readme tooling/performance-release.toml "$@"
+    {{ _managed_rrt }} performance readme tooling/performance-release.toml "$@"
 
 # Fetch tags, prepare source assertions, measure, retain, and promote the release report.
 performance-release progress="human" cadence="300" checkpoint="target/bench-reports/public/checkpoint" mode="fresh": _ensure-gh python-sync
@@ -447,12 +432,12 @@ performance-release progress="human" cadence="300" checkpoint="target/bench-repo
     args=(--checkpoint {{ quote(checkpoint) }})
     case {{ quote(mode) }} in
         fresh)
-            {{ _run }} uv run --locked --no-sync research-repo-tools performance prepare tooling/performance-release.toml --fetch-tags --allow-git-mutations --release-intent "${args[@]}"
+            {{ _managed_rrt }} performance prepare tooling/performance-release.toml --fetch-tags --allow-git-mutations --release-intent "${args[@]}"
             ;;
         resume) args+=(--resume) ;;
         *) echo "mode must be fresh or resume" >&2; exit 2 ;;
     esac
-    {{ _run }} uv run --locked --no-sync research-repo-tools performance release tooling/performance-release.toml --release-intent --progress {{ quote(progress) }} --progress-cadence {{ quote(cadence) }} "${args[@]}"
+    {{ _managed_rrt }} performance release tooling/performance-release.toml --release-intent --progress {{ quote(progress) }} --progress-cadence {{ quote(cadence) }} "${args[@]}"
 
 # Revalidate a checkpoint and acquire only eligible missing work, reusing saved preparation.
 performance-resume checkpoint="target/bench-reports/public/checkpoint" progress="human" cadence="300": (performance-release progress cadence checkpoint "resume")
@@ -476,12 +461,10 @@ plot-vs-linalg current_tag current_revision *args: python-sync
     fi
     view=${1:-lu_solve-median-linear}
     input=${2:-retained}
-    {{ _run }} uv run --locked research-repo-tools performance publish "tooling/plots/$input/$view.toml" --artifacts-only "${sources[@]}"
+    {{ _managed_rrt }} performance publish "tooling/plots/$input/$view.toml" --artifacts-only "${sources[@]}"
 
-# Verify clean Cargo source packaging with default and exact features, without upload.
-publish-check:
-    {{ _release_cargo }} cargo publish --locked --package la-stack --registry crates-io --dry-run
-    {{ _release_cargo }} cargo publish --locked --package la-stack --registry crates-io --dry-run --features exact
+# Verify default, exact and all-feature Cargo packages without upload.
+publish-check: _check-package
 
 # Check Python formatting, lint, fixtures, and types.
 python-check: python-sync
@@ -523,60 +506,57 @@ release-assets +args:
 # Verify the staged benchmark attachment or use --resume-fetch after a proven transient read failure.
 [positional-arguments]
 release-benchmarks tag *args:
-    just _release-controller release workflow benchmarks "$@"
+    {{ _release }} workflow benchmarks "$@"
 
 # Verify upstream tooling publication before release preparation or acquisition.
 release-dependencies:
-    {{ _run }} uv run --locked --no-sync research-repo-tools release dependencies
+    {{ _managed_rrt }} release dependencies
 
 # Rebuild declared registry sources and authenticate this machine's installed wheels.
 release-dependency-builds: python-sync
     uv run --locked --no-sync research-repo-tools release cargo-fetch
-    {{ _release_cargo }} uv run --locked --no-sync research-repo-tools release dependency-builds
+    {{ _release_cargo }} research-repo-tools release dependency-builds
 
 # Freeze the original native and benchmark evidence for the clean main commit.
 [positional-arguments]
 release-evidence *args:
-    just _release-controller release evidence accept "$@"
+    {{ _release }} evidence accept "$@"
 
 # Compare the staged draft and generated notes with their original identities.
 [positional-arguments]
 release-inspect tag:
-    just _release-controller release workflow inspect "$1"
+    {{ _release }} workflow inspect "$1"
 
 # Print release notes from the root changelog or a completed minor archive.
 release-notes tag: python-sync
     uv run --locked --group dev research-repo-tools changelog notes {{ quote(tag) }}
 
-# Verify default and all-feature archive identity and the exact-feature dry run.
-[positional-arguments]
-release-package directory:
-    {{ _release_cargo }} cargo publish --locked --package la-stack --registry crates-io --dry-run --features exact
-    {{ _release_cargo }} research-repo-tools validation cargo-package --package la-stack --output "$1"
+# Retain the verified Cargo archive after the same checks as publish-check.
+release-package directory: (_check-package "--output" directory)
 
 # Verify the clean release commit against the original, independently retained acquisition.
 release-preflight:
-    just _release-controller release workflow preflight
+    {{ _release }} workflow preflight
 
 # Publish the reviewed immutable inventory to GitHub.
 [positional-arguments]
 release-publish tag *args:
-    just _release-controller release workflow publish "$@" --approve
+    {{ _release }} workflow publish "$@" --approve
 
 # Recover a failed original published event against the reviewed crate.
 [positional-arguments]
 release-recover-event tag +args:
-    just _release-controller release workflow recover-event "$@"
+    {{ _release }} workflow recover-event "$@"
 
 # Check whether the registry version is present or absent. Use release-verify for its checksum.
 [positional-arguments]
 release-registry tag +args:
-    just _release-controller release registry "$@"
+    {{ _release }} registry "$@"
 
 # Recheck the complete draft and record its reviewed digest.
 [positional-arguments]
 release-review tag *args:
-    just _release-controller release workflow review "$@"
+    {{ _release }} workflow review "$@"
 
 # Invoke a Just recipe under the reviewed exact uv, including from a mismatched shell.
 [env("RRT_RELEASE_JUSTFILE", justfile())]
@@ -622,22 +602,22 @@ release-run +args: _ensure-release-uv
 # Stage the verified files or resume the journal on the same draft.
 [positional-arguments]
 release-stage *args:
-    just _release-controller release workflow stage "$@" --approve
+    {{ _release }} workflow stage "$@" --approve
 
 # Show the retained state for this release commit.
 [positional-arguments]
 release-status *args:
-    just _release-controller release workflow status "$@"
+    {{ _release }} workflow status "$@"
 
 # Open or recover the protected crates.io deployment.
 [positional-arguments]
 release-upload tag *args:
-    just _release-controller release workflow upload "$@" --approve
+    {{ _release }} workflow upload "$@" --approve
 
 # Verify the immutable release inventory and the published crate checksum.
 [positional-arguments]
 release-verify tag *args:
-    just _release-controller release workflow verify "$@"
+    {{ _release }} workflow verify "$@"
 
 # Require final changelog, citation date and package metadata agreement.
 release-version-check: python-sync
@@ -658,9 +638,15 @@ rust-core-check: cargo-lock-check fmt-check clippy-core doc-check semgrep-valida
 # Run the shared dependency and full-history secret scans.
 security: audit security-secrets
 
-# Scan reachable Git history and current tracked/nonignored files with redacted reports.
-security-secrets:
-    uv run --locked --group dev research-repo-tools security secrets
+# Summarize the redacted Gitleaks reports without rescanning.
+[positional-arguments]
+security-findings *args:
+    uv run --locked --group dev research-repo-tools security findings "$@"
+
+# Scan Git history and working files. Pass --include-verified-tukey to retain all native hits.
+[positional-arguments]
+security-secrets *args:
+    uv run --locked --group dev research-repo-tools security secrets "$@"
 
 # Scan source, documentation and workflows with shared and project rules.
 semgrep: _ensure-uv
@@ -678,13 +664,24 @@ semgrep-validate: python-sync
     uv run --locked --group dev research-repo-tools semgrep validate
 
 # Install declared managed tools and explicitly synchronize dev.
-setup: _ensure-gh _ensure-jq
-    uv run --locked --managed-python --only-group tooling research-repo-tools setup
+setup: setup-tools
     {{ _run }} cargo build
 
 # Tool-only setup; compilation belongs to setup.
 setup-tools: _ensure-gh _ensure-jq
     uv run --locked --managed-python --only-group tooling research-repo-tools setup
+
+# Preview RRT adoption and its reusable workflow pin together.
+shared-python-plan:
+    {{ _supplier_update }} --dry-run
+
+# Apply only the supplier changes reviewed in shared-python-plan.
+shared-python-update plan_id:
+    {{ _supplier_update }} --apply-plan {{ quote(plan_id) }}
+
+# Verify the reusable workflow against the published RRT pin without editing files.
+shared-python-workflows-check:
+    uv run --isolated --locked --only-group tooling research-repo-tools toolchain supplier-workflows-check
 
 # Check shell script lint and formatting.
 shell-check: _ensure-shellcheck _ensure-shfmt
@@ -697,12 +694,12 @@ shell-fix: _ensure-shfmt
 
 # Spell check (typos)
 spell-check: tools-check
-    {{ _run }} research-repo-tools files run --exclude typos.toml -- typos --config typos.toml --force-exclude --
+    {{ _managed_rrt }} files run --exclude typos.toml -- typos --config typos.toml --force-exclude --
 
-# Recheck final evidence and create the annotated tag. Pass --dry-run to preview.
+# Create and verify an annotated tag in RRT's isolated runtime. Pass --dry-run to preview.
 [positional-arguments]
 tag version *args:
-    just _release-controller changelog tag "$@"
+    {{ _release_cli }} changelog tag "$@" --isolated-runtime
 
 # Run library unit tests and default-feature doctests.
 test: test-unit test-doc
@@ -741,7 +738,7 @@ test-integration-compile: tools-check
 # Run Python consumer integration and benchmark-policy tests.
 [positional-arguments]
 test-python *args: tools-check python-sync
-    {{ _run }} uv run --locked --no-sync pytest -q {{ _pytest_parallel }} --durations=20 "$@"
+    {{ _run }} pytest -q {{ _pytest_parallel }} --durations=20 "$@"
 
 # Run ordinary Rust tests and both doctest configurations. Use test-slow for release-only tests.
 test-rust: test-rust-ci test-doc test-doc-exact
@@ -764,19 +761,19 @@ toml-check: toml-parse-check toml-fmt-check toml-lint
 
 # Format maintained TOML files.
 toml-fix: tools-check
-    {{ _run }} research-repo-tools files run --include '*.toml' -- taplo fmt
+    {{ _managed_rrt }} files run --include '*.toml' -- taplo fmt
 
 # Check TOML formatting without changing files.
 toml-fmt-check: tools-check
-    {{ _run }} research-repo-tools files run --include '*.toml' -- taplo fmt --check
+    {{ _managed_rrt }} files run --include '*.toml' -- taplo fmt --check
 
 # Lint maintained TOML files.
 toml-lint: tools-check
-    {{ _run }} research-repo-tools files run --include '*.toml' -- taplo lint
+    {{ _managed_rrt }} files run --include '*.toml' -- taplo lint
 
 # Validate TOML syntax independently with Python's standard-library parser.
 toml-parse-check: python-sync
-    uv run --locked research-repo-tools files run --include '*.toml' -- uv run --locked python -c 'import pathlib, sys, tomllib; [tomllib.loads(pathlib.Path(path).read_text(encoding="utf-8")) for path in sys.argv[1:]]'
+    uv run --locked research-repo-tools files run --include '*.toml' -- python -I -c 'import pathlib, sys, tomllib; [tomllib.loads(pathlib.Path(path).read_text(encoding="utf-8")) for path in sys.argv[1:]]'
 
 # Check installed tools without synchronization, downloads, or installation.
 [positional-arguments]
@@ -843,7 +840,7 @@ update-uv:
 [doc('Update package, citation, lockfile, and non-artifact documentation release versions.')]
 [positional-arguments]
 update-version tag *args: _ensure-gh python-sync
-    {{ _run }} research-repo-tools release update "$@"
+    {{ _managed_rrt }} release update "$@"
 
 # Check maintained JSON syntax.
 validate-json: _ensure-jq
@@ -858,11 +855,11 @@ yaml-check: yaml-fmt-check yaml-lint
 
 # Format maintained YAML and CFF files.
 yaml-fix: tools-check
-    {{ _run }} research-repo-tools files run --include '*.yml' --include '*.yaml' --include CITATION.cff -- dprint fmt --incremental=false
+    {{ _managed_rrt }} files run --include '*.yml' --include '*.yaml' --include CITATION.cff -- dprint fmt --incremental=false
 
 # Check YAML and CFF formatting without changing files.
 yaml-fmt-check: tools-check
-    {{ _run }} research-repo-tools files run --include '*.yml' --include '*.yaml' --include CITATION.cff -- dprint check --incremental=false
+    {{ _managed_rrt }} files run --include '*.yml' --include '*.yaml' --include CITATION.cff -- dprint check --incremental=false
 
 # Lint maintained YAML and CFF files.
 yaml-lint: _ensure-yamllint

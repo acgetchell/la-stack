@@ -177,7 +177,7 @@ rules:
         defensive rescanning on the hot path.
     paths:
       include:
-        - "/src/exact.rs"
+        - "/src/exact/**/*.rs"
         - "/tests/semgrep/src/project_rules/finite_api_contract.rs"
     pattern-regex: '(?m)^\s*pub\s+(?:const\s+)?fn\s+det_sign_exact\s*\([^)]*\)\s*->(?!\s*DeterminantSign\b)\s*[^{;\n]+' # yamllint disable-line rule:line-length
 
@@ -395,54 +395,6 @@ rules:
     pattern-either:
       - pattern: $VALUE.unwrap()
       - pattern: $VALUE.expect(...)
-
-  - id: la-stack.github-actions.external-action-sha-pinned
-    languages:
-      - regex
-    severity: WARNING
-    message: "Pin external GitHub Actions to a full 40-character commit SHA."
-    metadata:
-      category: security
-      rationale: "Moving tags can change workflow behavior without review."
-    paths:
-      include:
-        - "/.github/workflows/**/*.yml"
-        - "/.github/workflows/**/*.yaml"
-        - "/.github/actions/**/*.yml"
-        - "/.github/actions/**/*.yaml"
-        - "/tests/semgrep/.github/actions/**/*.yml"
-        - "/tests/semgrep/.github/actions/**/*.yaml"
-        - "/tests/semgrep/.github/workflows/**/*.yml"
-        - "/tests/semgrep/.github/workflows/**/*.yaml"
-    patterns:
-      - pattern-regex: >-
-          (?mx)^ [ \t]* (?: - [ \t]* )? ["']?uses["']?: [ \t]* ["']?
-          (?!\./|docker://) [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ (?:/[A-Za-z0-9_.-]+)* @
-          (?![a-fA-F0-9]{40}["']?[ \t]*(?:\#|$)) [^\s#'"]+
-
-  - id: la-stack.github-actions.external-action-version-comment
-    languages:
-      - regex
-    severity: WARNING
-    message: "Keep a readable version comment next to external GitHub Action SHA pins."
-    metadata:
-      category: maintainability
-      rationale: "Version comments make Dependabot updates and human review manageable."
-    paths:
-      include:
-        - "/.github/workflows/**/*.yml"
-        - "/.github/workflows/**/*.yaml"
-        - "/.github/actions/**/*.yml"
-        - "/.github/actions/**/*.yaml"
-        - "/tests/semgrep/.github/actions/**/*.yml"
-        - "/tests/semgrep/.github/actions/**/*.yaml"
-        - "/tests/semgrep/.github/workflows/**/*.yml"
-        - "/tests/semgrep/.github/workflows/**/*.yaml"
-    patterns:
-      - pattern-regex: >-
-          (?mx)^ [ \t]* (?: - [ \t]* )? ["']?uses["']?: [ \t]* ["']?
-          (?!\./|docker://) [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ (?:/[A-Za-z0-9_.-]+)* @
-          [a-fA-F0-9]{40} ["']? [ \t]* $
 
   - id: la-stack.github-actions.zizmor-tool-version-pinned
     languages:

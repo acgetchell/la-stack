@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import pytest
 from research_repo_tools import release_staging, staged_benchmark
 from research_repo_tools.evidence import deterministic_json, sha256
-from research_repo_tools.release_assets import GitHubRelease, ReleaseTarget
+from research_repo_tools.release_assets import GitHubRelease, ReleaseAsset, ReleaseTarget
 
 from tests.tooling.support_checkout import REPO_ROOT as ROOT
 from tests.tooling.support_evidence import REPOSITORY, run_release_step, staged_transfer
@@ -31,10 +31,9 @@ def release_record(files: dict[str, bytes]) -> GitHubRelease:
         draft=True,
         immutable=False,
         prerelease=False,
-        assets=tuple((name, i, len(payload), sha256(payload)) for i, (name, payload) in enumerate(files.items(), 1)),
+        asset_records=tuple(ReleaseAsset(name, i, len(payload), sha256(payload), "uploaded") for i, (name, payload) in enumerate(files.items(), 1)),
         title=TAG,
         body="Reviewed notes",
-        asset_states=tuple((i, "uploaded") for i in range(1, len(files) + 1)),
         html_url=f"https://github.com/{REPOSITORY}/releases/tag/{TAG}",
     )
 
@@ -66,11 +65,7 @@ def test_checkout_free_reads_authenticate_entire_original_transfer(
         monkeypatch.setenv(key, value)
     observed = release_record(FILES)
     if failure == "asset-id":
-        observed = replace(
-            observed,
-            assets=tuple((name, identifier + 1, size, digest) for name, identifier, size, digest in observed.assets),
-            asset_states=tuple((identifier + 1, state) for identifier, state in observed.asset_states),
-        )
+        observed = replace(observed, asset_records=tuple(replace(asset, identifier=asset.identifier + 1) for asset in observed.asset_records))
     monkeypatch.setattr(staged_benchmark if confirm else release_staging, "_observe_release_target", lambda *_args, **_kwargs: observed)
 
     def download(_root: Path, _repo: str, identifier: int, _size: int) -> bytes:

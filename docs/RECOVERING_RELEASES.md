@@ -447,7 +447,7 @@ If the receipt, accepted native evidence or immutable asset identities differ, h
 
 ## Recover crates.io publication
 
-RRT 0.3.7 diagnostics about a missing publication or published-event receipt refer to “Step 2.5”.
+RRT 0.3.8 diagnostics about a missing publication or published-event receipt refer to “Step 2.5”.
 In this guide, [publish the GitHub release in step 2.12](RELEASING.md#212-publish-the-github-release) and
 [verify its event receipt in step 2.13](RELEASING.md#213-verify-the-published-github-release).
 
@@ -515,5 +515,5 @@ and `just doc-check`; PR tests use simulated providers and never upload crates.
 Native CI and successful approved publication remain separate rollout evidence.
 Once the registration and environment are correct, [dispatch the crates.io workflow](RELEASING.md#215-dispatch-the-cratesio-workflow).
 
-[draft-recovery]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/docs/PREPARING_DRAFTS.md#retry-and-recovery
-[rrt-notes]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/docs/GENERATING_CHANGELOGS.md#preserving-published-notes-when-changing-renderers
+[draft-recovery]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.8/docs/PREPARING_DRAFTS.md#retry-and-recovery
+[rrt-notes]: https://github.com/acgetchell/research-repo-tools/blob/v0.3.8/docs/GENERATING_CHANGELOGS.md#preserving-published-notes-when-changing-renderers

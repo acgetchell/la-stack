@@ -397,6 +397,25 @@ fn exponent_boundaries_and_error_precedence() {
 }
 
 #[test]
+fn wide_cross_factors_cancel_before_polynomial_terms_merge() {
+    let p = (BigInt::ONE << 4096_u32) + 1_u8;
+    let q = (BigInt::ONE << 4096_u32) + 3_u8;
+    let term = |n, d| SparsePolynomial::try_from_terms([(1, BigRational::new_raw(n, d))]).unwrap();
+    // The two diagonal factors cancel across the product to give -2/3.
+    // Subtracting 1/6 then gives the canonical coefficient -5/6.
+    let matrix = [
+        [term(-(&p * 2_u8), q.clone()), term(1.into(), 2.into())],
+        [term(1.into(), 3.into()), term(-q, -(&p * 3_u8))],
+    ];
+    let result = polynomial_determinant(&matrix, BUDGET).unwrap();
+    assert_eq!(result.terms().len(), 1);
+    assert_eq!(
+        result.terms()[&2].clone().into_raw(),
+        ((-5).into(), 6.into())
+    );
+}
+
+#[test]
 fn coefficients_remain_exact_beyond_binary64_range() {
     let wide = BigInt::ONE << 2048;
     let a = BigRational::new(&wide + 1, 3.into());

@@ -113,7 +113,7 @@ values and sparse polynomials use heap allocation.
 
 ## 🚀 Quickstart
 
-This checkout requires Rust 1.100.1 or newer. The installation examples and
+This checkout requires Rust 1.101.0 or newer. The installation examples and
 [API reference][api-reference] target the latest published release. On
 `main`, see the [changelog][changelog] for changes since that release.
 
@@ -612,9 +612,9 @@ The [full report](https://github.com/acgetchell/la-stack/blob/main/docs/performa
 includes the recorded estimates and confidence intervals.
 The exact release selection includes rational-input groups for D=2 through D=8,
 covering `RationalMatrix::det_sign`, `det`, and `solve` with Criterion point
-estimates and confidence intervals. The first release in a benchmark series
-reports absolute timings. Cross-release comparisons require matching groups
-on both revisions. Historical reports keep their original coverage notes. The benchmark target also provides
+estimates and confidence intervals. Each release reports absolute timings
+for the current revision. Optional paired diagnostics compare matching groups
+under the same toolchain. Historical reports keep their original coverage notes. The benchmark target also provides
 `BigRational` Gaussian references for optional diagnostics; those reference
 timings are excluded from required release acquisition.
 

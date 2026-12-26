@@ -90,25 +90,25 @@ sign follows from `det_int` alone.
 Zero rows use exponent zero. Dimensions 0–4 use direct integer determinant
 expansions; D ≥ 5 uses integer-only Bareiss elimination \[[7]\]. Neither
 path constructs `BigRational` values or performs GCD normalization.
-See `src/exact.rs` for the full architecture description.
+See the [row decomposition](src/exact/decomposition.rs),
+[determinant kernel](src/exact/determinant.rs), and
+[shared elimination](src/exact/bareiss.rs).
 
 ### Exact linear system solve (hybrid Bareiss / BigRational)
 
-`Matrix::solve_exact()` shares the determinant path's exact `f64` decomposition
-and integer scaling. Matrix and RHS entries are decomposed via
-IEEE 754 bit extraction \[[9]\]. Matrix and RHS scales start from their respective minimum
-exponents. When `|e_rhs − e_matrix| ≤ 64`, both sides use `min(e_rhs, e_matrix)` as the shared
-scale; when `|e_rhs − e_matrix| > 64`, they retain independent scales so one side is not
-inflated excessively.
-Forward elimination runs in `BigInt` using Bareiss fraction-free updates
-\[[7]\]—no `BigRational` and no GCD normalisation in the `O(D³)` phase. Back-substitution
-also accumulates in integers over a shared denominator. Reducing each solved row grows
-that denominator only as needed; final outputs are canonicalized into `BigRational`.
-The invariant and denominator-growth argument are in the
-[mathematical basis](docs/mathematical_basis.md#exact-arithmetic-over-binary64-inputs).
-Row swaps from first-non-zero pivoting are applied to both the
-matrix and RHS. After back-substitution, multiplying by the exact power-of-two scale ratio
-`2^(e_rhs − e_matrix)` recovers the solution to the original `A x = b` system.
+`Matrix::solve_exact()` shares the determinant path's IEEE 754 decomposition
+\[[9]\]. It cancels common odd factors across each augmented row, scales the
+matrix rows independently and restores the exact power of two factored out
+of the right-hand side. The [binary64 derivation][binary64-inputs]
+shows why this preserves the solution.
+
+Both input domains share the [integer solver][integer-solves].
+It uses Cramer's rule for two equations \[[12]\] and can recover small solutions
+of wider systems by Wang's rational reconstruction \[[25]\] with full-rank and
+exact residual checks. The general fallback uses fraction-free Bareiss
+elimination \[[7]\] and integer back-substitution \[[11]\]. The adjugate identity
+\[[12]\] permits a common denominator equal to the signed final pivot. When
+much of that pivot cancels, the denominator grows only as needed.
 The returned `RationalVector` supports [strict and rounded conversion](#exact-to-binary64-conversion)
 without repeating elimination.
 
@@ -117,17 +117,18 @@ without repeating elimination.
 `RationalMatrix` and `RationalVector` accept exact rational coefficients and
 canonicalize each quotient to lowest terms with a positive denominator. For row
 `i`, a positive denominator LCM `s_i` makes `A_int[i, :] = s_i A[i, :]` integral.
-For positive operands, `lcm(a, b) = (a / gcd(a, b)) × b`. When a GCD is needed,
-the crate calls `Integer::lcm` on [`u128`](https://docs.rs/num-integer/0.1.47/src/num_integer/lib.rs.html#873)
-if both operands fit in `u64`, and on [`BigInt`](https://docs.rs/num-bigint/0.4.8/src/num_bigint/biguint.rs.html#247)
-otherwise. Both implementations use Stein's binary GCD algorithm \[[23]\] and divide
-out the common factor before multiplying.
+For positive operands, `lcm(a, b) = a × (b / gcd(a, b))`. Row clearing keeps
+the running LCM in a checked `u64` while it fits. The product of two word-sized
+operands fits in [`u128`](https://docs.rs/num-integer/0.1.47/src/num_integer/lib.rs.html#873).
+For larger operands, row clearing uses the same
+[integer GCD][wide-reduction]
+as fraction reduction, combining removal of powers of two \[[23]\] with
+Lehmer's method of accumulating Euclidean steps in a two-by-two matrix \[[24]\].
 
 Determinant multilinearity gives `det(A_int) = (Π s_i) det(A)` \[[12]\]: the
 positive scales preserve sign, and determinant values divide by their product.
-General solves include the RHS denominator in each row's LCM, preserving the solution
-set of the augmented system. The resulting integer matrices reuse direct
-expansions through D=4 and the Bareiss determinant/solve backend \[[7]\].
+General solves scale each augmented row, including the RHS, by one positive
+factor, then use the [shared integer solver][integer-solves].
 Triangular systems, including row permutations, instead use direct rational
 forward/back-substitution \[[11], [12]\]. Distinct first or last non-zero columns
 prove the triangular ordering and non-zero pivots before division.
@@ -135,8 +136,7 @@ See the [rational-input construction](docs/mathematical_basis.md#exact-arithmeti
 
 `RationalVector::dot` and `rational_dot` evaluate the defining inner product
 `Σ x_i y_i` over exact rationals \[[12]\], reducing products and sums to canonical
-quotients. Integer arithmetic introduces no rounding; the slice adapter validates
-shape and denominators before reduction.
+quotients. The slice adapter validates shape and denominators before reduction.
 
 ### Exact sparse polynomial determinants
 
@@ -157,9 +157,11 @@ system; perturbation encoding and geometric sign interpretation remain downstrea
 Strict conversion accepts only dyadic rationals whose reduced significand and
 exponent fit binary64 exactly. Rounded conversion uses round-to-nearest,
 ties-to-even, including subnormal values and signed underflow to zero \[[9], [10]\].
-The integer-and-exponent determinant path reads retained, guard, and sticky
-bits directly from `BigInt`; rational-value rounding delegates to
-`num-rational`'s `ToPrimitive::to_f64`. Both paths reject rounding overflow.
+Strict conversion of a raw quotient tests divisibility by the odd part of
+its denominator. The integer-and-exponent determinant path reads retained,
+guard, and sticky bits directly from `BigInt`. Wide rational rounding uses
+leading words and exact midpoint comparisons, with `num-rational`'s
+`ToPrimitive::to_f64` as a fallback. Both paths reject rounding overflow.
 `RequiresRounding` means a strict conversion failed but finite rounded output
 is available; `NotFinite` means rounding cannot produce finite output.
 See the [representability and rounding criteria](docs/mathematical_basis.md#exact-to-binary64-conversion).
@@ -420,6 +422,12 @@ alphabetized for navigation without renumbering citations.
 23. <a name="ref-23"></a> Stein, J. "Computational problems associated with Racah algebra."
     *Journal of Computational Physics* 1.3 (1967), 397–405.
     [DOI](<https://doi.org/10.1016/0021-9991(67)90047-2>)
+24. <a name="ref-24"></a> GNU MP 6.3.0. [Lehmer’s Algorithm](https://gmplib.org/manual/Lehmer_0027s-Algorithm).
+    Algorithmic background on quotient estimation and matrix updates.
+25. <a name="ref-25"></a> Monagan, Michael. "Maximal Quotient Rational Reconstruction:
+    An Almost Optimal Algorithm for Rational Reconstruction." *ISSAC* (2004).
+    [Algorithm RR, p. 3](https://www.cecm.sfu.ca/CAG/papers/MQRR.pdf#page=3)
+    describes Wang's bounded rational reconstruction.
 
 [1]: #ref-1
 [2]: #ref-2
@@ -443,3 +451,8 @@ alphabetized for navigation without renumbering citations.
 [21]: #ref-21
 [22]: #ref-22
 [23]: #ref-23
+[24]: #ref-24
+[25]: #ref-25
+[binary64-inputs]: https://github.com/acgetchell/la-stack/blob/main/docs/mathematical_basis.md#exact-arithmetic-over-binary64-inputs
+[integer-solves]: https://github.com/acgetchell/la-stack/blob/main/docs/mathematical_basis.md#exact-integer-solves
+[wide-reduction]: https://github.com/acgetchell/la-stack/blob/main/docs/mathematical_basis.md#exact-reduction-of-wide-rationals

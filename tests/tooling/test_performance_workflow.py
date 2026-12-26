@@ -226,6 +226,8 @@ def test_public_series_requires_the_complete_current_inventory() -> None:
     assert plan.benchmark_series.name == "public"
     assert plan.benchmark_series.first == "v0.6.0"
     assert plan.benchmark_series.declaration == PUBLIC_SERIES
+    assert plan.history_policy == "current-only"
+    assert plan.schedule is None
     assert {name: set(cases) for name, cases in plan.benchmark_series.workloads} == suite_ids()
     diagnostic = declaration(ROOT)
     assert isinstance(diagnostic, SuiteMeasurementPlan)
@@ -647,7 +649,7 @@ def test_native_recipes_preserve_scientific_gates_and_peer_reuse() -> None:
     assert "--allow-git-mutations" not in dry_run(ROOT, "performance-measure", [PAIR.current, PAIR.baseline]).stderr
 
 
-def prepared(tmp_path: Path, pair: ReleasePair = PAIR) -> tuple[Path, Path]:
+def prepared(tmp_path: Path, pair: ReleasePair = PAIR, *, public_series: bool = False) -> tuple[Path, Path]:
     """Replace only native timing/gates with a bounded fixture, retaining real policy."""
     plan = declaration(ROOT)
     assert isinstance(plan, SuiteMeasurementPlan)
@@ -687,8 +689,12 @@ def prepared(tmp_path: Path, pair: ReleasePair = PAIR) -> tuple[Path, Path]:
         for gate in sorted({phase.gate[-1] for suite in plan.suites for phase in (suite.measurement.baseline, suite.measurement.current)}):
             native += f"\n{gate}:\n    {driver} all gate\n"
         (root / "tooling/performance.just").write_text(native, encoding="utf-8", newline="\n")
-        if phase == "current" and pair.current == "v0.6.0":
+        if public_series and (phase == "current" or pair.baseline == "v0.6.0"):
             copy_repo_files(root, PUBLIC_SERIES)
+            if phase == "baseline":
+                # A published v0.6.0 declaration may predate the explicit policy.
+                path = root / PUBLIC_SERIES
+                path.write_text(path.read_text(encoding="utf-8").replace('history-policy = "current-only"\n', ""), encoding="utf-8", newline="\n")
         for config in (*root.glob("tooling/measurements/*.toml"), *root.glob("benchmark-series/*.toml")):
             config.write_text(
                 config.read_text(encoding="utf-8").replace("harness = [\n", 'harness = [\n    "tooling/fixture.py",\n'),
@@ -1092,9 +1098,9 @@ def series_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Pa
     return prepare_series_checkout(tmp_path, monkeypatch, PAIR)
 
 
-def prepare_series_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pair: ReleasePair) -> tuple[Path, dict[str, str]]:
+def prepare_series_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pair: ReleasePair, *, public_series: bool = False) -> tuple[Path, dict[str, str]]:
     """Stub dependency checks and return the live tag map shared by all three release API fixtures."""
-    _, root = prepared(tmp_path, pair)
+    _, root = prepared(tmp_path, pair, public_series=public_series)
     published = {pair.baseline: fixture_git(root, "rev-parse", pair.baseline)}
 
     def provider(endpoint: str, **_kwargs: object) -> object:
@@ -1117,13 +1123,14 @@ def series_release(root: Path, owner: Path, checkpoint: str) -> list[str]:
 
 
 @pytest.mark.release_candidate
-def test_public_series_starts_without_measuring_the_previous_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("pair", [ReleasePair("v0.6.0", "v0.5.4"), PAIR], ids=["first", "successor"])
+def test_public_series_verifies_history_without_measuring_the_previous_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pair: ReleasePair) -> None:
     """Exercise all seven production suites with synthetic native measurements and history."""
-    pair = ReleasePair("v0.6.0", "v0.5.4")
-    root, _ = prepare_series_checkout(tmp_path, monkeypatch, pair)
+    root, published = prepare_series_checkout(tmp_path, monkeypatch, pair, public_series=True)
     settings = load_performance_release(root, RELEASE_SETTINGS)
     preparation = prepare_performance(root, settings, release_intent=True)
     assert isinstance(preparation.pair, SeriesBaseline)
+    assert preparation.pair.history.predecessor == ((pair.baseline, published[pair.baseline]) if pair == PAIR else None)
     assert preparation.identities == {"current": (pair.current, resolve_revision(root, "HEAD"))}
     owner = tmp_path / "public-owner"
     assert main(series_release(root, owner, "target/checkpoint")) == 0
@@ -1138,11 +1145,13 @@ def test_public_series_starts_without_measuring_the_previous_release(tmp_path: P
     report = (root / "docs/performance.md").read_text(encoding="utf-8")
     assert report.count("(0.95 confidence)") == 2 * sum(map(len, expected.values()))
     assert "v0.5.4" not in report
+    if pair == PAIR:
+        assert "Historical comparison was not requested" in report
     assert set(re.findall(r"^## (.+)$", report, re.MULTILINE)) == set(expected)
     result = recipe(root, "performance-readme")
     assert result.returncode == 0, result.stdout + result.stderr
     document = (root / "README.md").read_text(encoding="utf-8")
-    assert all(label in document for label in ("la-stack v0.6.0", "nalgebra", "faer"))
+    assert all(label in document for label in (f"la-stack {pair.current}", "nalgebra", "faer"))
     assert "Speedup" not in document
     assert "Confidence level: 95%" in document
     assert document.count("<br>") == len(expected["lu-solve"])

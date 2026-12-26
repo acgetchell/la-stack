@@ -67,10 +67,10 @@ selected executables. Keep repository lint policy local and omit duplicate
 version pins for these tools from `dev`.
 
 Normal setup and CI install the exact source selected in `dependency-sources.toml` through
-`uv sync --locked --group dev`. To upgrade it, run `just update-python-dependencies`
-and check the locked release runtime as described in
-[Shared capability adoption](tooling/README.md#shared-capability-adoption), then
-run the consumer integration tests and `just ci`.
+`uv sync --locked --group dev`. To upgrade RRT, run `just shared-python-plan` and review the
+package, lockfile and reusable workflow together. Follow
+[Shared capability adoption](tooling/README.md#shared-capability-adoption) to apply the plan,
+check the isolated runtime and run the consumer integration tests.
 
 The shared setup contract requires an existing uv and does not generate bootstrap
 installers. The pinned RRT distribution supplies the Python and Rust versions.
@@ -188,7 +188,7 @@ verifies the clean commit against the original external acquisition, envelope an
 publication receipt. Only the exact `docs/performance-runs/runs/<identity>/run.json`
 bound by that successful preflight may be omitted from local CodeRabbit review.
 Use the disposable review worktree and both staged-tree comparisons in the
-[RRT archived payload procedure](https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/docs/REUSING_BENCHMARKS.md#reviewing-a-large-archived-payload).
+[RRT archived payload procedure](https://github.com/acgetchell/research-repo-tools/blob/v0.3.8/docs/REUSING_BENCHMARKS.md#reviewing-a-large-archived-payload).
 Review all other changes, including benchmark code, declarations, envelopes,
 indexes, plots, rendered reports and scientific interpretation. Save the base and
 preparation SHAs, path, preflight result and terminal review record. A skipped
@@ -216,9 +216,9 @@ The `bench-compile` recipe uses Cargo's `CARGO_BUILD_WARNINGS=deny` policy for
 both the normal benchmark feature and the `exact` benchmark target. Unlike a
 global `RUSTFLAGS='-D warnings'`, this denies lint warnings only for local
 packages without changing rustc arguments and creating separate cache
-artifacts. Rustdoc has a separate warning contract, so `doc-check` continues to
-set `RUSTDOCFLAGS='-D warnings'` for the default and `exact` documentation
-surfaces. See the [Cargo configuration reference](https://doc.rust-lang.org/cargo/reference/config.html#buildwarnings).
+artifacts. For both default and `exact` features, `just doc-check` uses RRT to
+build the packaged library's documentation with rustdoc warnings denied.
+See the [Cargo configuration reference](https://doc.rust-lang.org/cargo/reference/config.html#buildwarnings).
 
 The `f32`/`f64::algebraic_{add,sub,mul,div,rem}` operations are
 forbidden in `src/`, examples, and benchmark implementations. They permit
@@ -234,9 +234,10 @@ Any future approximate or fast-math API requires a separate design issue, an
 explicit public contract, independent correctness analysis, and representative
 benchmarks. It must remain opt-in and must not change existing APIs.
 
-The current MSRV and contributor toolchain are Rust 1.100.1. Both packages inherit
+The current MSRV and contributor toolchain are Rust 1.101.0. Both packages inherit
 `workspace.package.rust-version` from the root manifest. RRT checks that declaration
-and the toolchain channel against its bundled compiler. When the compiler changes,
+and the toolchain channel against its bundled compiler. The inherited Cargo
+`dev` and `release` profiles set `trim-paths = "all"`. When the compiler changes,
 review `clippy.toml` and the recorded benchmark environments together, then run
 `just setup-tools` to install managed Cargo tools for the new compiler.
 

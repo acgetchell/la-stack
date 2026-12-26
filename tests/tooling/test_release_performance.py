@@ -88,7 +88,7 @@ def test_failed_preparation_never_writes_partial_assertions(
     expected = {
         "empty-history": "a published stable release is required",
         "provider": "provider unavailable",
-        "missing-tag": "refs/tags/v0.6.1^{commit}",
+        "missing-tag": "show-ref --verify --hash refs/tags/v0.6.1",
         "old-release": "requires v0.6.0 or newer",
     }
     assert expected[failure] in capsys.readouterr().err
@@ -190,7 +190,7 @@ def test_fresh_recipe_preserves_configured_acquisition(consumer: Path, tmp_path:
 def test_release_prepares_before_measurement_and_readme_remains_separate() -> None:
     preparation = dry_run(ROOT, "performance-prepare").stderr
     runner = "uv run --locked --no-sync --no-python-downloads research-repo-tools toolchain run -- "
-    assert f'{runner}uv run --locked --no-sync research-repo-tools performance prepare tooling/performance-release.toml "$@"' in preparation
+    assert f'{runner}research-repo-tools performance prepare tooling/performance-release.toml "$@"' in preparation
     assert "git fetch" not in preparation
     measurement = dry_run(ROOT, "performance-release").stderr
     assert measurement.count("--allow-git-mutations") == 1
@@ -267,7 +267,7 @@ def test_release_recipe_stops_on_failure_without_publishing_readme(tmp_path: Pat
     commands = [command.split("\0") for command in recorded[:-2].split("\0\0")]
     # Preparation and acquisition must observe the same managed Cargo cache.
     for command in commands:
-        assert command[:9] == ["run", "--locked", "--no-sync", "--no-python-downloads", "research-repo-tools", "toolchain", "run", "--", "uv"]
+        assert command[:9] == ["run", "--locked", "--no-sync", "--no-python-downloads", "research-repo-tools", "toolchain", "run", "--", "research-repo-tools"]
     phases = [command[command.index("performance") + 1 :] for command in commands]
     expected = (
         [

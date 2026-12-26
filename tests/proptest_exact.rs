@@ -119,6 +119,30 @@ fn solve_row_exponent() -> impl Strategy<Value = i32> {
     ]
 }
 
+proptest! {
+    #![proptest_config(with_default_cases(64))]
+
+    #[test]
+    fn solve_exact_independent_exponents_match_cramer(
+        rows in array::uniform3(array::uniform3(mixed_exponent_finite_f64())),
+        rhs in array::uniform3(mixed_exponent_finite_f64()),
+    ) {
+        let det = determinant_leibniz(&rows);
+        prop_assume!(det != BigRational::ZERO);
+        let matrix = Matrix::try_from_rows(rows).unwrap();
+        let solution = matrix.solve_exact(Vector::try_new(rhs).unwrap()).unwrap();
+        for (col, actual) in solution.as_array().iter().enumerate() {
+            let mut replaced = rows;
+            for (row, b) in replaced.iter_mut().zip(rhs) {
+                row[col] = b;
+            }
+            let expected = determinant_leibniz(&replaced) / &det;
+            prop_assert_eq!(actual.numer(), expected.numer());
+            prop_assert_eq!(actual.denom(), expected.denom());
+        }
+    }
+}
+
 /// Multiply `A · x` entirely in `BigRational`, lifting each f64 matrix
 /// entry via `BigRational::from_f64`.  Used by residual assertions.
 ///

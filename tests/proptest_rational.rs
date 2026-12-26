@@ -67,6 +67,81 @@ fn check_cramer_solution<const D: usize>(
     Ok(())
 }
 
+fn check_dot_by_final_reduction<const D: usize>(
+    left: [BigRational; D],
+    right: [BigRational; D],
+) -> Result<(), TestCaseError> {
+    // Keep the entire common denominator, including signs and repeated factors.
+    let mut numerator = BigInt::ZERO;
+    let mut denominator = BigInt::ONE;
+    for (x, y) in left.iter().zip(&right) {
+        let scale = x.denom() * y.denom();
+        numerator = numerator * &scale + &denominator * x.numer() * y.numer();
+        denominator *= scale;
+    }
+    let expected = BigRational::new(numerator, denominator).into_raw();
+    let raw = rational_dot(&left, &right).unwrap().into_raw();
+    prop_assert_eq!(&raw, &expected);
+    let left = RationalVector::try_new(left).unwrap();
+    let right = RationalVector::try_new(right).unwrap();
+    prop_assert_eq!(left.dot(&right).into_raw(), expected);
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(with_default_cases(64))]
+
+    #[test]
+    fn wide_solve_matches_cramer(
+        mut rows in rational_rows::<2>(),
+        values in rational_row::<2>(15),
+        bits in 129_u32..=512,
+        shared in any::<bool>(),
+        independent_rhs in any::<bool>(),
+    ) {
+        let high = BigInt::ONE << bits;
+        for (i, row) in rows.iter_mut().enumerate() {
+            for (j, entry) in row.iter_mut().enumerate() {
+                let k = 2 * i + if shared { 0 } else { j };
+                *entry *= BigRational::new(&high + 2 * k + 1, &high - (2 * k + 3));
+            }
+        }
+        let rhs = if independent_rhs { values } else { rational_matvec(&rows, &values) };
+        check_cramer_solution(&rows, &rhs)?;
+    }
+
+    #[test]
+    fn rational_dot_matches_single_final_reduction(
+        terms in array::uniform::<_, 5>((-32_i16..=32, -32_i16..=32, -32_i16..=32, -32_i16..=32, 0_u32..=256)),
+    ) {
+        let left = terms.map(|(a, b, _, _, bits)| {
+            BigRational::new_raw(a.into(), ((BigInt::from(b) << bits) * 2_u8) + 1_u8)
+        });
+        let right = terms.map(|(_, _, c, d, bits)| {
+            BigRational::new_raw((BigInt::from(c) << bits) + 1_u8, (2 * d + 1).into())
+        });
+        check_dot_by_final_reduction(left, right)?;
+    }
+
+    #[test]
+    fn rational_dot_with_shared_denominator_factors(
+        terms in array::uniform::<_, 5>((-32_i16..=32, -32_i16..=32, -32_i16..=32, -32_i16..=32)),
+        bits in 65_u32..=256,
+        shift in 0_u32..=100,
+    ) {
+        let base = BigInt::ONE << bits;
+        let p = (&base + 1_u8) << shift;
+        let q = &base * 3_u8 + 5_u8;
+        let left = terms.map(|(a, b, _, _)| {
+            BigRational::new_raw((&base + 7_u8) * a, &p * (2 * b + 1))
+        });
+        let right = terms.map(|(_, _, c, d)| {
+            BigRational::new_raw(c.into(), &q * (2 * d + 1))
+        });
+        check_dot_by_final_reduction(left, right)?;
+    }
+}
+
 macro_rules! gen_rational_properties {
     ($d:literal) => {
         paste! {

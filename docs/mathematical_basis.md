@@ -13,6 +13,7 @@
     - [Derivation of the returned determinant bound](#derivation-of-the-returned-determinant-bound)
   - [Exact arithmetic over binary64 inputs](#exact-arithmetic-over-binary64-inputs)
   - [Exact arithmetic over rational inputs](#exact-arithmetic-over-rational-inputs)
+  - [Exact integer solves](#exact-integer-solves)
   - [Exact sparse polynomial determinants](#exact-sparse-polynomial-determinants)
   - [Exact-to-binary64 conversion](#exact-to-binary64-conversion)
   - [Gram matrices and geometric measures](#gram-matrices-and-geometric-measures)
@@ -401,50 +402,36 @@ An addressable `D × D` binary64 matrix on Rust's 16/32/64-bit targets has
 `D < 2^31`; each row exponent lies in `[-1074, 1023]`. Thus every partial sum
 has magnitude below `2^42`, and cancellation cannot cause intermediate overflow.
 Exact determinants use direct `BigInt` expansions for `D ≤ 4` and fraction-free
-Bareiss elimination for `D ≥ 5` \[7\]. Exact solves apply Bareiss updates to an
-integer augmented system, then use integer back-substitution over a common
-denominator, reducing once per solved row and canonicalizing final outputs. Matrix
-and right-hand-side scales start independently. Writing the selected exponents
-as `s_A` and `s_b`, the integer forms satisfy `A = 2ˢᴬ · A_int` and
-`b = 2ˢᵇ · b_int` \[9\]. Gaps of at most 64 bits use the lower shared scale,
-while larger gaps remain separate; multiplying the integer system's solution by
-the exact factor `2^(s_b − s_A)` preserves `A x = b`. First-nonzero pivoting is
-sufficient for correctness in exact arithmetic, although pivot choice can still
-affect computational cost.
+Bareiss elimination for `D ≥ 5` \[7\].
 
-For the upper-triangular system `U x = c` produced by Bareiss elimination,
-back-substitution maintains a positive shared denominator `q` for the solved
-suffix: `x[j] = n[j]/q` for `j > i`, with integer `n[j]`. Initially `q = 1`
-and the suffix is empty. Each row computes
+For solves, decompose each nonzero entry as a signed odd mantissa times a
+power of two. Let `gᵢ` be the positive GCD of the nonzero mantissas in
+the **augmented** row, including the right-hand side. Use 1 for an all-zero
+row. Let `eᵢ` be the minimum exponent among the nonzero matrix coefficients
+in row `i`, or zero if none exist. Dividing by `gᵢ` preserves each exponent
+because the divisor is odd. With a common RHS exponent `s`, the integer
+system satisfies
 
 ```text
-s = q c[i] - Σⱼ₌ᵢ₊₁ᴰ⁻¹ U[i,j] n[j]
-p/t = s/U[i,i] in lowest terms, t > 0
-q ← q t
-n[j] ← n[j] t for j > i
-n[i] ← p.
+A[i, :] = gᵢ 2^eᵢ A_int[i, :]
+b[i]    = gᵢ 2^(eᵢ + s) b_int[i].
 ```
 
-Each pivot is nonzero. Before the update, `q x[i] = s/U[i,i] = p/t`, so
-`x[i] = p/(q t)`; multiplying the existing suffix's numerators and denominator
-by `t` preserves its values. The shared denominator remains the least common
-multiple of the solved components' reduced denominators: if the old common
-denominator was minimal, adjoining `p/(q t)` requires precisely the extra factor
-`t`, since `gcd(p,t) = 1`. A unit `t` needs no suffix rescaling. Pivot signs are
-handled by the rational reduction; no row-swap sign correction is needed for
-solves. Final `BigRational::new(n[i], q)` calls produce lowest terms with positive
-denominators, including `0/1`. Empty systems return the empty solution.
-Forward elimination retains the first missing-pivot column for exact singularity
-errors.
+Choose `s = minᵢ(exp(b[i]) − eᵢ)` over nonzero RHS entries, or zero if
+all are zero. This makes every shift nonnegative. If the minimum is positive,
+zero is valid too. The solver keeps `s = 0` when the extra shift is at most
+one word or the scaled matrix contains a coefficient wider than 128 bits,
+so small solutions can remain small during reconstruction. Component exponents
+lie in `[-1074, 1023]`, so `|s| ≤ 2097` and RHS shifts are at most 4194.
+If the shift fits in the mantissa's leading zero bits, the solver shifts
+the unsigned word before promotion. Otherwise it shifts the arbitrary-precision
+integer. Both paths preserve every bit.
 
-This takes `O(D²)` integer operations after elimination, with one rational
-reduction per solved row and one per output before binary scale restoration.
-For integer `A_int` and `b_int`, the adjugate identity
-`det(A_int) x = adj(A_int) b_int` shows that each reduced denominator divides
-`|det(A_int)|`. Their least common multiple therefore also divides that value,
-while avoiding determinant factors not needed by the solution. Integer bit
-lengths remain input-dependent. No rounding is introduced, including for
-ill-conditioned inputs.
+If the [integer solver](#exact-integer-solves) returns `y`, the original
+solution is `x = 2^s y`. To preserve lowest terms, a positive shift first
+cancels factors of two in the denominator, and a negative shift first
+cancels them in the numerator. An exact zero remains `0/1`. The row factors
+are positive, so they cannot change rank or the first missing pivot.
 
 With `exact` enabled, `det_sign_exact()` applies the same `certified_nonzero_sign()`
 test for `D ≤ 4`. An unavailable bound, an inconclusive sign, or filter overflow
@@ -480,13 +467,8 @@ det(A) = det(A_int) / ∏ᵢ sᵢ.
 ```
 
 The sign path reads the `BigInt` determinant sign directly and never constructs
-the rational determinant value. General solves include the corresponding right-hand
-side denominator in `sᵢ`, so each augmented row is multiplied by the same
-positive factor and the solution set is unchanged. The integer determinant and
-solve states use the same direct-expansion/Bareiss elimination backend \[7\]
-as exact operations over binary64 inputs. General solves then use integer
-back-substitution over a common denominator, as derived in
-[the binary64-input section](#exact-arithmetic-over-binary64-inputs).
+the rational determinant value. The integer determinant uses the same direct
+expansions and Bareiss elimination \[7\] as exact operations over binary64 inputs.
 
 Before clearing denominators, rational solves recognize row permutations of
 upper or lower triangular matrices. For an upper triangular ordering, each
@@ -501,7 +483,9 @@ Back- or forward-substitution then computes
 already-solved columns \[11\]. The residual is accumulated as two arbitrary-precision
 integers `N/Q`, initially the canonical RHS numerator and positive denominator.
 For a non-zero product `a × x = P/R`, cross multiplication updates
-`N ← N R - P Q` and `Q ← Q R`; equal denominators need only `N ← N - P`.
+`N ← N R - P Q` and `Q ← Q R`. Equal denominators need only `N ← N - P`.
+When both denominators fit in a word and `R` divides `Q`, the update
+`N ← N - P (Q/R)` keeps `Q` unchanged and represents the same residual.
 Both `Q` and `R` remain positive. Dividing by the non-zero pivot `p/q` constructs
 and reduces `N q / (Q p)` once, so every stored solution component is canonical.
 This avoids a GCD reduction after each product and subtraction without creating
@@ -512,11 +496,24 @@ still depends on integer component growth. Deferred reduction may increase
 intermediate bit lengths relative to reducing every operation. Numerical conditioning introduces
 no rounding error in this exact domain.
 
-A zero row or repeated edge column rejects that ordering; if neither ordering
-works, the unchanged Bareiss backend handles the general system and owns exact
-singularity diagnostics. This includes singular triangular inputs. No Bareiss
-update is skipped: even a zero elimination coefficient would still require its
-pivot-ratio scaling. Empty systems retain their unique empty solution.
+A zero row or repeated edge column rejects that ordering. If neither ordering
+works, the general solver clears denominators in each augmented row `[Aᵢ, bᵢ]`.
+For a wide first nonzero coefficient of magnitude `h`, it first tries to
+express every entry divided by `h` as a ratio of two words. After checking
+the RHS, the solver can try 64-bit leading windows on the coefficients
+before using 128-bit windows. Leading digits can suggest a ratio, but equality
+of the full cross products, including the final carry, must confirm it.
+If the ratios and their denominator LCM `L`
+fit, the row scale is `L/h`. Each resulting integer magnitude is a product
+of two `u64` values and fits in `u128`. Otherwise the solver uses the LCM
+of the original denominators, including the right-hand side. If the RHS
+denominator is at least 64 bits wider than every coefficient denominator,
+the solver starts the LCM with it to reuse factors already present. The
+order cannot change the LCM. Both scales are positive and act on the whole
+equation, preserving rank and solutions.
+
+The [integer solver](#exact-integer-solves) then uses the same operations
+and singularity diagnostics as it does for scaled binary64 inputs.
 
 The rational types are const-generic and shape-safe after construction. The
 `try_with_rational_matrix!` helper provides explicit runtime dispatch through
@@ -532,12 +529,195 @@ never the represented rational number \[12\].
 
 `rational_dot(&left, &right)` admits runtime-length slices after checking equal
 lengths and nonzero denominators. Raw unreduced or negative-denominator values
-are interpreted as mathematical quotients, and each product is canonicalized
-before accumulation. Shape errors precede coefficient errors; left operand
-validation precedes right operand validation. The adapter has no dispatch limit:
-Delaunay's basis lengths through 8 and full objective lengths 14 and 22 in 6D
-are ordinary inputs, as are larger lengths. Both APIs perform a linear number
-of rational operations; bit complexity depends on numerator/denominator growth.
+are interpreted as mathematical quotients. Shape errors precede coefficient
+errors, and left operand validation precedes right operand validation. The
+adapter has no dispatch limit. Delaunay's basis lengths through 8 and full
+objective lengths 14 and 22 in 6D are ordinary inputs, as are larger lengths.
+
+Both APIs factor out constant denominators when each vector has one. For
+`x_i = a_i / b` and `y_i = c_i / d`, this gives the integer sum `Σ a_i c_i`
+divided by `b d`, with a single final reduction. Signed 64-bit numerators have
+exact 128-bit products. If any numerator exceeds that input range or a checked
+128-bit addition overflows, the integer sum is evaluated in arbitrary precision.
+
+For varying wide denominators, consecutive nonzero terms can still share a
+scale. For a group of products `(a_i / b_i) (c_i / d_i)`, choose nonzero
+common multiples `B` of the `b_i` and `D` of the `d_i`. The group sum is
+`(Σ a_i c_i (B / b_i) (D / d_i)) / (B D)`.
+
+All divisions inside the sum are exact, including for signed denominators.
+A single reduction gives the canonical group sum. Each scale may grow by at
+most 63 bits beyond the shortest denominator it covers, so the magnitude of
+each multiplier is less than `2^64`. This bound limits intermediate growth
+without limiting the precision of the inputs or the result.
+
+The scale is stored as a borrowed denominator `b` times a positive word `f`.
+To include a denominator `d`, find a pair of positive words satisfying
+`u |b| = v |d|`. Then `b × lcm(f, u)` covers every previous term and the new
+one. Values up to 128 bits use an exact GCD. For wider values, Euclidean
+steps on the leading 128 bits at a common shift suggest the multipliers.
+The discarded fractions of the two windows are each less than one. Their
+weighted difference has magnitude below `max(u, v)`, so only a remainder
+below that threshold can indicate equality. The algorithm checks all digits
+of the two products, including the last carry, before accepting a candidate.
+The check requires no heap storage.
+
+If no candidate is verified or the scale would exceed the width limit,
+the group ends. Only fully covered pairs are consumed. If no group can
+be formed, the remaining products are reduced individually. Pairs with
+reciprocal magnitudes contribute exactly `+1` or `−1`, including both
+denominator signs. Their signed count is bounded in magnitude by the slice
+length and can be added once.
+
+To add reduced fractions `a/b` and `c/d` with positive denominators, let
+`g = gcd(b, d)`, `u = b/g` and `v = d/g`. The sum is `(a v + c u) / (g u v)`.
+Modulo `u`, the numerator equals `a v`, which is coprime to `u` since both
+`a` and `v` are. The same argument modulo `v` shows that only factors of `g`
+can cancel. Computing `gcd(a v + c u, g)` therefore suffices for full reduction.
+Both dot-product APIs use a linear number of rational operations. Bit
+complexity depends on numerator and denominator growth.
+
+<a name="exact-reduction-of-wide-dot-products"></a>
+
+#### Exact reduction of wide rationals
+
+Input normalization, determinant and solve results, dot products and
+polynomial coefficients share the same integer GCD. For positive row
+denominators, division of either operand by the GCD before multiplication
+gives the same LCM. For the product of two canonical fractions `a/b` and
+`c/d`, only the pairs `(a, d)` and `(c, b)` can share factors across the
+fraction bar. Cancelling both pairs before multiplication therefore gives a
+canonical product, used for polynomial coefficients and solution rescaling.
+
+When the operands differ widely in size, `gcd(x, y) = gcd(x mod y, y)` for
+`y > 0` bounds the size of the subsequent GCD. After this optional step,
+two 64-word stack buffers cover magnitudes up to 4,096 bits each. Larger
+operands share one heap allocation for the two working magnitudes. If the
+bit widths cannot fit the platform index type, the arbitrary-precision
+library computes the GCD directly.
+
+The calculation combines binary GCD \[23\] with Lehmer's method of
+batching Euclidean steps \[24\]. It saves the common power of two and works
+with the odd parts. Once either odd part fits in one word, the remainder
+of the other can be computed one digit at a time. Each step appends 64
+bits to a remainder smaller than the one-word divisor, so it fits in
+128 bits. Otherwise, multiplying the shorter odd operand by a power of two
+preserves the GCD because the other operand is odd. This alignment keeps
+the two widths within 31 bits of each other.
+
+Let `u` and `v` be the leading words at a common binary scale, with the
+larger at least `2^63`. While both are at least `2^32`, subtract a whole
+multiple of the smaller from the larger. The accumulated matrix with rows
+`(a, −b)` and `(−c, d)` has determinant one. Its integer inverse proves
+that applying the matrix to the **full** operands preserves their GCD,
+even when the leading words predict a different quotient. Taking absolute
+values also preserves the GCD. That GCD is odd, so at least one component
+is odd. If the other component is even and nonzero, dividing it by its
+full power of two preserves the GCD. If it is zero, the odd component is
+the GCD. The final step restores the saved common power of two.
+
+The inverse has nonnegative entries. Each updated coefficient in the
+inverse multiplies an unchanged word of at least `2^32` in the expression
+for an original word below `2^64`. Thus the coefficients stay below `2^32`
+and the signed digit operations fit in `i128`. In units of the common scale,
+a changed row leaves a remainder at most half the original maximum, with
+an error from the discarded tails below `2^32`. Its full magnitude therefore
+fits in the active words and is strictly smaller than the previous maximum.
+If an unchanged row keeps that maximum because the leading words tied,
+the next step reduces it. This gives progress without discarding low bits.
+
+### Exact integer solves
+
+Both input domains supply an integer system `A_int x = b_int` to the same
+solver. In this section `x` denotes the solution before restoring any
+binary64 scale. The empty system has the unique empty solution.
+
+For D=2, Cramer's rule divides the two column-replacement determinants by
+`det(A_int)` \[12\]. If the right-hand side equals column `j`, the solution is
+the unit vector at `j` once the determinant is known to be nonzero. When it
+vanishes, a zero first column gives missing pivot 0. Otherwise elimination
+has a first pivot and must fail at pivot 1.
+
+For larger systems with a coefficient exceeding 128 bits in magnitude, the
+solver can try one Gaussian elimination modulo `p = 2³¹ − 1`. An invertible pivot in
+every column proves the determinant is nonzero modulo `p`, hence nonzero over
+the integers. Residue products and differences fit in `i64`. Since
+`2³¹ ≡ 1 (mod p)`, appending a 64-bit magnitude digit `d` to a prefix
+with residue `r` gives `4r + d` modulo `p`. Split `d` at bit 31 and add
+its two parts to `4r`. For `0 ≤ r ≤ p + 15` the sum is below `2³⁵`.
+Splitting and adding again restores the bound `p + 15` for the next
+digit. The final reduction modulo `p` precedes restoring the sign.
+
+For a solution residue `v`, Wang's rational reconstruction \[25\] tracks
+Euclidean remainders satisfying `r ≡ t v (mod p)`. It seeks a reduced
+`r/t` with both magnitudes at most `B = floor(√(p/2)) = 32767`. Two such
+fractions with the same residue agree because the difference of their cross
+products is divisible by `p` and has magnitude at most `2 B² < p`. A larger
+true solution could still have the same residue. The solver therefore clears
+the proposed vector's positive denominators with a checked `i64` LCM `q`
+and verifies **every** row of `A_int (q x) = q b_int` in `BigInt`. Each
+component of `q x` fits in `i128`. Full rank and this equality together
+prove uniqueness and exactness, regardless of the true solution's size.
+
+A nonzero right-hand side excludes the zero solution. For any other bounded
+candidate, let `M = max |x[i]| ≥ 1/B`, attained at index `k`. The triangle
+inequality for equation `k` gives
+
+```text
+|A_int[k,k]| ≤ Σⱼ≠ₖ |A_int[k,j]| + B |b_int[k]|.
+```
+
+If every diagonal violates this necessary inequality, the solver skips
+reconstruction. It proves a violation only when the diagonal's leading bit
+dominates a strict upper bound on the sum. Each term is below two raised
+to its bit width (adding the bit width of `B` for the RHS). The maximum of
+those bounds times `2^ceil(log₂ D)` bounds all D terms together.
+
+Missing modular pivots, failed reconstruction, LCM overflow and nonzero
+residuals leave the integer system intact for Bareiss elimination \[7\].
+First-nonzero pivoting applies row swaps to both sides and preserves the
+first missing pivot for exact singularity diagnostics. Each Bareiss update
+divides an integer numerator exactly by the previous pivot. If that pivot
+is `2^k d` with odd signed `d` and `k ≥ 64`, every such numerator is divisible
+by `2^k`. In wide solves an exact right shift before division by `d` shortens
+both operands for matrix entries and the augmented column. On success
+the result is an upper triangular system `U x = c`.
+
+The signed final pivot `δ` is the determinant up to row permutation, so
+`n = δ x` is integral by the adjugate identity \[12\]. The final component
+`c[D−1]/δ` is reduced first. If its denominator retains more than half the
+bit width of `δ`, the solver keeps `δ` as the common denominator. The last
+numerator is already `c[D−1]`. Each remaining row gives the exact quotient
+`n[i] = (δ c[i] − Σⱼ U[i,j] n[j]) / U[i,i]`, summing over `j > i`. Only
+the final fractions need reduction. If at least half the bits cancel, a
+smaller denominator can limit intermediate growth. This choice affects
+cost only.
+
+The growing alternative maintains a positive shared denominator `q` for the
+solved suffix, with `x[j] = n[j]/q` for `j > i`. The reduced last component
+supplies the initial numerator and denominator. Each remaining row computes
+
+```text
+s = q c[i] - Σⱼ₌ᵢ₊₁ᴰ⁻¹ U[i,j] n[j]
+p/t = s/U[i,i] in lowest terms, t > 0
+q ← q t
+n[j] ← n[j] t for j > i
+n[i] ← p.
+```
+
+Each pivot is nonzero. Before the update, `q x[i] = s/U[i,i] = p/t`, so
+`x[i] = p/(q t)`. Multiplying the existing suffix's numerators and denominator
+by `t` preserves its values. The shared denominator remains the least common
+multiple of the solved components' reduced denominators. If the old common
+denominator was minimal, adjoining `p/(q t)` requires precisely the extra factor
+`t`, since `gcd(p,t) = 1`. A unit `t` needs no suffix rescaling. Pivot signs are
+handled by rational reduction. Solves need no row-swap sign correction.
+Final reductions produce lowest terms with positive
+denominators, including `0/1`.
+
+Both methods take `O(D²)` integer operations after elimination. Bit lengths
+remain input-dependent. No rounding is introduced, even for ill-conditioned
+inputs.
 
 ### Exact sparse polynomial determinants
 
@@ -621,10 +801,15 @@ b ≤ 53,    e ≥ -1074,    e + b - 1 ≤ 1023.
 These conditions bound significand precision, the least representable bit,
 and the highest exponent. Subnormal output stores `m × 2^(e + 1074)` in the
 fraction field; normal output aligns the significand to 53 bits and stores the
-biased exponent. Zero is handled separately. Raw `BigRational` inputs with
-common factors or negative denominators are normalized as needed before this
-decision; a zero denominator is rejected. Canonical storage allows
-`RationalVector` conversion to skip that repeated normalization.
+biased exponent. Zero is handled separately after rejecting a zero denominator.
+
+For raw `BigRational` inputs, write the signed denominator as `d = u × 2^k`
+with `u` odd. The quotient `n/d` is dyadic precisely when `u` divides `n`.
+For nonzero `n`, a smaller magnitude than `|u|` rules this out immediately.
+Otherwise exact division with remainder tests divisibility and supplies the
+signed integer `n/u` to the dyadic conversion with exponent `−k` on success.
+Canonical `RationalVector` storage already proves coprimality, so it can
+skip this division.
 
 The integer-and-exponent determinant path rounds directly from `BigInt` digits.
 It retains 53 significand bits for normal results, or the bits on the `2^-1074`
@@ -640,11 +825,48 @@ same integer rounding rule. A carry out of the 53-bit significand gives
 `NotFinite`. Without a carry, the error is `RequiresRounding`. This check uses
 the numerator directly even when it shares factors with the raw denominator.
 
-For an already-computed `BigRational` value, rounded conversion delegates to
-`num-rational`'s `ToPrimitive::to_f64` and checks for finite output. Strict
-conversion uses that check for non-dyadic rationals to distinguish
-`RequiresRounding` from `NotFinite`. Neither conversion reruns determinant
-or solve elimination.
+When both rational components fit in `i32`, binary64 represents each exactly.
+For nonzero components the quotient magnitude lies in `[2^-31, 2^31]`, so a
+single division rounds to nearest with absolute error at most half an ulp.
+For a reduced fraction in this range of component widths, a power-of-two
+denominator guarantees exact division. With larger components and a positive
+power-of-two denominator, rounded conversion uses the integer rounding rule
+above. More generally, two integer components of magnitude at most `2^53`
+can be converted exactly before a single correctly rounded division. Other
+pairs that fit in `i64` use the primitive integer path in `num-rational`.
+
+For wider quotients, let `a` and `b` be the bit lengths of the nonzero
+numerator and denominator magnitudes. Normalize each magnitude to
+`[2^63, 2^64)` and keep the leading 64 bits. Write the normalized values as
+`N + r` and `D + s`, where `0 ≤ r,s < 1`. The exact quotient magnitude is
+
+```text
+(2^62 × (N + r)/(D + s)) × 2^(a-b-62).
+```
+
+Set `q = floor(2^62 × N/D)`. At this scale, restoring the numerator tail
+alone increases the quotient by less than `2^62/D ≤ 1/2`. Restoring the
+denominator tail alone decreases it by less than `2^62 × N/D² < 1`.
+Including the truncation to `q`, the interval `[q-2, q+2] × 2^(a-b-62)`
+therefore encloses the magnitude. The scaled integer division fits in
+`u128`, and `2^61 ≤ q < 2^63` leaves room for both endpoints in `u64`.
+
+Nearest-even rounding is monotone \[9-10\]. If both endpoints round to the
+same finite value, that value is certified. If they round to adjacent
+finite values and the lower is `m × 2^e`, compare the full quotient with
+`(2m + 1) × 2^(e-1)` by exact integer cross multiplication. Equality picks
+the even significand. Zero uses `m = 0` and `e = -1074`. Applying the sign
+after rounding preserves negative underflow to zero. When the enclosure
+cannot certify a finite result, including at the overflow boundary,
+conversion falls back to `num-rational`'s `ToPrimitive::to_f64` and a finite
+output check.
+
+A reduced non-dyadic fraction always requires rounding. If the numerator and
+denominator have bit lengths `a` and `b`, its magnitude is below `2^(a-b+1)`.
+For `a-b < 1023`, strict conversion can therefore report `RequiresRounding`
+without computing a rounded value. Otherwise the finite output check
+distinguishes `RequiresRounding` from `NotFinite`. Neither conversion repeats
+elimination.
 
 ### Gram matrices and geometric measures
 

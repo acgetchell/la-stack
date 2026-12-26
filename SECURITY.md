@@ -116,6 +116,15 @@ identifier to another; the assignment contains no credential.
 `.gitleaks.toml` retains the default detectors and permits only this exact
 assignment in that file. Other assignments and paths remain checked.
 
+### Retained benchmark statistics
+
+RRT checks Gitleaks hits on encoded Criterion Tukey statistics against the
+scanned run, its evidence envelope and the exact match location. A known path
+or matching text alone cannot clear a finding. Use `just security-findings`
+to inspect the redacted reports. To compare with all native hits, run
+`just security-secrets --include-verified-tukey --output target/security-native`
+and `just security-findings --reports target/security-native`.
+
 ### Python tool dependencies
 
 Semgrep shares the root Python 3.15 environment. Its native-wheel requirement

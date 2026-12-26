@@ -72,8 +72,9 @@ def test_tooling_selection_matches_manifest_lock_and_installation() -> None:
     assert manifest["project"]["dependencies"] == []
     assert manifest["tool"]["uv"]["package"] is False
     assert "build-system" not in manifest
-    assert manifest["dependency-groups"]["tooling"] == [f"research-repo-tools[python-tools,semgrep]=={expected_version}"]
+    assert manifest["dependency-groups"]["tooling"] == [f"research-repo-tools[python-tools]=={expected_version}"]
     assert {"include-group": "tooling"} in manifest["dependency-groups"]["dev"]
+    assert f"research-repo-tools[python-tools,semgrep]=={expected_version}" in manifest["dependency-groups"]["dev"]
     toolchain = manifest["tool"]["research-repo-tools"]["toolchain"]
     for pin in ("inherit-python", "inherit-python-tools", "inherit-rust", "inherit-rust-msrv"):
         assert toolchain[pin] is True
@@ -229,6 +230,14 @@ def test_development_pin_cannot_enter_release_work(command: list[str], tmp_path:
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
 
 
+def test_system_prerequisites_leave_project_environment_untouched(tmp_path: Path) -> None:
+    """Checking system tools before setup must not create or replace the dev environment."""
+    copy_repo_files(tmp_path, *PYTHON_ENV_FILES, "justfile", "rust-toolchain.toml")
+    environment = {key: value for key, value in os.environ.items() if key not in {"UV_NO_SYNC", "UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV"}}
+    run_command("just", ["_ensure-gh", "_ensure-jq"], cwd=tmp_path, env=environment)
+    assert not (tmp_path / ".venv").exists()
+
+
 def test_isolated_release_runtime_uses_the_same_selection_outside_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise the actual trusted runtime on each native CI platform."""
     expected = TOOLING_VERSION
@@ -242,7 +251,9 @@ def test_isolated_release_runtime_uses_the_same_selection_outside_checkout(tmp_p
     assert source.count(entry) == 1
     (tmp_path / "justfile").write_text(source.replace(entry, entry.replace("-m research_repo_tools", "probe.py")), encoding="utf-8")
     (tmp_path / "probe.py").write_text(
-        "import json, os, sys, research_repo_tools\nfrom importlib.metadata import distribution\nfrom pathlib import Path\n"
+        "import json, os, sys, research_repo_tools\nfrom importlib.metadata import distribution\n"
+        "from importlib.util import find_spec\nfrom pathlib import Path\n"
+        "assert find_spec('semgrep') is None, 'development scanner leaked into release runtime'\n"
         "from research_repo_tools.dependency_provenance import check_development_dependency\n"
         "check_development_dependency(Path.cwd())\n"
         "from research_repo_tools import cli\n"
@@ -355,7 +366,35 @@ def test_source_transition_recipe_previews_by_default_and_forwards_explicit_appl
     )
     assert result.returncode == 0, result.stderr
     calls = [json.loads(line) for line in (consumer / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert calls == [[*CHECKED, "uv", "run", "--locked", "--no-sync", "research-repo-tools", "deps", "source", "tooling", *arguments]]
+    assert calls == [[*UPDATER, "deps", "source", "tooling", *arguments]]
+
+
+def test_local_and_hosted_package_checks_only_differ_in_retention(consumer: Path) -> None:
+    """Both checks exercise exact alone and delegate default/all archive equality to RRT."""
+    output = "verified archives"
+    run_command("just", ["publish-check", "release-package", output], cwd=consumer)
+    cargo = ["run", "--locked", "--no-sync", "research-repo-tools", "toolchain", "run", "--tool", "cargo", "--"]
+    exact = [*cargo, "cargo", "publish", "--locked", "--package", "la-stack", "--registry", "crates-io", "--dry-run", "--features", "exact"]
+    package = [*cargo, "research-repo-tools", "validation", "cargo-package", "--package", "la-stack"]
+    calls = [json.loads(line) for line in (consumer / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert calls == [exact, package, exact, [*package, "--output", output]]
+
+
+def test_shared_workflow_follows_the_reviewed_supplier_plan(consumer: Path) -> None:
+    """Keep workflow verification and reviewed adoption separate from general upgrades."""
+    manifest = tomllib.loads((consumer / "pyproject.toml").read_text(encoding="utf-8"))
+    assert manifest["tool"]["research-repo-tools"]["toolchain"]["supplier-workflows"] == [
+        {"path": ".github/workflows/dependabot-auto-merge.yml", "job": "approve-and-enable-auto-merge", "reusable": "dependabot-approve.yml"}
+    ]
+    plan_id = "a" * 64
+    run_command("just", ["shared-python-workflows-check", "shared-python-plan", "shared-python-update", plan_id], cwd=consumer)
+    runner = ["run", "--isolated", "--locked", "--only-group", "tooling", "research-repo-tools"]
+    supplier = [*runner, "deps", "update-python", "--adopt-supplier", "tooling"]
+    assert [json.loads(line) for line in (consumer / "calls.jsonl").read_text(encoding="utf-8").splitlines()] == [
+        [*runner, "toolchain", "supplier-workflows-check"],
+        [*supplier, "--dry-run"],
+        [*supplier, "--apply-plan", plan_id],
+    ]
 
 
 @pytest.mark.parametrize("step", range(1, len(WORKFLOWS["update"]) + 1))

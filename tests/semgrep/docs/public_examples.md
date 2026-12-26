@@ -100,7 +100,7 @@ Leaving the quote ends its example. A mention of `.expect()` here is prose.
          ```rust,no_run
        // ruleid: la-stack.rust.no-unwrap-expect-in-markdown-examples
        let value = answer.expect("nested list");
-       ```
+         ```
 
   - ```rust
     // ruleid: la-stack.rust.no-unwrap-expect-in-markdown-examples

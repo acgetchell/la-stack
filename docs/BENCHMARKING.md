@@ -127,12 +127,13 @@ for diagnostics.
 For v0.6.0 the seven suites measure **1,089 current cases**. They cover 636
 default-feature and 437 exact-feature la-stack cases, plus 16 peer cases.
 At D=2, 3, 4, 5, 8, 16, 32 and 64, the `lu-solve` suite measures factorization
-and one solve for la-stack, nalgebra and faer on the same host. The first
+and one solve for la-stack, nalgebra and faer on the same host. Each release
 report and README show absolute timings with 95% confidence intervals.
-The series starts with v0.6.0, so the report omits historical comparisons and speedup ratios.
 
-RRT uses version order to validate series history. Its schema requires both
-phase definitions, but the first release executes only the current phase.
+The public series uses `history-policy = "current-only"`. RRT checks published
+history in version order and records the preceding series tag and commit when
+one exists. Both phase definitions are required. Only the current revision
+is built and measured, so release reports omit cross-release speedup ratios.
 Native discovery must match every suite's declared workload IDs exactly.
 A failed gate, missing case or compilation error stops acquisition.
 An incompatible historical revision never justifies skipping current cases.
@@ -484,9 +485,11 @@ This is exploratory saved-Criterion comparison. It includes added and omitted
 rows. Use the release workflow for publishable evidence. Native Criterion
 reports remain useful for individual benchmarks.
 
-To verify a complete local baseline, start with a fresh Criterion directory.
-Discover all la-stack cases, save them, then verify the raw samples before
-running any other benchmarks in the same directory.
+Discovery uses a private Criterion directory for each suite. RRT leaves any
+existing samples untouched and refuses to overwrite
+`target/release-benchmark-inventory.json`. For the measurement step, start with
+a fresh Criterion directory. Verify the raw samples before running other
+benchmarks in that directory.
 
 ```bash
 just bench-release-inventory
@@ -509,7 +512,7 @@ After promotion, use the source identity saved during release preparation.
 just performance-readme
 ```
 
-For the first release, the explicit form takes one reviewed tag and commit.
+For current-only releases, the explicit form takes one reviewed tag and commit.
 
 ```bash
 just performance-readme "$CURRENT_TAG" "$CURRENT_COMMIT"
@@ -566,7 +569,7 @@ just performance-release
 
 The recipe fetches tags and prepares independent source assertions before
 measurement and report promotion. Preparation checks published tags in version
-order and selects only the v0.6.0 working tree for the first run. Verify the
+order and selects the current working tree for measurement. Verify the
 printed source identity. Failed preparation stops the recipe before timing. For preparation alone,
 `just performance-prepare` uses local tags without measuring. After the report
 is promoted, run `just performance-readme` separately to use those saved assertions. No
@@ -803,12 +806,14 @@ random-corpus groups, and adversarial-input groups:
   systems. These compare public `RationalMatrix::det_sign`, `det`, and `solve`
   calls with cubic `BigRational` Gaussian references on identical matrices
   and right-hand sides \[7, 11-12\]. After row clearing, determinant and sign
-  use direct integer expansions through D=4. Larger determinants and general
-  solves use Bareiss elimination. The historical `bareiss` IDs cover both paths.
+  use direct integer expansions through D=4. Larger determinants use Bareiss
+  elimination. The historical `bareiss` IDs measure the public methods,
+  including any shortcuts selected by the solver.
 - `rational_input_wide{256,1024}_d{2..8}` — wide-component rational groups with
   large positive rational row factors. These retain exact solutions and strict
-  diagonal dominance while exercising heap-backed numerator and denominator
-  storage. See the [row-clearing study](archive/performance/studies/rational-row-clearing.md)
+  diagonal dominance. The solver can cancel these factors across each augmented
+  row. These fixtures do not measure unrelated wide fractions or arbitrary
+  right-hand sides. See the [row-clearing study](archive/performance/studies/rational-row-clearing.md)
   for fixtures, allocation evidence, focused timing commands, and limitations.
 
 Rational Gaussian determinant and solve references use direct `bencher.iter`,
@@ -955,12 +960,12 @@ Select this declaration in the release, report and README configurations. Set th
 Use current-only README series and provenance for the baseline. Report absolute timings and their uncertainty.
 Keep the old archive and use fresh scratch and a distinct owner. Run the normal preparation, acquisition, README and preflight steps.
 
-RRT 0.3.7 requires pairing for a compatible successor. Retain the ID, workload inventory, first tag and suite contracts.
-Switch to schema 6 with an approved schedule, restore paired provenance and baseline selectors,
-select the README and plot trial, and review the baseline tag and commit.
-[RRT issue #361](https://github.com/acgetchell/research-repo-tools/issues/361) tracks optional historical comparisons
-for compatible workloads. Until then, keep incompatible pairs out of the release workflow.
-[Series setup](https://github.com/acgetchell/research-repo-tools/blob/v0.3.7/docs/REUSING_BENCHMARKS.md#starting-a-benchmark-series-after-earlier-releases)
+For successors, keep schema 5, the original series ID and first tag, and the
+[current-only policy](https://github.com/acgetchell/research-repo-tools/blob/v0.3.8/docs/REUSING_BENCHMARKS.md#choosing-a-history-policy-for-a-successor).
+Use the archived report and its recorded compiler, dependencies and host to
+understand the original release. To isolate a code change, use a paired
+diagnostic with the same compiler, inputs, harness and host for both revisions.
+Changing the compiler between runs can also change the generated code and timings.
 
 ### Hosted Release Verification
 
@@ -983,8 +988,8 @@ original measured source from the final release commit. Original local host,
 session and timestamps remain authoritative.
 
 Previously published suite archives remain readable through shared extraction
-and saved-sample verification. Run `bench-release-inventory` with a fresh
-Criterion directory to discover cases and write a local inventory. Use
+and saved-sample verification. Run `bench-release-inventory` to discover
+cases and write a local inventory. Use
 `bench-release-check` to verify the raw files in an existing saved baseline.
 
 ### Validate The Release Workflow

@@ -44,7 +44,7 @@ num-traits = { version = "0.2.19", optional = true }
 allocation-counter = "0.8.1"
 approx.workspace = true
 criterion.workspace = true
-pastey = "0.2.3"
+pastey = "0.2.4"
 # Nextest enforces test timeouts. The strategies only need std.
 proptest = { version = "1.12.0", default-features = false, features = [ "std" ] }
 
@@ -129,7 +129,11 @@ name = "polynomial"
 harness = false
 required-features = [ "bench", "exact" ]
 
+[profile.dev]
+trim-paths = "all"
+
 [profile.release]
+trim-paths = "all"
 lto = "fat"
 codegen-units = 1
 
@@ -144,11 +148,11 @@ resolver = "3"
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.100.1"
+rust-version = "1.101.0"
 license = "BSD-3-Clause"
 
 [workspace.dependencies]
-approx = { version = "0.7.0", default-features = false }
+approx = { version = "0.7.2", default-features = false }
 criterion = { version = "0.8.2", features = [ "html_reports" ] }
 
 [lints]

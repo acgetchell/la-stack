@@ -216,10 +216,52 @@ fn bareiss_preserves_wide_pivots_across_consecutive_swaps() {
     .map(|row| row.map(integer));
     rows[1][0] = BigRational::from_integer((BigInt::ONE << 256) + 1);
     check_solution(&rows, &[1, -2, 3, -4, 5].map(integer));
+    // An out-of-range component forces the full Bareiss path as well.
+    check_solution(&rows, &[32_768, -2, 3, -4, 5].map(integer));
 
     // Expanding along the first row leaves a lower triangular minor.
     let expected = &rows[1][0] * integer(11 * -3 * 5 * 7);
     assert_eq!(RationalMatrix::try_from_rows(rows).unwrap().det(), expected);
+}
+
+#[test]
+fn wide_solve_preserves_exact_rank_and_rejects_modular_aliases() {
+    let prime = (1_i64 << 31) - 1;
+    let wide = BigInt::ONE << 257_u32;
+    let int = BigRational::from_integer;
+    let first = [int(&wide * prime), BigRational::ONE];
+    // Both rows lose their first pivot modulo the prime. Over the
+    // rationals, the second entry still distinguishes the two rows.
+    check_solution(
+        &[first.clone(), [first[0].clone(), int(2.into())]],
+        &[BigRational::new(1.into(), 3.into()), int((-7).into())],
+    );
+    let singular = RationalMatrix::try_from_rows([first.clone(), first]).unwrap();
+    assert_eq!(
+        singular.solve(&RationalVector::zero()),
+        Err(LaError::singular_exact(1))
+    );
+
+    // The modular candidate (1, 0) solves the first row exactly but
+    // differs from the true solution by a multiple of the modulus.
+    let rows = [
+        [int(wide.clone()), BigRational::ONE],
+        [BigRational::ONE, int(wide.clone())],
+    ];
+    let expected = [int((prime + 1).into()), int(-wide * prime)];
+    check_solution(&rows, &expected);
+    // D=2 uses direct determinants. Embed the same equations in D=3
+    // so modular verification must reject the alias and fall back.
+    let [[a00, a01], [a10, a11]] = rows;
+    let [x, y] = expected;
+    check_solution(
+        &[
+            [a00, a01, BigRational::ZERO],
+            [a10, a11, BigRational::ZERO],
+            [BigRational::ZERO, BigRational::ZERO, BigRational::ONE],
+        ],
+        &[x, y, BigRational::ZERO],
+    );
 }
 
 #[test]
