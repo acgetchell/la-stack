@@ -114,7 +114,10 @@ Favor the invariant over a convenient edit or faster implementation.
 - Parse raw tolerances through `Tolerance::try_new`; failures retain typed
   `InvalidToleranceReason`. Exact-to-`f64` failures remain
   `LaError::Unrepresentable`.
-- `Matrix::det()` uses closed forms through D=4. Its D≥5 zero-tolerance LU
+- `det_direct()`, `det_direct_with_errbound()` and the nonzero sign test are
+  const-evaluable through D=5. `det_sign_exact()` filters through D=5 before
+  integer fallback. `Matrix::det()` uses closed forms through D=4 and a
+  stricter guarded expansion at D=5. Its D≥5 zero-tolerance LU
   fallback preserves `LaError::Singular` when elimination cannot produce a
   non-zero pivot. Do not relabel that numerical failure as an exact `0.0`;
   use exact determinant APIs for exact singularity classification.

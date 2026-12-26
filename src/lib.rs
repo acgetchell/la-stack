@@ -322,9 +322,9 @@ See [rational dimension dispatch](exact#rational-dimension-dispatch)."
         //! Compile-time determinants and dimension dispatch.
         //!
         //! [`Matrix::det_direct`](crate::Matrix::det_direct) is a `const fn` with closed
-        //! forms for D = 0 through 4. It returns `Ok(Some(det))` for a finite result,
+        //! forms for D = 0 through 5. It returns `Ok(Some(det))` for a finite result,
         //! [`LaError::NonFinite`](crate::LaError::NonFinite) for arithmetic overflow,
-        //! and `Ok(None)` for D ≥ 5. The empty determinant is `1.0`.
+        //! and `Ok(None)` for D ≥ 6. The empty determinant is `1.0`.
         //!
         //! A constant initializer evaluates the formula at compile time.
         //!
@@ -332,24 +332,27 @@ See [rational dimension dispatch](exact#rational-dimension-dispatch)."
         //! use la_stack::prelude::*;
         //!
         //! // Evaluated entirely at compile time — no runtime cost.
-        //! const DET: Result<Option<f64>, LaError> = match Matrix::<4>::try_from_rows([
-        //!     [2.0, 0.0, 0.0, 0.0],
-        //!     [0.0, 3.0, 0.0, 0.0],
-        //!     [0.0, 0.0, 5.0, 0.0],
-        //!     [0.0, 0.0, 0.0, 7.0],
+        //! const DET: Result<Option<f64>, LaError> = match Matrix::<5>::try_from_rows([
+        //!     [2.0, 0.0, 0.0, 0.0, 0.0],
+        //!     [0.0, 3.0, 0.0, 0.0, 0.0],
+        //!     [0.0, 0.0, 5.0, 0.0, 0.0],
+        //!     [0.0, 0.0, 0.0, 7.0, 0.0],
+        //!     [0.0, 0.0, 0.0, 0.0, 11.0],
         //! ]) {
         //!     Ok(matrix) => matrix.det_direct(),
         //!     Err(err) => Err(err),
         //! };
         //!
         //! fn main() -> Result<(), LaError> {
-        //!     assert_eq!(DET?, Some(210.0));
+        //!     assert_eq!(DET?, Some(2310.0));
         //!     Ok(())
         //! }
         //! ```
         //!
-        //! [`Matrix::det`](crate::Matrix::det) selects the closed forms for D ≤ 4
-        //! and zero-tolerance LU for D ≥ 5. If elimination cannot find a nonzero
+        //! [`Matrix::det`](crate::Matrix::det) selects the closed forms for D ≤ 4.
+        //! At D = 5 it tries a shared-minor expansion with an internal error bound.
+        //! If the guard declines, or D > 5, it uses zero-tolerance LU.
+        //! If elimination cannot find a nonzero
         //! pivot, the LU fallback returns [`LaError::Singular`](crate::LaError::Singular).
         //! This numerical failure leaves exact singularity undecided. Use
         //! [`Matrix::lu`](crate::Matrix::lu) to choose a different pivot tolerance.
@@ -497,6 +500,41 @@ See [rational dimension dispatch](exact#rational-dimension-dispatch)."
         //! The large-vector assertion uses a tolerance for this fixture, not a certified
         //! error bound. The small vector shows why taking the square root of
         //! `norm_squared()` can lose a representable nonzero norm.
+        //!
+        //! # Migrating spherical coordinates
+        //!
+        //! Replace a local maximum-magnitude scan and scaled sum of squares with
+        //! [`norm_factors`](crate::norm_factors). A sphere's `D + 1` ambient coordinates
+        //! can stay in a borrowed slice. Keep the scale separate to avoid overflowing
+        //! the length here or rounding a subnormal length before division.
+        //!
+        //! ```rust
+        //! use core::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
+        //! use la_stack::prelude::*;
+        //!
+        //! # fn main() -> Result<(), LaError> {
+        //! let coords: &[f64] = &[f64::MAX, f64::MAX];
+        //! let radius = f64::MAX;
+        //! let factors = norm_factors(coords)?;
+        //!
+        //! // A zero length gives a zero ratio, but has no direction to project.
+        //! let ratio = factors.map_or(0.0, |f| (f.scale() / radius) * f.scaled_norm());
+        //! assert!((ratio - SQRT_2).abs() <= f64::EPSILON);
+        //! if let Some(f) = factors {
+        //!     for &x in coords {
+        //!         let unit = (x / f.scale()) / f.scaled_norm();
+        //!         assert!((unit - FRAC_1_SQRT_2).abs() <= f64::EPSILON);
+        //!         let projected = unit * radius;
+        //!         assert!(projected.is_finite());
+        //!     }
+        //! }
+        //! # Ok(())
+        //! # }
+        //! ```
+        //!
+        //! The caller validates a positive finite radius, handles a missing direction,
+        //! and checks output range before mutating coordinates. Ratios can still
+        //! overflow or underflow, including at the first division.
     }
 
     pub mod certified {
@@ -572,7 +610,7 @@ See [rational dimension dispatch](exact#rational-dimension-dispatch)."
         //! Certify a nonzero determinant sign using the default features.
         //!
         //! [`Matrix::det_direct_with_errbound`](crate::Matrix::det_direct_with_errbound)
-        //! evaluates the determinant once. Distinguish three outcomes before
+        //! returns the estimate and bound together. Distinguish three outcomes before
         //! deciding whether to use exact arithmetic.
         //!
         //! - `Ok(Some(pair))` gives an estimate and a certified bound. The
@@ -580,8 +618,8 @@ See [rational dimension dispatch](exact#rational-dimension-dispatch)."
         //!   returns a positive or negative [`DeterminantSign`](crate::DeterminantSign)
         //!   only when `|estimate| > bound`. Otherwise it returns `None`, even
         //!   when the matrix is nonsingular.
-        //! - `Ok(None)` means no pair is available. The dimension exceeds four
-        //!   or gradual underflow could invalidate the bound.
+        //! - `Ok(None)` means no pair is available. The dimension exceeds five
+        //!   or gradual underflow could invalidate the bound at D = 2–4.
         //! - [`LaError::NonFinite`](crate::LaError::NonFinite) reports overflow
         //!   while computing the determinant or bound.
         //!
@@ -593,7 +631,7 @@ See [rational dimension dispatch](exact#rational-dimension-dispatch)."
         //!
         //! # fn main() -> Result<(), LaError> {
         //! let filter = DeterminantWithErrorBound::certified_nonzero_sign;
-        //! let identity = Matrix::<3>::identity();
+        //! let identity = Matrix::<5>::identity();
         //! let sign = identity.det_direct_with_errbound()?.and_then(filter);
         //! assert_eq!(sign, Some(DeterminantSign::Positive));
         //!
@@ -603,8 +641,8 @@ See [rational dimension dispatch](exact#rational-dimension-dispatch)."
         //! assert!(pair.is_some());
         //! assert_eq!(pair.and_then(filter), None);
         //!
-        //! // In five dimensions the direct formula itself is unavailable.
-        //! let larger = Matrix::<5>::identity();
+        //! // In six dimensions the direct formula itself is unavailable.
+        //! let larger = Matrix::<6>::identity();
         //! assert_eq!(larger.det_direct_with_errbound()?, None);
         //! # Ok(())
         //! # }
@@ -644,7 +682,9 @@ See the [adaptive example](https://docs.rs/la-stack/latest/la_stack/guide/exact/
         //! The coefficients [`ERR_COEFF_2`](crate::ERR_COEFF_2),
         //! [`ERR_COEFF_3`](crate::ERR_COEFF_3), and [`ERR_COEFF_4`](crate::ERR_COEFF_4)
         //! are fixed by dimension. Import them explicitly from the crate root
-        //! when implementing a custom bound. The
+        //! when implementing a custom bound at D = 2–4. At D = 5 use the
+        //! returned bound, which accounts for the expansion's scale or the
+        //! final rounding after exact summation. The
         //! [mathematical basis](https://github.com/acgetchell/la-stack/blob/main/docs/mathematical_basis.md#determinants-and-certified-sign-filtering)
         //! explains their derivation and range preconditions.
     }
@@ -952,10 +992,10 @@ See the [adaptive example](https://docs.rs/la-stack/latest/la_stack/guide/exact/
         //!
         //! When you need a definitive sign over the stored entries, call
         //! [`Matrix::det_sign_exact`](crate::Matrix::det_sign_exact) directly.
-        //! For D ≤ 4 it applies the [strict filter](crate::guide::adaptive)
-        //! once. An inconclusive result or a range failure falls back to a
-        //! direct determinant expansion in [`BigInt`](crate::BigInt). Larger
-        //! dimensions use fraction-free Bareiss elimination directly.
+        //! For D ≤ 5 it applies the [strict filter](crate::guide::adaptive)
+        //! once. An inconclusive result or a range failure goes straight
+        //! to [`BigInt`](crate::BigInt) arithmetic. The integer core uses
+        //! direct expansions through D = 4 and Bareiss elimination from D = 5.
         //!
         //! The stored entries are finite, so the method can always return a
         //! sign. The nearly singular example below has a positive determinant
@@ -997,6 +1037,19 @@ See the [adaptive example](https://docs.rs/la-stack/latest/la_stack/guide/exact/
 }
 mod angle;
 mod column_basis;
+mod determinant {
+    //! Binary64 determinants and sign certificates. Fixed-size replay is
+    //! available without the optional arbitrary-precision backend.
+
+    mod certificate;
+    mod det5;
+    mod det5_replay;
+    mod direct;
+    mod scaled_product;
+
+    pub use certificate::{DeterminantSign, DeterminantWithErrorBound};
+    pub(crate) use scaled_product::diagonal_determinant;
+}
 mod error;
 #[cfg(feature = "exact")]
 mod exact {
@@ -1051,7 +1104,6 @@ mod rational {
     pub use vector::{RationalVector, rational_dot};
 }
 mod rounding;
-mod scaled_product;
 mod tolerance;
 mod vector;
 
@@ -1260,6 +1312,7 @@ pub const MAX_RATIONAL_MATRIX_DISPATCH_DIM: usize = 8;
 
 pub use angle::VectorAngle;
 pub use column_basis::{ColumnBasis, column_basis};
+pub use determinant::{DeterminantSign, DeterminantWithErrorBound};
 pub use error::{
     ArithmeticOperation, FactorizationKind, IntervalBound, InvalidToleranceReason, LaError,
     NonFiniteLocation, NonFiniteOrigin, Operand, PolynomialWork, PositiveSemidefiniteViolation,
@@ -1269,7 +1322,8 @@ pub use gram::gram_matrix;
 pub use interval::{Interval, IntervalDeterminantSign, IntervalMatrix, MAX_INTERVAL_MATRIX_DIM};
 pub use ldlt::Ldlt;
 pub use lu::Lu;
-pub use matrix::{DeterminantSign, DeterminantWithErrorBound, Matrix};
+pub use matrix::Matrix;
+pub use norm::{NormFactors, norm_factors};
 pub use tolerance::{DEFAULT_SINGULAR_TOL, Tolerance};
 pub use vector::{ScalarWithErrorBound, Vector};
 
@@ -1495,9 +1549,10 @@ pub mod prelude {
         DeterminantWithErrorBound, FactorizationKind, Interval, IntervalBound,
         IntervalDeterminantSign, IntervalMatrix, InvalidToleranceReason, LaError, Ldlt, Lu,
         MAX_INTERVAL_MATRIX_DIM, MAX_STACK_MATRIX_DISPATCH_DIM, Matrix, NonFiniteLocation,
-        NonFiniteOrigin, Operand, PolynomialWork, PositiveSemidefiniteViolation,
+        NonFiniteOrigin, NormFactors, Operand, PolynomialWork, PositiveSemidefiniteViolation,
         ScalarWithErrorBound, SingularityReason, Tolerance, UnrepresentableReason, Vector,
-        VectorAngle, column_basis, gram_matrix, try_with_interval_matrix, try_with_stack_matrix,
+        VectorAngle, column_basis, gram_matrix, norm_factors, try_with_interval_matrix,
+        try_with_stack_matrix,
     };
 
     #[cfg(feature = "exact")]

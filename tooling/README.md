@@ -264,7 +264,7 @@ The `public` series starts at v0.6.0 and uses `history-policy = "current-only"`.
 RRT verifies published history and measures only the candidate. It requires
 both phase definitions in the plan and checks current discovery against
 `benchmark-series.workloads`. All seven native gates and the full inventory of
-1,073 la-stack and 16 LU peer cases remain required. Every case retains 100
+1,077 la-stack and 16 LU peer cases remain required. Every case retains 100
 samples, mean and median estimates, 95% intervals and nanosecond units.
 The README and both retained and scratch LU plots use current observations
 from `benchmark-series/public.toml` with versioned peer labels.
@@ -272,7 +272,9 @@ The README has no trial selector, previous-tag reference or historical ratios.
 Hosted release jobs reuse the accepted local acquisition.
 
 Both paired diagnostics require compatible APIs and revisions at v0.6.0 or
-later. Each measures the same cases on both revisions. The full diagnostic
+later. The full diagnostic also requires direct D=5 determinant support
+on both revisions, introduced in v0.6.1. Each measures the same cases on
+both revisions. The full diagnostic
 produces a local report for one sequential trial. The non-exact diagnostic
 covers 192 cases per revision and plots current peers for eight metrics.
 The shared reporter prints the resolved suite inventory and nominal budget

@@ -62,6 +62,16 @@ pub(crate) const fn decompose_magnitude(value: f64) -> (u128, i64) {
     }
 }
 
+/// Add one word and propagate its carry within the caller's proven sum capacity.
+pub(crate) const fn add_word(words: &mut [u64], mut index: usize, mut word: u64) {
+    while word != 0 {
+        let (sum, carry) = words[index].overflowing_add(word);
+        words[index] = sum;
+        word = carry as u64;
+        index += 1;
+    }
+}
+
 /// Round an exact nonnegative integer times `2^exponent` to binary64.
 /// Words are little-endian, with optional high zero padding. Callers supply
 /// a diagonal product, a fixed-size sum of products or a rational quotient bound.

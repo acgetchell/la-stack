@@ -75,7 +75,7 @@ workloads = [ "benches/**/*.rs" ]
 phase-driver = "just"
 phase-driver-version = "1"
 suite = "core-default"
-contract-version = "3"
+contract-version = "4"
 scope = "public"
 repository = "acgetchell/la-stack"
 acquisition-owner = "local"
@@ -624,6 +624,8 @@ required = [
     "public_d4/vector_access",
     "public_d4/vector_new",
     "public_d4/vector_zero",
+    "public_d5/det_direct",
+    "public_d5/det_with_bound",
     "public_d5/first_asymmetry",
     "public_d5/interval_det",
     "public_d5/interval_matrix_access",
@@ -1194,6 +1196,8 @@ required = [
     "public_d4/vector_access",
     "public_d4/vector_new",
     "public_d4/vector_zero",
+    "public_d5/det_direct",
+    "public_d5/det_with_bound",
     "public_d5/first_asymmetry",
     "public_d5/interval_det",
     "public_d5/interval_matrix_access",
@@ -1308,7 +1312,7 @@ workloads = [ "benches/**/*.rs" ]
 phase-driver = "just"
 phase-driver-version = "1"
 suite = "core-exact"
-contract-version = "3"
+contract-version = "4"
 scope = "public"
 repository = "acgetchell/la-stack"
 acquisition-owner = "local"
@@ -1454,6 +1458,8 @@ required = [
     "exact_d4/solve_exact_f64_result",
     "exact_d4/solve_exact_rounded_f64",
     "exact_d5/det",
+    "exact_d5/det_direct",
+    "exact_d5/det_direct_with_errbound",
     "exact_d5/det_exact",
     "exact_d5/det_exact_f64_result",
     "exact_d5/det_exact_rounded_f64",
@@ -1863,6 +1869,8 @@ required = [
     "exact_d4/solve_exact_f64_result",
     "exact_d4/solve_exact_rounded_f64",
     "exact_d5/det",
+    "exact_d5/det_direct",
+    "exact_d5/det_direct_with_errbound",
     "exact_d5/det_exact",
     "exact_d5/det_exact_f64_result",
     "exact_d5/det_exact_rounded_f64",

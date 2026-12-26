@@ -25,13 +25,13 @@ while keeping the API intentionally small and explicit.
 - [Introduction](#-introduction)
 - [Use this crate when](#-use-this-crate-when)
 - [Quickstart](#-quickstart)
-  - [Migrating from v0.5.x to v0.6.0](#migrating-from-v05x-to-v060)
+  - [Migrating from v0.5.x to v0.6.x][migration-06]
 - [Scalar and bounded-value types](#-scalar-and-bounded-value-types)
 - [API at a glance](#-api-at-a-glance)
 - [Features](#-features)
-  - [Adaptive determinant filtering (D ≤ 4)](#adaptive-determinant-filtering-d--4)
+  - [Adaptive determinant filtering (D ≤ 5)](#adaptive-determinant-filtering-d--5)
   - [Certified dot products and affine differences](#certified-dot-products-and-affine-differences)
-  - [Compile-time determinants (D ≤ 4)](#compile-time-determinants-d--4)
+  - [Compile-time determinants (D ≤ 5)](#compile-time-determinants-d--5)
   - [Exact arithmetic](#exact-arithmetic-exact-feature)
   - [LDLT determinant](#ldlt-determinant)
   - [LU solve](#lu-solve)
@@ -60,7 +60,7 @@ values and sparse polynomials use heap allocation.
   with explicit absolute tolerance and a provisional numerical rank;
   exact certification of the selected basis remains the caller's responsibility
 - `DeterminantWithErrorBound` for a closed-form estimate, its certified
-  absolute error bound, and a nonzero sign test through D=4
+  absolute error bound, and a nonzero sign test through D=5
 - `gram_matrix(&[Vector<N>; M])` for allocation-free `Matrix<M>` construction
   from pairwise vector inner products, with bit-for-bit symmetry. Gram matrices
   encode lengths and angles and support simplex/facet volume calculations; see
@@ -117,6 +117,8 @@ This checkout requires Rust 1.101.0 or newer. The installation examples and
 [API reference][api-reference] target the latest published release. On
 `main`, see the [changelog][changelog] for changes since that release.
 
+Upgrading from v0.5.x? See the [v0.6.x migration guide][migration-06].
+
 Add this to your `Cargo.toml`:
 
 ```toml
@@ -158,7 +160,7 @@ provide a certified solution error bound.
 - `bench`: repository-development gate used only by benchmark targets and
   benchmark-input tests; application crates should not enable it
 - `default`: no runtime dependencies. Includes `DeterminantSign`, certified
-  nonzero determinant signs through D=4, vector error bounds, and
+  nonzero determinant signs through D=5, vector error bounds, and
   outward-rounded `Interval` and `IntervalMatrix` arithmetic
 - `exact`: automatic fallback for determinant signs, exact determinants and
   solves over stored `f64` or caller-supplied `BigRational` inputs, rational
@@ -182,24 +184,7 @@ cargo run --locked --example solve_5x5
 
 [contributor-setup]: https://github.com/acgetchell/la-stack/blob/main/CONTRIBUTING.md#getting-started
 [changelog]: https://github.com/acgetchell/la-stack/blob/main/CHANGELOG.md
-
-### Migrating from v0.5.x to v0.6.0
-
-Use Rust 1.100.1 or newer. The default build now includes `DeterminantSign`,
-`certified_nonzero_sign()`, and `certified_greater_than()`.
-
-| v0.5.x | v0.6.0 |
-|---|---|
-| `a.det_errbound()?` | Call `a.det_direct_with_errbound()?` and extract `absolute_error_bound()` from the estimate when present. Preserve `None` for fallback. |
-| `a.solve_exact_f64(b)?` | `a.solve_exact(b)?.try_to_f64()?` requires an exactly representable result. |
-| `a.solve_exact_rounded_f64(b)?` | `a.solve_exact(b)?.to_rounded_f64()?` allows rounding. |
-| `IntervalOperand` and `VectorOperand` | Use `Operand` for both. The variants remain `Left` and `Right`. |
-| `LaError::invalid_tolerance(value)` | Validate with `Tolerance::try_new(value)?` to propagate `LaError::InvalidTolerance` on failure. |
-| `LaError::asymmetric(…)` and `LaError::Asymmetric` | Remove the `allowed_abs_diff` argument from calls and the field from match patterns. |
-
-Exact solves still require the `exact` feature. Import `ExactF64Conversion`
-from the [prelude][api-prelude] to use either conversion. If you need both,
-[solve once and reuse the result](#exact-arithmetic-exact-feature).
+[migration-06]: https://github.com/acgetchell/la-stack/blob/main/docs/MIGRATING.md#v05x-to-v06x
 
 ## 🔢 Scalar and bounded-value types
 
@@ -238,7 +223,7 @@ To browse the API for this checkout, run `cargo doc --locked --no-deps --feature
 
 | Capability | Main entry points |
 |---|---|
-| Certified determinant bounds and nonzero signs through D=4 | [`Matrix::det_direct_with_errbound`][api-det-pair], [`DeterminantWithErrorBound`][api-det-bound] |
+| Certified determinant bounds and nonzero signs through D=5 | [`Matrix::det_direct_with_errbound`][api-det-pair], [`DeterminantWithErrorBound`][api-det-bound] |
 | Certified dot and affine-difference estimates | [`ScalarWithErrorBound`][api-scalar-bound] |
 | Exact rational dot products for fixed vectors or runtime-length slices¹ | [`RationalVector::dot`][api-rational-dot], [`rational_dot`][api-rational-dot-slice] |
 | Exact determinant signs and values, solves, and output conversion¹ | [`Matrix::det_sign_exact`][api-det-exact-sign], [exact arithmetic examples][api-exact] |
@@ -251,7 +236,7 @@ To browse the API for this checkout, run `cargo doc --locked --no-deps --feature
 | Provisional rectangular column basis and numerical rank | [`column_basis`][api-column-basis] |
 | Runtime selection of a const-generic matrix dimension | [Dimension dispatch examples][api-dispatch] |
 | Unsigned vector angles in radians | [`VectorAngle::angle`][api-angle], [`Vector::angle`][api-vector-angle] |
-| Vector operations and norms | [`Vector<D>`][api-vector] |
+| Vector operations and norms | [`Vector<D>`][api-vector], [`norm_factors` for borrowed slices][guide-norms] |
 
 [`Tolerance`][api-tolerance] validates numerical rejection thresholds.
 [`LaError`][api-error] and its reason/location enums preserve structured
@@ -295,7 +280,7 @@ and [interval division and solution enclosures][guide-intervals]. Runnable workf
 
 ## ✨ Features
 
-### Adaptive determinant filtering (D ≤ 4)
+### Adaptive determinant filtering (D ≤ 5)
 
 With default features, [`Matrix::det_direct_with_errbound`][api-det-pair]
 computes the estimate and its absolute error bound together. When a pair
@@ -322,12 +307,14 @@ threshold. The comparison returns `None` when the bounds leave the result undeci
 Use a fallback if the certificate is unavailable or the comparison is inconclusive.
 [Worked examples for positivity and affine thresholds][guide-certified].
 
-### Compile-time determinants (D ≤ 4)
+### Compile-time determinants (D ≤ 5)
 
-Through D=4, `det_direct()`, `det_direct_with_errbound()`, and
-`certified_nonzero_sign()` can all run in `const` contexts. At runtime,
-`det()` selects the closed forms automatically and uses zero-tolerance LU
-for larger dimensions. A failed numerical pivot returns `LaError::Singular`.
+Through D=5, `det_direct()`, `det_direct_with_errbound()`, and
+`certified_nonzero_sign()` can all run in `const` contexts.
+See the [5×5 example][example-det]. At runtime,
+`det()` uses those formulas through D=4. At D=5 it tries a guarded
+expansion and falls back to zero-tolerance LU when the result is uncertain.
+Larger dimensions always use LU. A failed numerical pivot returns `LaError::Singular`.
 [Compile-time example and dimension contracts][guide-compile-time].
 
 ### Exact arithmetic (`"exact"` feature)
@@ -383,7 +370,11 @@ exact zero. Other overlaps with zero are inconclusive and may need exact fallbac
 coordinates. `norm_squared()` computes the squared norm and can overflow even
 when the norm is finite. Both results remain approximate, without a certified
 error bound.
-[Worked example and range contracts][guide-norms].
+
+For a borrowed coordinate slice, `norm_factors(&coords)?` keeps the scale
+and scaled norm separate. Use them for a unit direction or relative length
+even when the norm overflows. Empty and all-zero slices return `None`.
+[Worked examples and range contracts][guide-norms].
 
 `Matrix::norm_inf()` computes the maximum absolute row sum.
 
@@ -413,14 +404,14 @@ APIs, very different input magnitudes, and a subnormal separation.
 `la-stack` operates on finite IEEE 754 binary64 values in small, fixed
 dimensions. Its floating-point paths use [LU with partial pivoting][refs-lu],
 [LDLT without pivoting][refs-ldlt] for exactly symmetric positive-definite matrices, and closed-form
-determinants through D=4. These results remain subject to conditioning and
+determinants through D=5. These results remain subject to conditioning and
 binary64 rounding. Factorization tolerances control pivot rejection. For an
 ill-conditioned system, even a small residual can accompany a large solution
 error. Use `solve_exact` with the `exact` feature when you need the exact
 solution of the stored values. Rounding that occurred while forming the inputs
 cannot be reversed.
 
-For D≤4, direct determinants can be paired with a
+For D≤5, direct determinants can be paired with a
 [conservative absolute roundoff bound][refs-det-bound] when its range
 preconditions hold. [Fixed-vector dot products and direct affine differences][refs-reductions]
 can likewise return a paired estimate and certified absolute
@@ -504,7 +495,7 @@ The `examples/` directory contains small, runnable programs:
 
 - **[`column_basis`][example-column-basis]** — select columns of a rectangular matrix and handle partial numerical rank
 - **[`const_det_4x4`][example-const-det]** — compile-time 4×4 determinant via `det_direct()`
-- **[`det_5x5`][example-det]** — determinant of a 5×5 matrix via LU
+- **[`det_5x5`][example-det]** — compile-time 5×5 determinant and certified sign, checked against pivoted LU
 - **[`exact_det_3x3`][example-exact-det]** — exact determinant value of a near-singular 3×3 matrix (requires `exact` feature)
 - **[`exact_sign_3x3`][example-exact-sign]** — exact determinant sign of a near-singular 3×3 matrix (requires `exact` feature)
 - **[`exact_solve_3x3`][example-exact-solve]** — exact solve of a near-singular 3×3 system vs f64 LU (requires `exact` feature)

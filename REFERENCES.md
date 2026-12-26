@@ -65,6 +65,15 @@ The method returns `Ok(None)` when gradual underflow could violate the relative-
 With default features, `certified_nonzero_sign()` on the pair proves a sign
 when the estimate's magnitude exceeds the bound.
 
+At order five, both direct APIs, `det_sign_exact()` and `Matrix::det()` share a
+[shared-minor expansion](src/determinant/det5.rs). Its
+[absolute error analysis](docs/mathematical_basis.md#guarded-order-five-determinants)
+applies the binary64 model \[[9], [10], [11]\] with an additive allowance for
+gradual underflow. The direct APIs sum the signed products exactly and
+round once when the expansion cannot certify a sign. For `Matrix::det()`,
+the expansion must clear a stricter relative accuracy threshold before
+it can replace pivoted LU.
+
 ### Certified fixed-vector reductions
 
 `Vector::dot_with_errbound()` and `Vector::dot_difference_with_errbound()` use
@@ -81,8 +90,8 @@ original coordinates rather than an already-rounded difference vector.
 
 ### Exact determinant sign (adaptive-precision integer arithmetic)
 
-For D ≤ 4, `det_sign_exact()` first applies the Shewchuk-style error-bound
-filter \[[8]\] described above. When that test cannot certify a sign or D ≥ 5,
+For D ≤ 5, `det_sign_exact()` first applies the Shewchuk-style error-bound
+filter \[[8]\] described above. When that test cannot certify a sign or D ≥ 6,
 exact `BigInt` arithmetic resolves it. Each `f64` entry is decomposed
 into `mantissa × 2^exponent`. Each row uses its own minimum nonzero exponent `e_i`
 to form an integer row. The determinant is `det_int × 2^(Σ e_i)`, so its
@@ -316,6 +325,10 @@ the representation and nearest-even rounding model in \[[9], [10]\] to distingui
 finite results from overflow. The same accumulator supports
 [matrix infinity norms and scaled symmetry tolerances](docs/mathematical_basis.md#matrix-infinity-norm-and-symmetry-tolerance)
 by summing nonnegative products.
+
+`norm_factors` uses the [same scaling identity](docs/mathematical_basis.md#scaled-euclidean-vector-norm)
+in two passes over a borrowed slice, finding the maximum before accumulating
+scaled squares. It leaves the final rescaling to the caller.
 
 ### Unsigned vector angles
 

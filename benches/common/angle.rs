@@ -1,13 +1,28 @@
 #![forbid(unsafe_code)]
 
-//! Independently checked fixtures shared by angle benchmarks and their tests.
+//! Independently checked angle and norm fixtures shared by benchmarks and tests.
 
 use core::array::from_fn;
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
-use la_stack::{Vector, VectorAngle};
+use la_stack::{Vector, VectorAngle, norm_factors};
 
 use crate::bench_utils::OrAbort;
+
+/// One doubled coordinate gives a squared length of D + 3 in units of step².
+pub(crate) fn norm_fixtures<const D: usize>() -> [(&'static str, [f64; D]); 2] {
+    let expected = f64::from(u32::try_from(D + 3).or_abort("small dimension")).sqrt() / 2.0;
+    [("dense", 1.0), ("subnormal", f64::from_bits(1))].map(|(name, step)| {
+        let mut values = [step; D];
+        values[0] = -2.0 * step;
+        let factors = norm_factors(&values)
+            .or_abort("finite coordinates")
+            .or_abort("nonzero norm");
+        assert_eq!(factors.scale(), 2.0 * step);
+        assert_eq!(factors.scaled_norm(), expected);
+        (name, values)
+    })
+}
 
 /// The ordinary max-scaled Kahan control is valid for these vetted fixtures.
 /// It is deliberately not a general-purpose API: pre-normalization can lose

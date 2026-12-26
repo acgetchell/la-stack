@@ -155,7 +155,7 @@ def test_full_diagnostic_uses_matching_inventories_and_current_peers(release: st
     assert isinstance(plan, SuiteMeasurementPlan)
     expected = suite_ids()
     library, peers = scientific_ids()
-    assert len(library) == 1073
+    assert len(library) == 1077
     assert len(peers) == 16
     assert set().union(*expected.values()) == library | peers
     assert sum(map(len, expected.values())) == len(library | peers)
@@ -768,7 +768,7 @@ def test_shared_progress_reports_validated_inventory_and_unknown_eta(measured_ru
     budget = next(event for event in events if event["event"] == "budget")
     library, peers = scientific_ids()
     total = 2 * len(library | peers)
-    assert total == 2178
+    assert total == 2186
     assert budget["total"] == budget["remaining"] == budget["unknown_cases"] == total
     assert budget["completed"] == 0
     assert budget["eta_seconds"] is None

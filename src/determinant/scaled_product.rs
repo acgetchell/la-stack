@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Allocation-free products for triangular matrices and factor diagonals.
+//! Allocation-free products for determinant expansions and factor diagonals.
 //!
 //! Binary64 decomposition and rounding follow `REFERENCES.md` \[9-10\].
 //! When the direct product approaches a range limit, multiply the stored
@@ -33,7 +33,7 @@ pub(crate) const fn diagonal_determinant<const D: usize>(
 /// forces replay, so even a preceding overflow cannot obscure an exact zero.
 /// Return `None` only if the final product rounds out of range.
 #[inline]
-pub(crate) const fn diagonal_product<const D: usize>(
+pub(super) const fn diagonal_product<const D: usize>(
     rows: &[[f64; D]; D],
     negative: bool,
 ) -> Option<f64> {
@@ -128,7 +128,7 @@ const fn has_range_margin(product: f64) -> bool {
     high.wrapping_sub(1) < (EXPONENT_MASK >> 1) - 1
 }
 
-enum ProductMagnitude {
+pub(super) enum ProductMagnitude {
     NonZero { used: usize, exponent: i64 },
     Zero,
     NonFinite,
@@ -136,15 +136,15 @@ enum ProductMagnitude {
 
 /// Exact product of at most `D` binary64 factors, stored as a sign, an odd
 /// integer in little-endian order, and a power of two. Each factor contributes
-/// at most 53 bits, so one 64-bit word per diagonal entry suffices.
-struct ScaledProduct<const D: usize> {
-    negative: bool,
-    words: [u64; D],
-    magnitude: ProductMagnitude,
+/// at most 53 bits, so one 64-bit word per factor suffices.
+pub(super) struct ScaledProduct<const D: usize> {
+    pub(super) negative: bool,
+    pub(super) words: [u64; D],
+    pub(super) magnitude: ProductMagnitude,
 }
 
 impl<const D: usize> ScaledProduct<D> {
-    const fn new(negative: bool) -> Self {
+    pub(super) const fn new(negative: bool) -> Self {
         let mut words = [0; D];
         // A zero-capacity product represents the unit implicitly. Keep the
         // initialized prefix within storage even before finalization.
@@ -161,13 +161,13 @@ impl<const D: usize> ScaledProduct<D> {
         }
     }
 
-    /// Consume one diagonal entry. The exponent sum fits in i64 because
+    /// Consume one factor. The exponent sum fits in i64 because
     /// each term is in -1074..=1023 and an addressable matrix has D < 2^31.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "store the low word and propagate the remaining at most 53 bits"
     )]
-    const fn multiply(&mut self, factor: f64) {
+    pub(super) const fn multiply(&mut self, factor: f64) {
         self.negative ^= factor.is_sign_negative();
         if !factor.is_finite() {
             self.magnitude = ProductMagnitude::NonFinite;

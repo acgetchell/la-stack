@@ -230,13 +230,23 @@ fn determinant_sign_has_a_feature_independent_integer_encoding() {
 
 #[test]
 fn determinant_filter_is_const_and_feature_independent() {
-    const SIGN: Result<Option<DeterminantSign>, LaError> =
-        match Matrix::<4>::identity().det_direct_with_errbound() {
+    const fn identity_sign<const D: usize>() -> Result<Option<DeterminantSign>, LaError> {
+        match Matrix::<D>::identity().det_direct_with_errbound() {
             Ok(Some(estimate)) => Ok(estimate.certified_nonzero_sign()),
             Ok(None) => Ok(None),
             Err(error) => Err(error),
-        };
-    assert_eq!(SIGN, Ok(Some(DeterminantSign::Positive)));
+        }
+    }
+    const SIGNS: [Result<Option<DeterminantSign>, LaError>; 6] = [
+        identity_sign::<0>(),
+        identity_sign::<1>(),
+        identity_sign::<2>(),
+        identity_sign::<3>(),
+        identity_sign::<4>(),
+        identity_sign::<5>(),
+    ];
+    assert_eq!(SIGNS, [Ok(Some(DeterminantSign::Positive)); 6]);
+    assert_eq!(const { identity_sign::<6>() }, Ok(None));
 
     // Equal rows can produce a *nonzero* rounded estimate. Its sign is unusable.
     let e = 2.0_f64.powi(-27);

@@ -11,6 +11,7 @@
   - [Certified fixed-vector reductions](#certified-fixed-vector-reductions)
   - [Determinants and certified sign filtering](#determinants-and-certified-sign-filtering)
     - [Derivation of the returned determinant bound](#derivation-of-the-returned-determinant-bound)
+    - [Guarded order-five determinants](#guarded-order-five-determinants)
   - [Exact arithmetic over binary64 inputs](#exact-arithmetic-over-binary64-inputs)
   - [Exact arithmetic over rational inputs](#exact-arithmetic-over-rational-inputs)
   - [Exact integer solves](#exact-integer-solves)
@@ -58,7 +59,7 @@ Reference numbers point to [REFERENCES.md](../REFERENCES.md).
 | General floating solve | `lu(tol)` then `solve` | Approximate; absolute pivot policy |
 | Positive-definite floating solve | `ldlt(tol)` then `solve` | Exact symmetry; computed pivots must exceed tolerance; success is not a certificate |
 | Floating determinant, any `D` | `det` | No certified bound; zero is not exact singularity |
-| `D ≤ 4` determinant sign filter | `det_direct_with_errbound` then `certified_nonzero_sign` | The estimated magnitude must exceed the bound. An inconclusive result leaves singularity undecided |
+| `D ≤ 5` determinant sign filter | `det_direct_with_errbound` then `certified_nonzero_sign` | The estimated magnitude must exceed the bound. An inconclusive result leaves singularity undecided |
 | Derived-expression determinant sign through `D ≤ 7` | `IntervalMatrix::det_sign` | `[0, 0]` proves zero. Other enclosures containing zero are inconclusive |
 | Solution sets with uncertain coefficients or RHS | `IntervalMatrix::solve` | Every admitted exact-real solution is enclosed on success; zero-containing pivots are inconclusive |
 | Exact determinant sign | `det_sign_exact` | Exact for stored binary64 entries |
@@ -68,6 +69,7 @@ Reference numbers point to [REFERENCES.md](../REFERENCES.md).
 | Exact polynomial determinant and first nonzero coefficient | `polynomial_determinant`, `SparsePolynomial::leading_term` | Orders 0–8; increasing `u128` exponents; explicit work limits |
 | Rectangular column selection | `column_basis` | Explicit absolute tolerance; provisional numerical rank, requiring independent certification |
 | Binary64 output from an exact result | Strict or rounded conversions | Strict conversion forbids rounding |
+| Direction or relative length from a slice | `norm_factors` | Returns positive factors for finite nonzero input and `None` for zero length |
 | Unsigned vector angle in radians | `VectorAngle::angle`, `Vector::angle` | Finite nonzero vectors; rounded, without a certified bound |
 
 ## Geometry relationship and scope
@@ -79,9 +81,9 @@ primitives; callers still own problem-specific matrix assembly and semantic
 classification. The crate originated to support
 [`delaunay`](https://crates.io/crates/delaunay), but its matrix, factorization,
 and exact-arithmetic APIs are general numerical infrastructure.
-The borrowed-slice angle API also supports runtime ambient coordinate lengths
-without changing the const-generic storage model. Spherical callers retain
-radius validation and angle-to-arc-length conversion.
+Borrowed-slice angles and norm factors support runtime ambient coordinate
+lengths without changing the const-generic storage model. Spherical callers
+retain radius validation, projection and angle-to-arc-length conversion.
 
 The deliberate anti-goals are general dynamically sized matrix storage,
 sparse matrix storage, broad decomposition coverage, alternate floating scalar
@@ -261,9 +263,10 @@ roundoff in this arithmetic tree independently of any caller-chosen tolerance.
 
 ### Determinants and certified sign filtering
 
-`det_direct()` evaluates closed forms for `D = 0..=4`, with the empty-product
-convention `det(Matrix::<0>) = 1`. `Matrix::det()` uses that path through `D = 4`
-and zero-tolerance LU for `D ≥ 5`. The general `det()` result has no certified
+`det_direct()` evaluates closed forms for `D = 0..=5`, with the empty-product
+convention `det(Matrix::<0>) = 1`. `Matrix::det()` uses that path through `D = 4`,
+tries a [guarded expansion](#guarded-order-five-determinants) at `D = 5`, and
+uses zero-tolerance LU if the guard declines or `D > 5`. The general `det()` result has no certified
 roundoff bound, and its LU fallback can report numerical singularity even when
 exact arithmetic over the stored entries would find a nonzero determinant.
 An uncertified estimate can have the wrong sign after cancellation or
@@ -301,13 +304,15 @@ the arithmetic model \[9-11\].
 If `|determinant| > absolute_error_bound`, `certified_nonzero_sign()` returns
 the proven positive or negative sign. Otherwise it returns `None`, even at
 equality. This filter alone never classifies a matrix as singular.
-`det_direct_with_errbound()` returns `Ok(None)` for `D ≥ 5` or when gradual underflow could invalidate the
-relative-error model. A non-finite computed determinant or bound returns
+`det_direct_with_errbound()` returns `Ok(None)` for `D ≥ 6` or when gradual
+underflow could invalidate the relative-error model at `D = 2..=4`.
+[Order five](#guarded-order-five-determinants) accounts for subnormal rounding
+explicitly. A non-finite computed determinant or bound returns
 `LaError::NonFinite`.
 
 #### Derivation of the returned determinant bound
 
-The implementation uses a rounded permanent `p_hat`, so its actual returned
+For `D = 2..=4` the implementation uses a rounded permanent `p_hat`, so its actual returned
 bound is `B = fl(c_D × p_hat)`. The following argument includes that rounding.
 Assume IEEE 754 round-to-nearest, ties-to-even and gradual underflow, with every
 rounded operation finite and normal or an exact zero \[9-11\].
@@ -386,6 +391,113 @@ The independent rational Leibniz checks in `tests/proptest_exact.rs` exercise
 the error inequality for D=2–4. They support regression detection; the argument
 above supplies the bound for every input satisfying the arithmetic assumptions.
 
+#### Guarded order-five determinants
+
+The direct methods, adaptive sign filter and `Matrix::<5>::det()` share
+one expansion and absolute error bound. The
+[implementation](../src/determinant/det5.rs) expands by the first row of each
+minor, sharing ten 2×2, ten 3×3 and five 4×4 minors. Each order-`k` sum
+starts with one product and adds the other `k − 1` terms by FMA.
+
+**Range and rounding.** Let `s = max |aᵢⱼ|`. Try the expansion only for
+`2^-192 ≤ s ≤ 2^192`. Assume binary64 round-to-nearest, ties-to-even,
+and gradual underflow \[9-11\]. For an exact operation result `z` in range,
+
+```text
+|fl(z) − z| ≤ u |z| + η,    u = 2^-53,    η = 2^-1075.
+```
+
+The additive term covers rounding to a subnormal or zero. In the proof
+only, measure degree-`k` values in units of `s^k`. Each normalized entry
+has magnitude at most one and `η / s^k ≤ 2^-115` for `1 ≤ k ≤ 5`.
+No input division or rescaling occurs in the implementation.
+
+**Accumulation.** Bound the normalized absolute error of any order-`k`
+minor by `E_k u`, starting with `E_1 = 0`. After accumulating `j` terms,
+the exact partial sum has magnitude at most `M = j (k − 1)!` by the
+Leibniz formula. The rounding of this step contributes at most `1.5 M u`.
+Indeed, assuming this local bound at earlier steps, the error before
+rounding is at most
+
+```text
+u [j E_(k−1) + 1.5 (k − 1)! Σ_(h=1..j−1) h].
+```
+
+Each child error enters with a coefficient of magnitude at most one.
+The bracket is at most 1620 by the recurrence below. Thus the unrounded
+magnitude is at most `M + 1620u`, safely in range even in original units
+since `(120 + 1620u) 2^960 < 2^967`. The rounding model now gives
+`u (M + 1620u) + 2^-115 < 1.5 M u`, closing the induction starting
+with the first product. Summing these local bounds gives
+
+```text
+E_k = k E_(k−1) + 1.5 (k − 1)! k(k + 1)/2
+(E_1, E_2, E_3, E_4, E_5) = (0, 4.5, 31.5, 216, 1620).
+```
+
+This uses the triangle inequality even for reused minors. It needs no
+independence assumptions. For the computed determinant `d` and the exact
+determinant `D₀` of the stored entries, `|d − D₀| ≤ 1620u s^5`.
+
+**Computed bound and decision.** The code forms `q = fl(s × s)`,
+`p = fl(fl(q × q) × s)` and `B = 2^-42 p`. All three products are normal.
+The error in `q` enters twice, so `p ≥ (1 − u)^4 s^5`. Both power-of-two
+scalings below are exact, since `2^-960 ≤ p ≤ 2^960` by monotonicity.
+
+```text
+B ≥ 2048u (1 − u)^4 s^5 > 1620u s^5 ≥ |d − D₀|.
+Direct estimate and sign filter accept if |d| > B.
+Matrix::det() accepts if |d| > 2^37 B.
+```
+
+**Direct methods.** Both `const fn` methods use the same estimate. If the
+scale is outside the window or `|d| ≤ B`, they [sum the signed products
+exactly](../src/determinant/det5_replay.rs) before rounding once. Each binary64
+entry is a multiple of `2^-1074` with magnitude below `2^1024`. Each
+five-factor product therefore lies on the `2^-5370` grid with magnitude
+below `2^5120`. At most 120 terms of either sign sum to less than `2^5127`.
+Each of the two unsigned sums fits in 10,497 bits, or 165 64-bit words.
+Subtracting the smaller sum from the larger before rounding preserves
+cancellation even when individual products exceed the binary64 range.
+
+For the finite nearest-even result `r`, the returned bound is
+`max(fl(|r| × 2^-52), 2^-1074)`. In a normal binade starting at `2^e`,
+the spacing on either side of `r` is at most `2^(e−52)`, which the scaled
+magnitude covers when that spacing is representable. The minimum subnormal
+also covers a result rounded to zero. Only final rounding can overflow.
+The sign filter in `det_sign_exact()` goes straight to the integer core on
+an inconclusive expansion, since even one final rounding can lose a sign.
+
+**Guarded LU dispatch.** The stricter margin in `Matrix::det()` protects
+the value as well as the sign. Acceptance
+implies `|D₀| > ((1 − u)^4 / 32 − 1620u) s^5 > s^5 / 33`.
+Hence `|d − D₀| / |D₀| < 33 × 1620u < 2^-37`. Equality at the threshold,
+small determinants relative to the input scale and out-of-range scales
+all select the original LU calculation.
+
+**Compatibility with LU failures.** Even a nonzero exact determinant can
+lead to a zero numerical pivot. To exclude that possibility on the accepted
+branch, consider [partial pivoting](#lu-with-partial-pivoting) with zero
+tolerance. At step `k = 0,…,3` the active entries are bounded by `2^k s`.
+The rounded multipliers have magnitude at most one, so each updated entry
+is at most `2^(k+1) s` in magnitude by monotonicity of rounding. These limits
+are representable. The pivot product has magnitude at most `2^10 s^5 ≤ 2^970`.
+
+View each step as an exact swap and row subtraction with the computed
+multipliers, followed by entrywise perturbations. Treat the eliminated
+column as zeros, ignoring the multipliers stored there. For an entry `x`
+under pivot `v`, the discrepancy `|x − fl(x/v) v| ≤ u |x| + η |v|`.
+Together with the FMA rounding model this bounds every local perturbation
+by `2^(k+2) u s`. Undoing a step increases the largest entry magnitude by
+at most two. Transporting all perturbations back to the input thus gives
+`max |Δaᵢⱼ| ≤ Σ_(k=0..3) 2^(k+1) 2^(k+2) u s = 680u s`.
+
+A failed pivot would make the resulting block triangular matrix singular,
+so `det(A + ΔA) = 0`. Expanding the 120 Leibniz terms would then give
+`|D₀| ≤ 120 ((1 + 680u)^5 − 1) s^5 < s^5 / 33`, contradicting acceptance.
+Consequently the shortcut cannot mask a zero pivot or LU overflow.
+The two successful estimates can differ in their low bits.
+
 ### Exact arithmetic over binary64 inputs
 
 The `exact` feature decomposes each stored entry into an integer mantissa and a
@@ -434,8 +546,9 @@ cancels them in the numerator. An exact zero remains `0/1`. The row factors
 are positive, so they cannot change rank or the first missing pivot.
 
 With `exact` enabled, `det_sign_exact()` applies the same `certified_nonzero_sign()`
-test for `D ≤ 4`. An unavailable bound, an inconclusive sign, or filter overflow
-triggers exact integer arithmetic. For `D ≥ 5` it uses integer arithmetic directly.
+test on the floating-point estimate for `D ≤ 5`. An unavailable bound, an
+inconclusive sign, or filter overflow triggers exact integer arithmetic.
+For `D ≥ 6` it uses integer arithmetic directly.
 The result is the exact sign for every finite stored matrix. `det_exact()`
 and `solve_exact()` return values exact for the stored `A` and `b`, subject to
 their documented scale and singularity errors.
@@ -1241,6 +1354,22 @@ A scalar `LaError::NonFinite` tagged with `ArithmeticOperation::VectorNorm`
 therefore means the exact norm rounds to infinity. `Vector::norm_squared`
 intentionally remains the direct FMA sum `Σᵢ xᵢ²` and may therefore fail even
 when `norm` succeeds.
+
+For a borrowed slice, `norm_factors` uses the same scaling identity in two
+passes. The first checks finiteness and finds `s = maxᵢ |xᵢ|`. Empty and
+all-zero slices (including signed zeros) have zero length and return `None`.
+Otherwise the second pass computes `q = sqrt(Σᵢ (xᵢ / s)²)` with left-to-right
+FMAs. Direct division works even when `1 / s` would overflow. Every scaled
+magnitude is at most one, and a maximal entry contributes exactly one.
+Consequently both factors stay finite and positive for any slice length.
+
+In real arithmetic the length is `s × q`. Keeping the factors separate gives
+unit components `(xᵢ / s) / q` and a length relative to a positive radius
+`r` of `(s / r) × q`. For `[r, r]` the ratio is √2 even at `f64::MAX` or the
+least positive subnormal, where forming the length first would overflow or
+round to `r`. The reduction has no certified error bound. Small contributions
+can round away, and callers must consider the range of intermediate ratios
+and outputs. Multiplying the factors omits the overflow check in `Vector::norm`.
 
 ### Unsigned vector angles
 

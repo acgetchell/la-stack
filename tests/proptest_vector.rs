@@ -86,6 +86,19 @@ macro_rules! gen_vector_proptests {
                     assert_abs_diff_eq!(norm, hypot_norm, epsilon = 1e-12);
                     prop_assert!(norm >= 0.0 && norm.is_finite());
 
+                    match norm_factors(&a_arr).unwrap() {
+                        Some(factors) => {
+                            let scale = factors.scale();
+                            prop_assert!(a_arr.map(f64::abs).contains(&scale));
+                            prop_assert!(a_arr.iter().all(|x| x.abs() <= scale));
+                            prop_assert!(factors.scaled_norm() >= 1.0);
+                            let length = scale * factors.scaled_norm();
+                            assert_abs_diff_eq!(length, norm, epsilon = 1e-12);
+                            assert_abs_diff_eq!(length, hypot_norm, epsilon = 1e-12);
+                        }
+                        None => prop_assert_eq!(norm.to_bits(), 0),
+                    }
+
                     let negated = Vector::<$d>::try_new(a_arr.map(|value| -value)).unwrap();
                     prop_assert_eq!(norm.to_bits(), negated.norm().unwrap().to_bits());
 

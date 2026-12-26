@@ -833,6 +833,8 @@ impl<const D: usize> Vector<D> {
     /// Unlike [`norm_squared`](Self::norm_squared), this method does not require the
     /// squared norm to be representable. For example, the norm of
     /// `[1.0e200, 1.0e200]` is finite even though its squared norm is not.
+    /// For a direction or relative length on a borrowed slice, [`crate::norm_factors`]
+    /// keeps the scale separate even when the norm itself would overflow.
     ///
     /// # Examples
     /// ```

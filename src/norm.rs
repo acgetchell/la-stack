@@ -1,11 +1,106 @@
 #![forbid(unsafe_code)]
 
-//! Exact range checks for Euclidean norms, absolute row sums and scaled tolerances.
+//! Scaled Euclidean norms and exact range checks for norms and tolerances.
 
 use core::cmp::Ordering;
 
-use crate::rounding::{decompose_magnitude, round_binary_magnitude};
+use crate::rounding::{add_word, decompose_magnitude, round_binary_magnitude};
 use crate::{ArithmeticOperation, LaError};
+
+/// Positive, finite factors of a nonzero Euclidean norm from [`norm_factors`].
+///
+/// Keep the factors separate when computing a direction or relative length.
+/// Their product can overflow or lose precision in the subnormal range.
+#[must_use]
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NormFactors {
+    scale: f64,
+    scaled_norm: f64,
+}
+
+impl NormFactors {
+    /// Largest absolute coordinate, including when that magnitude is subnormal.
+    #[inline]
+    #[must_use]
+    pub const fn scale(self) -> f64 {
+        self.scale
+    }
+
+    /// Euclidean norm of the coordinates divided by [`Self::scale`], at least one.
+    #[inline]
+    #[must_use]
+    pub const fn scaled_norm(self) -> f64 {
+        self.scaled_norm
+    }
+}
+
+/// Factor the Euclidean norm of a borrowed coordinate slice without forming it.
+///
+/// Returns `Ok(None)` for an empty slice or a vector containing only `+0.0` or `-0.0`.
+/// Its length is zero and it has no unit direction. For every other finite input,
+/// [`NormFactors::scale`] is the maximum absolute coordinate and
+/// [`NormFactors::scaled_norm`] is the norm after dividing by that maximum.
+/// Divide by each factor in turn to recover a unit direction, even when the
+/// length overflows. See the [spherical example](crate::guide::norms#migrating-spherical-coordinates).
+///
+/// Two linear passes use constant storage and no allocation or matrix dispatch.
+/// The second sums scaled squares left to right with fused multiply-adds.
+/// Divisions, accumulation and square root are rounded in binary64. Tiny terms
+/// can round away and no certified absolute error bound is provided. Use
+/// [`crate::Vector::norm`] for a fixed-size length with checked overflow.
+///
+/// # Errors
+/// Returns [`LaError::NonFinite`] with [`crate::NonFiniteOrigin::Input`] and
+/// [`crate::NonFiniteLocation::VectorEntry`] at the first NaN or infinite coordinate.
+///
+/// # Examples
+/// ```
+/// use la_stack::prelude::*;
+///
+/// # fn main() -> Result<(), LaError> {
+/// let coords: &[f64] = &[-3.0, 4.0];
+/// let factors = norm_factors(coords)?;
+/// assert_eq!(factors.map(|f| (f.scale(), f.scaled_norm())), Some((4.0, 1.25)));
+/// assert_eq!(norm_factors(&[-0.0, 0.0])?, None);
+/// # Ok(())
+/// # }
+/// ```
+#[inline]
+pub fn norm_factors(coordinates: &[f64]) -> Result<Option<NormFactors>, LaError> {
+    let scale = checked_max_abs(coordinates, LaError::non_finite_input_vector)?;
+    if scale == 0.0 {
+        return Ok(None);
+    }
+
+    // Divide directly because the reciprocal of a subnormal may overflow.
+    // Every magnitude is at most one and at least one is exactly one. Even
+    // usize::MAX such squares cannot overflow a binary64 accumulator.
+    let squares = coordinates.iter().fold(0.0, |sum, &value| {
+        let scaled = value / scale;
+        scaled.mul_add(scaled, sum)
+    });
+    Ok(Some(NormFactors {
+        scale,
+        scaled_norm: squares.sqrt(),
+    }))
+}
+
+/// Validate in slice order, preserving the caller's coordinate location.
+#[inline]
+pub(crate) fn checked_max_abs(
+    values: &[f64],
+    non_finite: impl FnOnce(usize) -> LaError,
+) -> Result<f64, LaError> {
+    let mut maximum = 0.0_f64;
+    for (index, &value) in values.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(non_finite(index));
+        }
+        maximum = maximum.max(value.abs());
+    }
+    Ok(maximum)
+}
 
 /// Binary64 products are integer multiples of `2^-2148`.
 const PRODUCT_BASE_EXPONENT: i64 = -2148;
@@ -26,16 +121,6 @@ impl ProductSum {
     const ZERO: Self = Self {
         words: [0; SUM_WORDS],
     };
-
-    /// Add one word and propagate its carry within the proven sum capacity.
-    const fn add_word(&mut self, mut index: usize, mut word: u64) {
-        while word != 0 {
-            let (sum, carry) = self.words[index].overflowing_add(word);
-            self.words[index] = sum;
-            word = carry as u64;
-            index += 1;
-        }
-    }
 
     /// Add `(significand × 2^exponent)²` without rounding.
     ///
@@ -60,10 +145,14 @@ impl ProductSum {
         let low = product as u64;
         let high = (product >> u64::BITS) as u64;
 
-        self.add_word(index, low << offset);
-        self.add_word(index + 1, high.funnel_shl(low, offset));
+        add_word(&mut self.words, index, low << offset);
+        add_word(&mut self.words, index + 1, high.funnel_shl(low, offset));
         // A word-aligned product has no spill into the third word.
-        self.add_word(index + 2, high.unbounded_shr(u64::BITS - offset));
+        add_word(
+            &mut self.words,
+            index + 2,
+            high.unbounded_shr(u64::BITS - offset),
+        );
     }
 
     /// Compare with one squared positive normal binary64 value.

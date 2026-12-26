@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 use core::array::from_fn;
+use core::hint::black_box;
 use std::error::Error;
 
 use pastey::paste;
@@ -141,6 +142,14 @@ fn assert_filter_sign<const D: usize>(matrix: &Matrix<D>, expected: Option<Deter
         expected.is_some()
     );
     assert_eq!(estimate.certified_nonzero_sign(), expected);
+    if let Some(sign) = expected {
+        // At D=5 the direct API can replay an uncertain expansion on the stack.
+        // The exact sign path would instead allocate for integer elimination.
+        let counts = allocation_counter::measure(|| {
+            assert_eq!(black_box(matrix).det_sign_exact(), sign);
+        });
+        assert_eq!(counts.count_total, 0, "D={D}, expected a filtered sign");
+    }
 }
 
 #[test]
@@ -249,14 +258,7 @@ macro_rules! gen_det_sign_exact_baseline_filter_path_tests {
 gen_det_sign_exact_baseline_filter_path_tests!(2);
 gen_det_sign_exact_baseline_filter_path_tests!(3);
 gen_det_sign_exact_baseline_filter_path_tests!(4);
-
-#[test]
-fn det_sign_exact_baseline_filter_path_is_stable_5d() {
-    assert_eq!(
-        baseline_input::<5>().matrix.det_direct_with_errbound(),
-        Ok(None)
-    );
-}
+gen_det_sign_exact_baseline_filter_path_tests!(5);
 
 #[test]
 fn exact_adversarial_benchmark_fixtures_are_correct() {
@@ -280,9 +282,9 @@ fn det_sign_exact_adversarial_benchmark_filter_paths_are_stable() {
         &hilbert_input::<4>().matrix,
         Some(DeterminantSign::Positive),
     );
-    assert_eq!(
-        hilbert_input::<5>().matrix.det_direct_with_errbound(),
-        Ok(None)
+    assert_filter_sign(
+        &hilbert_input::<5>().matrix,
+        Some(DeterminantSign::Positive),
     );
 }
 
