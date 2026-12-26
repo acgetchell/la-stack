@@ -21,6 +21,13 @@ fn register<const D: usize>(c: &mut Criterion) {
     let strict = Tolerance::try_new(0.0).or_abort("strict symmetry tolerance");
     let relative = Tolerance::try_new(1e-12).or_abort("relative symmetry tolerance");
     assert_eq!(matrix.det().or_abort("identity determinant"), 1.0);
+    assert_eq!(matrix.det_direct(), Ok(Some(1.0)));
+    let pair = matrix
+        .det_direct_with_errbound()
+        .or_abort("identity bounded determinant")
+        .or_abort("identity must admit a determinant certificate");
+    assert_eq!(pair.determinant().to_bits(), 1.0_f64.to_bits());
+    assert!((0.0..1.0).contains(&pair.absolute_error_bound()));
     assert!(matrix.is_symmetric(strict).or_abort("identity symmetry"));
     assert_eq!(
         matrix
@@ -41,30 +48,18 @@ fn register<const D: usize>(c: &mut Criterion) {
     );
     bench!("matrix_zero", Matrix::<D>::zero());
     bench!("matrix_identity", Matrix::<D>::identity());
-    if D <= 4 {
-        assert_eq!(matrix.det_direct(), Ok(Some(1.0)));
-        let pair = matrix
+    bench!(
+        "det_direct",
+        black_box(&matrix)
+            .det_direct()
+            .or_abort("direct determinant")
+    );
+    bench!("det_with_bound", {
+        black_box(&matrix)
             .det_direct_with_errbound()
-            .or_abort("identity bounded determinant")
-            .or_abort("identity must admit a determinant certificate");
-        assert_eq!(pair.determinant().to_bits(), 1.0_f64.to_bits());
-        assert!((0.0..1.0).contains(&pair.absolute_error_bound()));
-        bench!(
-            "det_direct",
-            black_box(&matrix)
-                .det_direct()
-                .or_abort("direct determinant")
-        );
-        bench!("det_with_bound", {
-            black_box(&matrix)
-                .det_direct_with_errbound()
-                .or_abort("bounded determinant")
-                .map(|value| (value.determinant(), value.absolute_error_bound()))
-        });
-    } else {
-        assert_eq!(matrix.det_direct(), Ok(None));
-        assert_eq!(matrix.det_direct_with_errbound(), Ok(None));
-    }
+            .or_abort("bounded determinant")
+            .map(|value| (value.determinant(), value.absolute_error_bound()))
+    });
     bench!(
         "matrix_access",
         (

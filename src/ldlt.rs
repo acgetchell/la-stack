@@ -17,8 +17,8 @@
 
 use core::hint::cold_path;
 
+use crate::determinant::diagonal_determinant;
 use crate::matrix::{SymmetricMatrix, first_non_finite_cell};
-use crate::scaled_product::diagonal_determinant;
 use crate::{ArithmeticOperation, FactorizationKind, LaError, Tolerance, Vector};
 
 /// LDLT factorization (`A = L D Lᵀ`) for exactly symmetric positive-definite matrices.

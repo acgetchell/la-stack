@@ -2,6 +2,7 @@
 
 //! Scale-safe unsigned angles from compensated exterior products and dot products.
 
+use crate::norm::checked_max_abs;
 use crate::rounding::two_sum_error;
 use crate::{ArithmeticOperation, LaError, NonFiniteLocation, NonFiniteOrigin, Operand, Vector};
 
@@ -96,16 +97,10 @@ struct FiniteOperand<'a> {
 impl<'a> FiniteOperand<'a> {
     #[inline]
     fn try_from_slice(values: &'a [f64], operand: Operand) -> Result<Self, LaError> {
-        let mut maximum = 0.0_f64;
-        for (index, &value) in values.iter().enumerate() {
-            if !value.is_finite() {
-                return Err(LaError::NonFinite {
-                    location: NonFiniteLocation::VectorOperandEntry { operand, index },
-                    origin: NonFiniteOrigin::Input,
-                });
-            }
-            maximum = maximum.max(value.abs());
-        }
+        let maximum = checked_max_abs(values, |index| LaError::NonFinite {
+            location: NonFiniteLocation::VectorOperandEntry { operand, index },
+            origin: NonFiniteOrigin::Input,
+        })?;
         Ok(Self { values, maximum })
     }
 

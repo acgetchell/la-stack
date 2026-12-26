@@ -272,14 +272,24 @@ fn range_replay_matches_rational_products() -> Result<(), LaError> {
         let tolerance = Tolerance::try_new(0.0)?;
         assert_eq!(matrix.lu(tolerance)?.det().map(f64::to_bits), expected);
         assert_eq!(matrix.ldlt(tolerance)?.det().map(f64::to_bits), expected);
-        let direct_expected = if D <= 4 {
-            expected.map_err(|_| {
-                LaError::non_finite_computation_scalar(ArithmeticOperation::Determinant)
-            })
-        } else {
-            expected
-        };
-        assert_eq!(matrix.det().map(f64::to_bits), direct_expected);
+        let direct_expected = expected
+            .map_err(|_| LaError::non_finite_computation_scalar(ArithmeticOperation::Determinant));
+        if D <= 5 {
+            assert_eq!(
+                matrix.det_direct().map(|value| value.map(f64::to_bits)),
+                direct_expected.map(Some),
+            );
+        }
+        if D == 5 {
+            assert_eq!(
+                matrix
+                    .det_direct_with_errbound()
+                    .map(|pair| pair.map(|p| p.determinant().to_bits())),
+                direct_expected.map(Some),
+            );
+        }
+        let runtime_expected = if D <= 4 { direct_expected } else { expected };
+        assert_eq!(matrix.det().map(f64::to_bits), runtime_expected);
         Ok(())
     }
 

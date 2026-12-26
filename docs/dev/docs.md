@@ -154,7 +154,8 @@ owning explanation when material moves.
 ## Release metadata and generated files
 
 Keep `docs/RELEASING.md` focused on the procedure maintainers follow for every release.
-Record version-specific migration changes in the generated changelog and track outstanding verification in the relevant issue.
+Keep upgrade instructions by version in [Migrating](../MIGRATING.md) and link from README Quickstart.
+The generated changelog records release history. Track outstanding verification in the relevant issue.
 
 Do not bump package versions during ordinary documentation work. When the
 maintainer explicitly requests release/version changes, keep README `la-stack`

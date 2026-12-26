@@ -18,12 +18,12 @@
 //! `det_int` because the scale factor is always positive.
 //!
 //! [`Matrix::det_sign_exact`] follows the adaptive approach of Shewchuk's
-//! robust geometric predicates \[8\]. For D ≤ 4, [`Matrix::det_direct_with_errbound`]
+//! robust geometric predicates \[8\]. For D ≤ 5, the direct expansion
 //! supplies the estimate and bound for the
 //! [strict sign test](crate::DeterminantWithErrorBound::certified_nonzero_sign).
 //! A certified nonzero sign requires no allocation. Otherwise, including
 //! when the filter overflows or has no bound, the integer core resolves
-//! the sign. D ≥ 5 uses that core directly.
+//! the sign. D ≥ 6 uses that core directly.
 
 use super::bareiss::{BareissResult, bareiss_forward_eliminate};
 use super::conversion::{dyadic_to_exact_f64, dyadic_to_rational, dyadic_to_rounded_f64};
@@ -384,13 +384,13 @@ impl<const D: usize> Matrix<D> {
     /// the stored binary64 entries. This cannot recover precision lost before
     /// matrix construction.
     ///
-    /// For D ≤ 4, [`Self::det_direct_with_errbound`] and the
+    /// For D ≤ 5, the floating-point expansion in [`Self::det_direct_with_errbound`] and the
     /// [strict sign test](crate::DeterminantWithErrorBound::certified_nonzero_sign)
     /// can certify a nonzero sign without allocation. If the bound is unavailable
-    /// or inconclusive, or if the filter overflows, the method evaluates the
-    /// determinant with direct [`BigInt`] formulas. For D ≥ 5, it skips the
-    /// filter and uses fraction-free Bareiss elimination. Neither path constructs
-    /// a rational determinant.
+    /// or inconclusive, or if the filter overflows, the integer fallback uses
+    /// direct [`BigInt`] formulas through D = 4 and fraction-free Bareiss
+    /// elimination from D = 5. At D = 5 this skips the direct API's rounded
+    /// replay. D ≥ 6 skips the filter. No path constructs a rational determinant.
     ///
     /// # When to use
     ///
@@ -415,9 +415,7 @@ impl<const D: usize> Matrix<D> {
     /// ```
     #[inline]
     pub fn det_sign_exact(&self) -> DeterminantSign {
-        if let Ok(Some(estimate)) = self.det_direct_with_errbound()
-            && let Some(sign) = estimate.certified_nonzero_sign()
-        {
+        if let Some(sign) = self.det_sign_filter() {
             return sign;
         }
 
@@ -514,7 +512,7 @@ mod tests {
     gen_exact_identity_tests!(4);
     gen_exact_identity_tests!(5);
 
-    /// For D ≤ 4, `det_exact_f64` should agree with `det_direct` on matrices
+    /// For D ≤ 5, `det_exact_f64` should agree with `det_direct` on matrices
     /// whose exact determinant is representable in f64.
     macro_rules! gen_det_exact_f64_agrees_with_det_direct {
         ($d:literal) => {
@@ -541,6 +539,7 @@ mod tests {
     gen_det_exact_f64_agrees_with_det_direct!(2);
     gen_det_exact_f64_agrees_with_det_direct!(3);
     gen_det_exact_f64_agrees_with_det_direct!(4);
+    gen_det_exact_f64_agrees_with_det_direct!(5);
 
     #[test]
     fn det_sign_exact_d0_is_positive() {
@@ -689,7 +688,6 @@ mod tests {
 
     #[test]
     fn det_sign_exact_pivot_needed_5x5() {
-        // D ≥ 5 skips the fast filter → exercises Bareiss pivoting.
         // Permutation matrix with a single swap (rows 0↔1) → det = −1.
         let m = Matrix::<5>::try_from_rows([
             [0.0, 1.0, 0.0, 0.0, 0.0],
@@ -699,7 +697,17 @@ mod tests {
             [0.0, 0.0, 0.0, 0.0, 1.0],
         ])
         .unwrap();
+        assert_eq!(m.det_sign_filter(), Some(DeterminantSign::Negative));
         assert_eq!(m.det_sign_exact(), DeterminantSign::Negative);
+
+        // Force Bareiss pivoting with a negative determinant too small to
+        // survive rounding to binary64, even with exact product replay.
+        let mut rows = m.into_rows();
+        rows[3][3] = f64::from_bits(1);
+        rows[4][4] = 0.5;
+        let tiny = Matrix::try_from_rows(rows).unwrap();
+        assert_eq!(tiny.det_sign_filter(), None);
+        assert_eq!(tiny.det_sign_exact(), DeterminantSign::Negative);
     }
 
     #[test]
@@ -1035,15 +1043,16 @@ mod tests {
 
     /// Hilbert matrices are symmetric positive-definite, so
     /// `det_sign_exact` must return [`DeterminantSign::Positive`] for every D.
-    /// For D=2..=4, the estimate exceeds its bound despite the small Hilbert
-    /// determinant. For D=5, Bareiss handles inputs whose `(mantissa, exponent)`
-    /// pairs all differ.
+    /// For D=2..=5 the floating-point estimate certifies the sign despite
+    /// the small Hilbert determinant. D=6 goes straight to Bareiss.
     macro_rules! gen_det_sign_exact_hilbert_positive_tests {
         ($d:literal) => {
             paste! {
                 #[test]
                 fn [<det_sign_exact_hilbert_positive_ $d d>]() {
                     let h = hilbert::<$d>();
+                    let expected_filter = ($d <= 5).then_some(DeterminantSign::Positive);
+                    assert_eq!(h.det_sign_filter(), expected_filter);
                     assert_eq!(h.det_sign_exact(), DeterminantSign::Positive);
                 }
             }
@@ -1054,6 +1063,7 @@ mod tests {
     gen_det_sign_exact_hilbert_positive_tests!(3);
     gen_det_sign_exact_hilbert_positive_tests!(4);
     gen_det_sign_exact_hilbert_positive_tests!(5);
+    gen_det_sign_exact_hilbert_positive_tests!(6);
 
     // -----------------------------------------------------------------------
     // A 1×1 determinant exercises the complete binary64-to-rational path.

@@ -8,14 +8,15 @@
 //! 1. **General-case benches** (`exact_d{2..5}`) — a single
 //!    well-conditioned diagonally-dominant matrix per dimension.  These
 //!    measure typical-case performance and track regressions against a
-//!    reproducible input. D=2..=4 measure the direct `f64` determinant
+//!    reproducible input. D=2..=5 measure the direct `f64` determinant
 //!    both alone and paired with its certified bound.
 //! 2. **Adversarial / extreme-input benches** — matrices chosen to
 //!    stress specific corners of the exact-arithmetic pipeline:
 //!    near-singularity (forces the exact integer fallback), large f64 entries
 //!    (stresses intermediate `BigInt` growth), and Hilbert-style
 //!    ill-conditioning (wide range of `(mantissa, exponent)` pairs in
-//!    the `decompose_f64 → BigInt` path).  These measure tail behaviour
+//!    the exact value path). Both Hilbert sizes certify the sign in floating
+//!    point. These measure tail behaviour
 //!    that fixed well-conditioned inputs miss and provide stronger
 //!    empirical evidence for `docs/performance.md`.
 //! 3. **Random corpus benches** (`exact_random_corpus_d{2..5}`) — a
@@ -302,10 +303,8 @@ fn bench_exact_dimension<const D: usize>(c: &mut Criterion) {
         });
     });
 
-    if D <= 4 {
-        bench_det_direct(&mut group, &input);
-        bench_det_direct_with_errbound(&mut group, &input);
-    }
+    bench_det_direct(&mut group, &input);
+    bench_det_direct_with_errbound(&mut group, &input);
     for &operation in GENERAL_OPERATIONS {
         bench_exact_operation(&mut group, operation, &input);
     }
@@ -455,9 +454,8 @@ fn main() {
         group.finish();
     }
 
-    // Hilbert 4×4 and 5×5: classically ill-conditioned matrices whose
-    // entries have varied binary mantissas and exponents, exercising the
-    // f64 → BigInt scaling path.
+    // Both Hilbert sizes certify their signs in floating point. Exact
+    // values and solves still exercise scaling across varied exponents.
     {
         let input = validate_exact_fixture(hilbert_input::<4>());
         let mut group = c.benchmark_group("exact_hilbert_4x4");

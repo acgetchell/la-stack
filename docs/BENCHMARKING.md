@@ -103,12 +103,13 @@ harness, and toolchain in a compatible measurement environment. See
 ## Benchmark Suites
 
 Find a workload in the [latest published report](performance.md). Each section lists means and medians in nanoseconds.
-The case counts below describe the v0.6.0 inventory. Older reports retain their original rows.
+The counts below describe the current harness. The published v0.6.0 report
+retains its original inventory of 1,089 measurements.
 
 | Report section | Current cases | Operations |
 | --- | ---: | --- |
-| [Core, default features](performance.md#core-default) | 538 | Floating-point matrix and vector operations, filters and public API costs |
-| [Core, exact feature](performance.md#core-exact) | 377 | Exact determinants, solves, rational inputs and conversions |
+| [Core, default features](performance.md#core-default) | 540 | Floating-point matrix and vector operations, filters and public API costs |
+| [Core, exact feature](performance.md#core-exact) | 379 | Exact determinants, solves, rational inputs and conversions |
 | [LU factorization and solve](performance.md#lu-solve) | 24 | One right-hand side at eight dimensions for each of three libraries |
 | [Column basis](performance.md#column-basis) | 55 | Column selection and rank |
 | [Interval solve](performance.md#interval-solve) | 35 | Division, certification and fallback |
@@ -124,8 +125,8 @@ for diagnostics.
 
 ### Release acquisition policy
 
-For v0.6.0 the seven suites measure **1,089 current cases**. They cover 636
-default-feature and 437 exact-feature la-stack cases, plus 16 peer cases.
+The seven suites measure **1,093 current cases**. They cover 638
+default-feature and 439 exact-feature la-stack cases, plus 16 peer cases.
 At D=2, 3, 4, 5, 8, 16, 32 and 64, the `lu-solve` suite measures factorization
 and one solve for la-stack, nalgebra and faer on the same host. Each release
 report and README show absolute timings with 95% confidence intervals.
@@ -148,7 +149,9 @@ retains the observed inventory and rejects missing required cases.
 The installed engine rejects duplicate semantic IDs and incomplete raw samples.
 
 Both paired diagnostics require compatible revisions at v0.6.0 or later.
-They use the same source patterns, commands and correctness checks on each
+The full harness also requires the D=5 direct determinant APIs introduced
+in v0.6.1 on both revisions. Setup rejects a missing result before timing.
+The diagnostics use the same source patterns, commands and correctness checks on each
 revision. Native gates verify that debug and release builds exclude README
 before timing. Only rustdoc includes it. Finalize all source and harness
 inputs before release acquisition. Only the declared outputs may change afterward.
@@ -165,7 +168,7 @@ inputs before release acquisition. Only the declared outputs may change afterwar
 | Interval arithmetic, assembly, determinant and sign | `interval` and `public_api`, default; scalar edge regimes, storage at D=2–5, sign filters at D=3–7 |
 | Interval division, reciprocal and solve enclosures | `interval_solve`, default, 5 scalar cases and 30 batches at D=1–6, including typed fallback outcomes |
 | LU/LDLT, factorization-inclusive and prepared solves/determinants, norms and dot products | `vs_linalg` la-stack rows, default, D=2–64, with norm scenarios and D=8 stress inputs |
-| Direct determinant alone and paired with its absolute error bound | `public_api` and `exact` measure both operations at D=2–4. At D=5, `public_api` checks both `Ok(None)` results before timing. |
+| Direct determinant alone and paired with its absolute error bound | `public_api` times the identity and `exact` times a dense diagonally dominant matrix. Both cover D=2–5. |
 | Rational construction, storage, mutation, determinant/sign/solve and dispatch | `public_api`, `exact`, `rational_solve`, exact; small/wide inputs and structured dyadic/non-dyadic systems through D=8 |
 | Rational dot products | `rational_dot`, exact, 54 prepared/slice cases at lengths 2–8, 14 and 22 |
 | Sparse polynomial construction and determinants | `polynomial`, exact, combining and cancelling terms, plus 5 lifted fixtures at orders 4–8 with borrowed leading-term extraction |
@@ -197,14 +200,14 @@ optional and excluded measurements to caller costs, numerical regimes and
 oracles for the earlier inventory. Historical acquisitions retain their
 original policy and bytes.
 
-The public series also retires eleven redundant rows. Eight rational storage
-extractions and two unsupported determinant queries are checked directly.
+The v0.6.0 public series retired eleven redundant rows. Eight rational storage
+extractions and two then-unsupported determinant queries were checked directly.
 `interval_d4/sparse_sign` owns the prepared conclusive 4×4 lift previously
 also timed as `interval_det_sign/d4_conclusive_lifted`. The surviving case retains its independent correctness checks.
 
 The shared reporter prints the discovered case count and nominal timing budget
-before sampling. At eight seconds per case, the budget for 1,089 cases is
-145.2 minutes of warmup and sampling, excluding compilation, gates and analysis.
+before sampling. At eight seconds per case, the budget for 1,093 cases is
+145 minutes and 44 seconds of warmup and sampling, excluding compilation, gates and analysis.
 `performance-release` records preparation, measurement and promotion elapsed seconds and exit
 status in ignored `target/bench-reports/public/runtime.txt`, including failures.
 The timer starts after Just's prerequisite checks. Use `time just performance-release`
@@ -242,8 +245,14 @@ selection measures its default rows once and its `public_exact_*` rows once
 with `exact`; it never repeats default rows in the exact phase. Dimensionless
 interval and tolerance operations have one shared scalar owner.
 
-For D=5 determinant computation use `d5/la_stack_det`, which includes LU.
-Historical D=5 direct and bounded rows, including those ending in
+For D=5 use `d5/la_stack_det` to measure the guarded public determinant.
+The standard dense input takes the expansion. Use `d5/la_stack_det_via_lu`
+to measure factorization and the LU determinant explicitly. Use
+`exact_d5/det_sign_exact` for the adaptive sign on the same dense input.
+The dense D=5 direct timings are `exact_d5/det_direct` and
+`exact_d5/det_direct_with_errbound`. The corresponding identity timings
+are `public_d5/det_direct` and `public_d5/det_with_bound`.
+Before v0.6.1, historical D=5 direct and bounded rows, including those ending in
 `_unsupported`, measured dispatch alone. Exclude them from determinant timings.
 
 **`angle`** (`benches/angle.rs`) measures unsigned angles in ambient dimensions
@@ -263,6 +272,12 @@ construction. Release acquisition keeps all 56 prepared angles. Dense and
 subnormal inputs at each dimension also exercise both caller paths, giving
 72 rows in total.
 
+The same target has an opt-in diagnostic for `norm_factors` on borrowed dense
+and subnormal slices of length 3–6. It verifies both factors analytically
+before timing validation and reduction. Run
+`cargo bench --locked --features bench --bench angle -- '^norm_factors_d'`.
+These rows are excluded from release measurements.
+
 Complete-run reports use a table for each statistic, with columns for the
 selected series. Benchmark identifiers retain the suite, dimension, and input
 case. Saved-baseline comparisons and historical reports retain their separate
@@ -280,8 +295,11 @@ factorization in the dependency version used here.
 **`exact`** (`benches/exact.rs`) measures exact-arithmetic methods over lifted
 binary64 inputs (`det_exact`, `solve_exact`, `det_sign_exact`, strict `*_result`
 conversions, and lossy `*_rounded_f64` conversions) alongside the f64 `det`
-baseline across D=2–5. At D=2–4 it also measures `det_direct` and
-`det_direct_with_errbound`. The same suite compares row-cleared integer
+baseline across D=2–5. At each dimension it also measures `det_direct` and
+`det_direct_with_errbound`. Criterion passes the matrix through `black_box`
+to measure runtime evaluation. [Compile-time tests](../tests/prelude_exports.rs)
+check the certified sign through D=5 and the unsupported D=6 boundary.
+The same suite compares row-cleared integer
 operations with direct `BigRational` Gaussian elimination over already-exact
 rational inputs across D=2–8. Use it to understand exact-arithmetic cost and
 track optimization progress.
@@ -291,7 +309,10 @@ The `exact_exponent_spread_row_d{2..5}` diagnostics vary row scales over
 `exact_exponent_spread_column_d4` control varies column scales, retaining
 exponent differences within each row. Both measure exact values and signs;
 all four determinant APIs are checked against rational Gaussian elimination
-outside timing. These focused diagnostics are separate from release metrics.
+outside timing. Compare `exact_d5/det_sign_exact` for a certified sign with
+`exact_exponent_spread_row_d5/bits_2000/det_sign_exact` for the Bareiss
+fallback beyond the expansion's scale range. These focused diagnostics are
+separate from release metrics.
 
 **`polynomial`** (`benches/polynomial.rs`) measures complete exact determinant
 polynomials and borrowed leading-term extraction for coincident lifted points
@@ -408,8 +429,8 @@ cargo bench --locked --features bench,exact --bench rational_dot
 just performance-local
 ```
 
-Use either paired diagnostic once the latest stable GitHub release is at
-least v0.6.0 and supports the current harness. Until then, use native Criterion
+Use a paired diagnostic once the latest stable GitHub release
+[supports its harness](#release-acquisition-policy). Until then, use native Criterion
 reports for a current snapshot or the release workflow for publication.
 The shared snapshot includes tracked changes and nonignored untracked regular
 files, and rechecks them before publishing measurement outputs. Keep generated
@@ -800,8 +821,8 @@ random-corpus groups, and adversarial-input groups:
 - `exact_large_entries_3x3` — diagonal entries near `f64::MAX / 2` stress
   `BigInt` growth during Bareiss forward elimination.
 - `exact_hilbert_4x4` / `exact_hilbert_5x5` — classically ill-conditioned
-  matrices whose binary64 entries have varied mantissas and exponents, stressing
-  the `decompose_f64 -> BigInt` scaling path.
+  matrices. Both determinant signs clear the floating-point filter. Exact
+  values and solves exercise integer scaling across varied exponents.
 - `rational_input_d{2..8}` — already-exact, diagonally-dominant rational
   systems. These compare public `RationalMatrix::det_sign`, `det`, and `solve`
   calls with cubic `BigRational` Gaussian references on identical matrices
@@ -909,11 +930,11 @@ headline `det_sign_exact` rows. The v0.4.3 harness routed those calls through an
 operation enum and constructed a complete matrix/RHS input inside each timed
 iteration, while the saved v0.4.2 samples used direct closures. The current
 shared harness borrows a prevalidated input for each measured revision. It also verifies
-that the D=2–4 headline fixtures resolve through the floating-point filter, so
-those rows continue to measure the intended common path. Use a current
+that the D=2–5 headline fixtures admit a floating-point certificate. Before
+v0.6.1, D=5 always used the integer core for the sign. Use a current
 shared-harness comparison between supported releases before attributing timing
-changes to the library implementation. The paired diagnostics require
-compatible APIs and v0.6.0 or newer.
+changes to the library implementation. See the
+[paired diagnostic requirements](#release-acquisition-policy).
 
 Archived reports may show rows such as `det_exact_rounded_f64 (vs det_exact_f64)`
 or `det_exact_f64_result (vs det_exact_f64)`. Those used the historical lossy

@@ -9,6 +9,9 @@ mod angle;
 mod bench_utils;
 
 fn validate<const D: usize>() {
+    let norms = angle::norm_fixtures::<D>();
+    assert_eq!(norms.map(|(name, _)| name), ["dense", "subnormal"]);
+
     let names = [
         "dense",
         "dense_varied",

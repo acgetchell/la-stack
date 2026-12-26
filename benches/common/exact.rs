@@ -368,32 +368,24 @@ pub(crate) fn validated_baseline<const D: usize>() -> ValidatedExactInput<D> {
         .matrix()
         .det_direct_with_errbound()
         .or_abort("paired determinant oracle check");
-    if D <= 4 {
-        let Some(direct) = direct else {
-            panic!("det_direct must support benchmark dimension {D}");
-        };
-        let Some(pair) = pair else {
-            panic!("the baseline fixture must have a certified D={D} determinant bound");
-        };
-        assert_eq!(pair.determinant().to_bits(), direct.to_bits());
-        assert_approximate_determinant(direct, &exact, "direct f64 determinant");
-        let observed_error = (rational_from_f64(direct) - &exact).abs();
-        let roundoff_bound = rational_from_f64(pair.absolute_error_bound());
-        assert!(
-            observed_error <= roundoff_bound,
-            "direct determinant error {observed_error} exceeds roundoff bound {roundoff_bound}",
-        );
-        assert!(
-            direct.abs() > pair.absolute_error_bound(),
-            "the headline D={D} det_sign_exact benchmark must exercise the fast filter",
-        );
-    } else {
-        assert!(direct.is_none(), "det_direct unexpectedly supports D={D}");
-        assert!(
-            pair.is_none(),
-            "paired determinant unexpectedly supports D={D}"
-        );
-    }
+    let Some(direct) = direct else {
+        panic!("det_direct must support benchmark dimension {D}");
+    };
+    let Some(pair) = pair else {
+        panic!("the baseline fixture must have a certified D={D} determinant bound");
+    };
+    assert_eq!(pair.determinant().to_bits(), direct.to_bits());
+    assert_approximate_determinant(direct, &exact, "direct f64 determinant");
+    let observed_error = (rational_from_f64(direct) - &exact).abs();
+    let roundoff_bound = rational_from_f64(pair.absolute_error_bound());
+    assert!(
+        observed_error <= roundoff_bound,
+        "direct determinant error {observed_error} exceeds roundoff bound {roundoff_bound}",
+    );
+    assert!(
+        direct.abs() > pair.absolute_error_bound(),
+        "the headline D={D} det_sign_exact benchmark must exercise the fast filter",
+    );
     input
 }
 

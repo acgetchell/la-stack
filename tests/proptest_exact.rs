@@ -602,7 +602,7 @@ gen_det_exact_and_sign_leibniz_oracle_proptests!(3);
 gen_det_exact_and_sign_leibniz_oracle_proptests!(4);
 gen_det_exact_and_sign_leibniz_oracle_proptests!(5);
 
-/// A small-integer matrix in D=2..=4 always admits a direct bound.
+/// A small-integer matrix in D=2..=5 always admits a direct bound.
 /// Check the strict threshold against the standalone determinant and every
 /// certified sign against an independent `BigRational` Leibniz expansion.
 macro_rules! gen_det_sign_fast_filter_boundary_proptests {
@@ -621,7 +621,7 @@ macro_rules! gen_det_sign_fast_filter_boundary_proptests {
                     let det = m
                         .det_direct()
                         .unwrap()
-                        .expect("D<=4 has closed-form det_direct");
+                        .expect("D<=5 has closed-form det_direct");
                     let exact = determinant_leibniz::<$d>(&entries);
                     let exact_sign = determinant_sign(&exact);
 
@@ -650,6 +650,7 @@ macro_rules! gen_det_sign_fast_filter_boundary_proptests {
 gen_det_sign_fast_filter_boundary_proptests!(2);
 gen_det_sign_fast_filter_boundary_proptests!(3);
 gen_det_sign_fast_filter_boundary_proptests!(4);
+gen_det_sign_fast_filter_boundary_proptests!(5);
 
 fn check_det_pair<const D: usize>(
     matrix: &Matrix<D>,
@@ -658,8 +659,12 @@ fn check_det_pair<const D: usize>(
 ) -> Result<(), TestCaseError> {
     let direct = matrix
         .det_direct()?
-        .expect("D<=4 has a closed-form determinant");
+        .expect("D<=5 has a closed-form determinant");
     prop_assert_eq!(pair.determinant().to_bits(), direct.to_bits());
+    if D <= 4 {
+        // D=5 det() has a stricter guard and can use pivoted LU.
+        prop_assert_eq!(matrix.det()?.to_bits(), direct.to_bits());
+    }
     let error = (rational_from_f64(direct) - exact).abs();
     let bound = rational_from_f64(pair.absolute_error_bound());
     prop_assert!(
@@ -706,6 +711,7 @@ macro_rules! gen_det_pair_leibniz_oracle_proptests {
 gen_det_pair_leibniz_oracle_proptests!(2);
 gen_det_pair_leibniz_oracle_proptests!(3);
 gen_det_pair_leibniz_oracle_proptests!(4);
+gen_det_pair_leibniz_oracle_proptests!(5);
 
 /// Certified dot products must enclose an independent exact-rational sum of
 /// products over the stored binary64 values.
@@ -838,8 +844,7 @@ gen_dot_difference_errbound_oracle_proptests!(6);
 /// exponents spanning zero, subnormal, tiny normal, ordinary, and large finite
 /// regimes. `det_sign_exact` must always match the independent Leibniz oracle;
 /// whenever the filter publishes a bound, the same oracle must confirm it.
-/// Inconclusive or overflowed scalar filter arithmetic defers to direct
-/// exact-integer evaluation for these D≤4 cases.
+/// Inconclusive or overflowed scalar filter arithmetic defers to the integer core.
 macro_rules! gen_extreme_exponent_det_filter_proptests {
     ($d:literal) => {
         paste! {
@@ -874,7 +879,9 @@ macro_rules! gen_extreme_exponent_det_filter_proptests {
                 #[test]
                 fn [<det_filter_is_conservative_across_mixed_exponents_ $d d>](
                     entries in array::[<uniform $d>](
-                        array::[<uniform $d>](mixed_exponent_finite_f64()),
+                        // Box the large choice tree once per row to keep the
+                        // 5×5 debug test inside the default thread stack.
+                        array::[<uniform $d>](mixed_exponent_finite_f64()).boxed(),
                     ),
                 ) {
                     let matrix = Matrix::<$d>::try_from_rows(entries).unwrap();
@@ -882,6 +889,19 @@ macro_rules! gen_extreme_exponent_det_filter_proptests {
                     let expected_sign = determinant_sign(&exact);
 
                     prop_assert_eq!(matrix.det_sign_exact(), expected_sign);
+                    if $d <= 4 {
+                        // Preserve signed zero and typed overflow even without a certificate.
+                        prop_assert_eq!(
+                            matrix.det().map(|value| Some(value.to_bits())),
+                            matrix.det_direct().map(|value| value.map(f64::to_bits)),
+                        );
+                    } else if entries.iter().flatten().any(|x| x.abs() > exact_power_of_two(192)) {
+                        // Out-of-window D=5 products are rounded only after exact summation.
+                        let expected = exact.to_rounded_f64().map(|v| Some(v.to_bits())).map_err(|_| {
+                            LaError::non_finite_computation_scalar(ArithmeticOperation::Determinant)
+                        });
+                        prop_assert_eq!(matrix.det_direct().map(|v| v.map(f64::to_bits)), expected);
+                    }
                     match matrix.det_direct_with_errbound() {
                         Ok(Some(pair)) => {
                             if let Some(sign) = pair.certified_nonzero_sign() {
@@ -891,14 +911,14 @@ macro_rules! gen_extreme_exponent_det_filter_proptests {
                         }
                         Ok(None) => {
                             // Underflow can withhold a bound but cannot mask overflow.
-                            let direct = matrix.det_direct()?.expect("D<=4 has a closed form");
+                            prop_assert!($d <= 4, "D=5 replay always supplies a finite bound");
+                            let direct = matrix.det_direct()?.expect("D<=5 has a closed form");
                             prop_assert!(direct.is_finite());
                         }
                         Err(error) => {
-                            // Any intermediate contains at most 4! products, each
-                            // using at most one entry per row. A factor of 32
-                            // bounds all partial sums with room for roundoff.
-                            let ceiling = entries.iter().fold(32.0, |scale, row| {
+                            // Allow for at most D! signed products and rounding.
+                            let factor = if $d == 5 { 128.0 } else { 32.0 };
+                            let ceiling = entries.iter().fold(factor, |scale, row| {
                                 scale * row.iter().map(|x| x.abs()).fold(1.0, f64::max)
                             });
                             prop_assert!(ceiling.is_infinite(), "spurious overflow: {error:?}");
@@ -929,6 +949,35 @@ macro_rules! gen_extreme_exponent_det_filter_proptests {
 gen_extreme_exponent_det_filter_proptests!(2);
 gen_extreme_exponent_det_filter_proptests!(3);
 gen_extreme_exponent_det_filter_proptests!(4);
+gen_extreme_exponent_det_filter_proptests!(5);
+
+proptest! {
+    #![proptest_config(with_default_cases(32))]
+
+    #[test]
+    fn det5_replay_rounds_full_width_products_after_cancellation(
+        fractions in array::uniform5(array::uniform5(0_u64..(1_u64 << 52))),
+        reverse in any::<bool>(),
+    ) {
+        // Each row has its own exact power-of-two scale. Their product is
+        // one, but multiplying the first or last two rows loses range.
+        let mut scales = [800, 600, 0, -600, -800];
+        if reverse {
+            scales.reverse();
+        }
+        let entries = from_fn(|i| {
+            fractions[i].map(|bits| {
+                f64::from_bits(1.0_f64.to_bits() | bits) * exact_power_of_two(scales[i])
+            })
+        });
+        let matrix = Matrix::<5>::try_from_rows(entries)?;
+        let exact = determinant_leibniz(&entries);
+        let pair = matrix.det_direct_with_errbound()?.expect("the row scales cancel");
+        prop_assert_eq!(pair.determinant().to_bits(), exact.to_rounded_f64()?.to_bits());
+        prop_assert_eq!(matrix.det_sign_exact(), determinant_sign(&exact));
+        check_det_pair(&matrix, pair, exact)?;
+    }
+}
 
 #[test]
 fn determinant_bound_does_not_multiply_same_column_maxima() {

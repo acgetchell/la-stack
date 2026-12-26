@@ -147,20 +147,30 @@ def assert_scientific_inventory(root: Path) -> None:
     missing = REQUIRED - set(saved["required"])
     assert not missing, f"saved inventory omitted scientific cases: {sorted(missing)}"
     assert set(saved["storage-paths"]) == set(saved["required"])
-    for benchmark in ("d2/la_stack_dot", "exact_d2/det_exact"):
+    for benchmark in (
+        "d2/la_stack_dot",
+        "exact_d2/det_exact",
+        "exact_d5/det_direct",
+        "exact_d5/det_direct_with_errbound",
+        "public_d5/det_direct",
+        "public_d5/det_with_bound",
+    ):
         assert saved["storage-paths"][benchmark] == benchmark
     assert saved["raw-files"] == list(RAW_FILES)
 
 
 def test_configured_inventory_includes_public_workloads_without_peers() -> None:
     assert_scientific_inventory(REPO_ROOT)
-    assert len(CATALOG["release"]["default"]) == 636
-    assert len(CATALOG["release"]["exact"]) == 437
-    assert len(REQUIRED) == 1073
+    assert len(CATALOG["release"]["default"]) == 638
+    assert len(CATALOG["release"]["exact"]) == 439
+    assert len(REQUIRED) == 1077
+    for dimension in range(2, 6):
+        assert {f"public_d{dimension}/det_direct", f"public_d{dimension}/det_with_bound"} <= set(CATALOG["release"]["default"])
+        assert {f"exact_d{dimension}/det_direct", f"exact_d{dimension}/det_direct_with_errbound"} <= set(CATALOG["release"]["exact"])
     assert {"interval_d4/sparse_sign", "interval_det_sign/d4_inconclusive_lifted", "interval_det_sign/d7_conclusive_lifted"} <= REQUIRED
     assert "interval_det_sign/d4_conclusive_lifted" not in REQUIRED | DECLARED
     assert "d5/la_stack_det" in REQUIRED
-    assert not any(name.startswith("public_d5/det_") for name in REQUIRED | DECLARED)
+    assert not any(name.endswith("_unsupported") for name in REQUIRED | DECLARED)
     assert not any(name.endswith(("/matrix_into_rows", "/vector_into_array")) for name in REQUIRED | DECLARED)
     assert not any("/nalgebra_" in name or "/faer_" in name for name in REQUIRED)
 
@@ -172,9 +182,13 @@ def test_configured_inventory_includes_public_workloads_without_peers() -> None:
         "d3/la_stack_norm2_sq",
         "public_d4/interval_det",
         "public_d4/det_with_bound",
+        "public_d5/det_direct",
+        "public_d5/det_with_bound",
         "interval_d4/sparse_sign",
         "linear_form_d4/decision_overlap",
         "exact_d3/det_direct_with_errbound",
+        "exact_d5/det_direct",
+        "exact_d5/det_direct_with_errbound",
         "canonical_conversion_dyadic_d3/strict_array",
         "column_basis/8x14/near_dependent",
         "interval_solve_d6/uncertain_dense",

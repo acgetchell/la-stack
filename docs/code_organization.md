@@ -22,14 +22,22 @@ mirrors, and the public prelude. Import common workflows with
 The custom filter coefficients `ERR_COEFF_2`, `ERR_COEFF_3`, and `ERR_COEFF_4`
 require explicit crate-root imports. There is no `src/main.rs`.
 
-The private `exact` and `rational` modules are declared inline in
-[`src/lib.rs`](../src/lib.rs). Their child files own the implementations.
-The public types, traits, and functions remain available at the crate root.
+Declare multi-file modules inline in [`src/lib.rs`](../src/lib.rs) and group
+their implementations by responsibility. For example, `src/matrix.rs` owns
+finite storage, while `src/determinant/` implements determinant methods on
+`Matrix` and supplies the diagonal product shared by LU and LDLT. The
+`determinant`, `exact`, and `rational` modules are private. Their public types,
+traits, and functions remain available at the crate root.
 
 | Module | Owns |
 |--------|------|
 | [`src/angle.rs`](../src/angle.rs) | `VectorAngle` slice extension trait, direction scaling, and the shared unsigned-angle kernel |
 | [`src/column_basis.rs`](../src/column_basis.rs) | `column_basis` and `ColumnBasis<R, C>`, provisional rectangular column selection with explicit absolute tolerance |
+| [`src/determinant/certificate.rs`](../src/determinant/certificate.rs) | `DeterminantSign`, `DeterminantWithErrorBound`, and the certified nonzero sign test |
+| [`src/determinant/det5.rs`](../src/determinant/det5.rs) | 5×5 shared-minor expansion, absolute error bound, and guards for direct evaluation, sign filtering, and LU dispatch |
+| [`src/determinant/det5_replay.rs`](../src/determinant/det5_replay.rs) | Stack-based exact summation and final rounding of the 5×5 determinant when direct evaluation is uncertain |
+| [`src/determinant/direct.rs`](../src/determinant/direct.rs) | `Matrix` determinant methods, closed forms and bounds through 4×4, 5×5 dispatch, adaptive sign filtering, and LU fallback |
+| [`src/determinant/scaled_product.rs`](../src/determinant/scaled_product.rs) | Diagonal products for triangular matrices and factorizations, and the exact product shared with 5×5 replay |
 | [`src/error.rs`](../src/error.rs) | `LaError` and typed singularity, non-finite, positive-semidefinite, tolerance, factorization, arithmetic-operation, and exact-conversion categories |
 | [`src/exact/bareiss.rs`](../src/exact/bareiss.rs) | Fraction-free elimination for determinants and augmented systems |
 | [`src/exact/conversion.rs`](../src/exact/conversion.rs) | `ExactF64Conversion`, strict representability, and nearest-even rounding |
@@ -42,15 +50,14 @@ The public types, traits, and functions remain available at the crate root.
 | [`src/interval.rs`](../src/interval.rs) | Interval scalars including direct division, matrices, determinant-sign certification, and linear solution enclosures |
 | [`src/ldlt.rs`](../src/ldlt.rs) | Unpivoted `Ldlt<D>` factorization for exactly symmetric positive-definite matrices, solves, and determinants |
 | [`src/lu.rs`](../src/lu.rs) | Partially pivoted `Lu<D>` factorization, solves, and determinants |
-| [`src/matrix.rs`](../src/matrix.rs) | `Matrix<D>`, finite storage, accessors, matrix operations, norms, `DeterminantWithErrorBound`, its nonzero sign test, and `DeterminantSign` |
-| [`src/norm.rs`](../src/norm.rs) | Exact sums of products near the range limits of vector norms, matrix row sums and scaled symmetry tolerances |
+| [`src/matrix.rs`](../src/matrix.rs) | `Matrix<D>`, finite storage, accessors, infinity norm, symmetry checks, and LU and LDLT entry points |
+| [`src/norm.rs`](../src/norm.rs) | Borrowed-slice `norm_factors`, shared coordinate validation, and exact range checks for vector norms, matrix row sums and scaled symmetry tolerances |
 | [`src/polynomial.rs`](../src/polynomial.rs) | Canonical `SparsePolynomial` coefficients, explicit determinant budgets, and the exact column-subset kernel through order eight |
 | [`src/rational/fraction.rs`](../src/rational/fraction.rs) | Canonical rational inputs, fraction arithmetic, and verified ratios of wide integers |
 | [`src/rational/gcd.rs`](../src/rational/gcd.rs) | Shared integer GCD for rational arithmetic, with stack storage for up to 64 words per operand and heap storage for larger operands |
 | [`src/rational/matrix.rs`](../src/rational/matrix.rs) | `RationalMatrix<D>`, denominator clearing, determinants, and triangular and general solves |
 | [`src/rational/vector.rs`](../src/rational/vector.rs) | `RationalVector<D>`, exact dot products, and the checked `rational_dot` slice adapter |
 | [`src/rounding.rs`](../src/rounding.rs) | Shared binary64 rounding primitives for certificates, exact products and sums |
-| [`src/scaled_product.rs`](../src/scaled_product.rs) | Allocation-free diagonal products for triangular matrices and factorizations |
 | [`src/tolerance.rs`](../src/tolerance.rs) | Validated singular-tolerance policy |
 | [`src/vector.rs`](../src/vector.rs) | `Vector<D>`, finite storage, reductions, norms, and certified scalar results |
 
@@ -84,7 +91,7 @@ The [Cargo manifest](../Cargo.toml) owns feature and dependency declarations.
   without `exact`; matching errors must not require optional arithmetic
   dependencies.
 - The scaled `BigInt` determinant core uses direct expansions for D≤4 and
-  fraction-free Bareiss elimination for D≥5. For D≤4, `Matrix::det_sign_exact()`
+  fraction-free Bareiss elimination for D≥5. For D≤5, `Matrix::det_sign_exact()`
   tries the default sign filter first. `RationalMatrix::det_sign()` uses the
   integer core directly.
 - `RationalMatrix::solve()` uses direct substitution for triangular systems,
@@ -111,6 +118,8 @@ The [Cargo manifest](../Cargo.toml) owns feature and dependency declarations.
   and determinant enclosures against exact rational values.
 - `tests/bench_utils.rs` checks the shared benchmark helpers' success and panic
   behavior once across the workspace.
+- `tests/norm_factors.rs` checks spherical directions and ratios, zero length,
+  indexed errors and allocation-free reduction beyond matrix dispatch.
 - `tests/proptest_*.rs` covers angles, matrix, vector, factorization, exact, rational,
   interval, and Gram properties. Exact and rational suites require `exact`.
 - `tests/scaled_product_determinants.rs` checks triangular, LU and LDLT determinants
@@ -181,6 +190,9 @@ workloads at D=2–5 where applicable. Kernel operations keep their existing own
 intervals, linear forms, structured rational solves, and nalgebra/faer comparisons. Helpers under
 `benches/common/` own fixture and oracle validation. Each benchmark or test
 imports the private modules it uses. Shared helpers have crate-level visibility.
+`benches/exact.rs` times the direct determinant, its bounded estimate and the
+adaptive exact sign for D=2–5. It shares `benches/common/exact.rs` with
+`tests/exact_bench_config.rs` so both use the same validated inputs.
 `benches/common/gaussian.rs` provides the rational Gaussian determinant shared
 by interval properties and the rational checks in `benches/common/rational_oracle.rs`.
 `benches/common/leibniz.rs` shares the independent Leibniz determinant and
@@ -189,9 +201,9 @@ strict binary64 conversion checks between exact properties and benchmark fixture
 matrices and right-hand sides to `exact` and `vs_linalg`. Exact benchmark helpers
 accept only `ValidatedExactInput` after independent validation outside timing.
 Adversarial groups include near-singular, large-entry, and Hilbert inputs.
-`benches/common/angle.rs` owns the independently checked angle fixtures and
-the stable comparison kernel; `benches/angle.rs` separates prepared vectors,
-borrowed slices, and construction costs.
+`benches/common/angle.rs` owns the independently checked angle and norm fixtures
+and the stable angle comparison kernel. `benches/angle.rs` separates prepared
+vectors, borrowed slices and construction costs, and times `norm_factors`.
 `benches/common/canonical_conversion.rs` supplies conversion fixtures to the
 exact benchmark and allocation tests. `benches/common/exact_diagnostics.rs`
 owns the determinant diagnostics.
@@ -384,16 +396,17 @@ ownership, cache boundaries, and release handoffs.
 in `pyproject.toml` selects `la-stack`, native checks, the crate and the Criterion archive;
 shared release gates own generic identity, ancestry and registry checks.
 `tests/tooling/test_release_publishing.py` owns installed-package consumer checks
-and upload-barrier tests. The [release guide](RELEASING.md) owns account setup,
-manual publication, registry verification and recovery.
+and upload-barrier tests. The [release guide](RELEASING.md) covers publication
+and registry verification. The [recovery guide](RECOVERING_RELEASES.md) covers
+account setup and interrupted releases.
 
 ## Documentation owners
 
 Use [Documentation guidance](dev/docs.md) for README, references, mathematical
 background, rustdoc, and generated-file ownership. Focused operational rules
 live in `docs/dev/`; human setup and validation guidance lives in
-[CONTRIBUTING.md](../CONTRIBUTING.md). Release procedures belong in
-[Releasing](RELEASING.md).
+[CONTRIBUTING.md](../CONTRIBUTING.md). [Migrating](MIGRATING.md) owns upgrade
+instructions by version. [Releasing](RELEASING.md) owns the maintainer procedure.
 
 [Managing changes](dev/MANAGING_CHANGES.md) owns Git and GitHub procedures.
 [Measuring coverage](MEASURING_COVERAGE.md) owns local and CI coverage execution.
