@@ -172,10 +172,12 @@ Both the determinant and solve paths convert their finite-by-construction entrie
 `decompose_proven_finite_f64`, which extracts the IEEE 754 binary64 sign, unbiased exponent,
 and significand \[[9]\]. For nonzero `x`, it strips trailing zeros from the
 significand so `|x| = m · 2^e` with `m` odd; signed zeros use a separate zero
-component. Shifting each mantissa left by `exp − e_min` gives a GCD-free
-exact-integer starting point. Determinants choose `e_min` separately for each row;
-solves use the matrix and RHS scales described above. Solves and D ≥ 5 determinants
-then apply Bareiss elimination; D ≤ 4 determinants use direct expansions. Tests verify
+component. The determinant path shifts each mantissa left by `exp − e_min`
+using the minimum exponent of its row, then uses direct expansions for D ≤ 4
+or Bareiss elimination for D ≥ 5. The solve path cancels common odd factors
+in each augmented row and scales the matrix and right-hand side as described
+in the [binary64 derivation][binary64-inputs] before calling the
+[shared integer solver][integer-solves]. Tests verify
 non-finite input rejection at the `Matrix` and `Vector` constructors. The test-only
 `f64_to_big_rational` helper uses `BigRational::from_f64` as an independent oracle for
 the production decomposition. See Goldberg \[[10]\] for background on floating-point

@@ -86,11 +86,14 @@ The [Cargo manifest](../Cargo.toml) owns feature and dependency declarations.
 - The scaled `BigInt` determinant core uses direct expansions for D≤4 and
   fraction-free Bareiss elimination for D≥5. For D≤4, `Matrix::det_sign_exact()`
   tries the default sign filter first. `RationalMatrix::det_sign()` uses the
-  integer core directly. Exact solves use fraction-free forward elimination with
-  first-non-zero pivoting and integer back-substitution over a common denominator,
-  reducing each final component into `BigRational`. Rational inputs
-  use direct substitution for triangular systems (including row permutations),
-  and otherwise clear denominators before reusing the integer backend.
+  integer core directly.
+- `RationalMatrix::solve()` uses direct substitution for triangular systems,
+  including row permutations. Otherwise it clears row denominators and uses
+  the same [integer solver](../src/exact/solve.rs) as `Matrix::solve_exact()`.
+  The solver uses Cramer's rule for D=2. For other dimensions with wide
+  coefficients it can return a modular reconstruction after verifying full
+  rank and a zero residual. The fallback uses fraction-free Bareiss elimination
+  with first-nonzero pivoting and integer back-substitution.
 - **`bench`** gates benchmark targets and selected fixture tests. It adds no
   library dependencies. Cargo can build Criterion and its native `alloca`
   dependency for test and example targets even when `bench` is disabled.
