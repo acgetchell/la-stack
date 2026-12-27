@@ -1,8 +1,8 @@
 {
   "run": {
-    "benchmark_series": "public",
-    "current": "v0.6.0",
-    "id": "c1c1c3e1630bdfbde057b0e4f7495b73ef7c49c43e50b9307ee12ec2062e3c85"
+    "current": "v0.6.1",
+    "current_series": "public",
+    "id": "47ba78802936e372e3153f53926b8828855196d39a02400fd9a81ace5dd9a4e5"
   },
   "schema": "research-repo-tools/latest-run/v1"
 }

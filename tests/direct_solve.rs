@@ -106,6 +106,31 @@ fn determinant_range_does_not_limit_the_solution() {
 }
 
 #[test]
+fn cancellation_across_a_word_boundary_preserves_the_solution() {
+    // On the 2^-5370 determinant grid, 64 starts a new 64-bit word.
+    // Subtracting its predecessor borrows across that boundary, leaving 2^-47.
+    let scale = 64.0_f64;
+    let rows = [[scale, scale.next_down()], [1.0, 1.0]];
+    let rhs = [scale.next_up(), 1.0];
+    assert_eq!(checked(rows, rhs), Ok([3.0, -2.0].map(f64::to_bits)));
+}
+
+#[test]
+fn midpoint_comparison_across_a_power_of_two() {
+    // x[0] = (1 - t) / (1 - 2^-53 + t). At t = 0 the numerator is 1
+    // and the denominator times the midpoint 1 + 2^-53 is 1 - 2^-106.
+    // At t = 2^-80 the two quantities switch sides of 1.
+    let one = 1.0_f64;
+    for (t, expected) in [(0.0, one.next_up()), (2.0_f64.powi(-80), one)] {
+        let rows = [[one.next_down(), -t], [one, one]];
+        assert_eq!(
+            checked(rows, [one, -one]),
+            Ok([expected, -2.0].map(f64::to_bits))
+        );
+    }
+}
+
+#[test]
 fn low_denominator_bit_breaks_a_rounding_tie() {
     let one = 1.0_f64;
     let rhs = [one.next_up(), one];
@@ -262,6 +287,7 @@ fn check_dispatch<const D: usize>() {
     let expected = a.lu(zero).unwrap().solve(b).unwrap();
     assert_eq!(bits(a.solve(b).unwrap()), bits(expected));
     if D == 0 {
+        assert_eq!(a.solve_direct(b), Ok(Some(b)));
         return;
     }
     a.set(0, 0, 0.0).unwrap();

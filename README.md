@@ -130,7 +130,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-la-stack = "0.6.0"
+la-stack = "0.6.1"
 ```
 
 ### Solve a 5×5 system at compile time
@@ -356,7 +356,7 @@ Enable `exact` for automatic sign fallback, exact determinant values, and solves
 
 ```toml
 [dependencies]
-la-stack = { version = "0.6.0", features = ["exact"] }
+la-stack = { version = "0.6.1", features = ["exact"] }
 ```
 
 The exact methods on [`Matrix`][api-matrix] treat each stored `f64` as an
@@ -580,48 +580,41 @@ cargo run --locked --example vector_angles
 
 <!-- BENCHMARKS:BEGIN -->
 
-![LU solve (factor + solve): median time vs dimension][rrt-performance-link-3]
+![Linear solve — median time vs dimension](https://raw.githubusercontent.com/acgetchell/la-stack/v0.6.1/docs/assets/bench/vs_linalg_solve_median_log.svg)
 
-Run: `c1c1c3e1630bdfbde057b0e4f7495b73ef7c49c43e50b9307ee12ec2062e3c85`. Statistic: median. Unit: ns. Confidence level: 95%.
+Run: `47ba78802936e372e3153f53926b8828855196d39a02400fd9a81ace5dd9a4e5`. Statistic: median. Unit: ns. Confidence level: 95%.
 
-All three libraries were measured in the current phase of the v0.6.0 run.
-In the CSV, `release` and `harness_sha256` describe the run. The `revision` and `source_sha256` fields identify each library’s source.
+Historical comparison was not requested.
 
-- The **la-stack v0.6.0** working-tree snapshot is based on commit `76e4e43977dd00bc4c2fd6b6efcf867ee7015da0`.
-  The measured source SHA-256 is `525a313cafec8a196eefb36a4b6aacbb7494253875b106880d632a037f08c0cb`.
-- **nalgebra 0.35.0** records commit `5f927f6c821d0ced07a0e086e5f37251cab2a8c3` in its package metadata.
-  The crate archive SHA-256 is `adc43a60c217b0c6ff46e47f26911015ad8d2e5a8be1af668c67e370d99a4346`.
-- **faer 0.24.4** records commit `0539947ffb757a739d7e703a7d2fa0c792a909c1` in its package metadata.
-  The crate archive SHA-256 is `5ab6df3dd147fe8d702a288b95bcd8fcc499ab572fc80da6828f60cd4d524d67`.
+- la-stack v0.6.1 (acgetchell/la-stack): current phase, v0.6.1 working-tree snapshot based on commit c2e8f6d5879824a9c0458b3fb1ec4b777722375d; measured source
+  SHA-256 f3782bd4454627304d19ca9464298807a5a08efd79714152a9c4742ffb249671.
+  - nalgebra 0.35.0: packaged commit and crate archive SHA-256 unavailable.
+  - faer 0.24.4: packaged commit and crate archive SHA-256 unavailable.
 
-| Dimension | la-stack v0.6.0 | nalgebra 0.35.0 | faer 0.24.4 |
+| Dimension | la-stack v0.6.1 | nalgebra 0.35.0 | faer 0.24.4 |
 | --- | --- | --- | --- |
-| 2 | 2.03522<br>[2.03489, 2.03605] | 4.52296<br>[4.51785, 4.52771] | 126.184<br>[124.515, 126.88] |
-| 3 | 11.0981<br>[11.078, 11.114] | 31.5454<br>[31.4993, 31.6015] | 156.797<br>[155.685, 158.452] |
-| 4 | 23.9501<br>[23.9203, 23.962] | 51.0751<br>[50.9445, 51.1916] | 181.408<br>[181.299, 181.715] |
-| 5 | 49.026<br>[48.8077, 49.1691] | 72.529<br>[71.9585, 72.945] | 247.596<br>[247.113, 248.013] |
-| 8 | 129.071<br>[128.488, 129.87] | 164.244<br>[164.11, 164.591] | 340.574<br>[339.287, 341.338] |
-| 16 | 612.798<br>[611.875, 613.799] | 572.915<br>[571.572, 574.501] | 867.493<br>[866.485, 869.395] |
-| 32 | 2779.96<br>[2756.71, 2902.68] | 2669.19<br>[2660.59, 2681.52] | 2890.79<br>[2886.63, 2896.35] |
-| 64 | 17701.2<br>[17497.2, 17801.8] | 14319.8<br>[14302.9, 14335] | 12635.4<br>[12609.5, 12662.9] |
+| 2 | 2.18073<br>[2.1738, 2.19753] | 4.5189<br>[4.5176, 4.52802] | 136.55<br>[135.426, 137.03] |
+| 3 | 13.4804<br>[13.4655, 13.5056] | 32.0755<br>[31.9382, 32.209] | 155.657<br>[155.123, 156.337] |
+| 4 | 20.0041<br>[19.9733, 20.0253] | 50.8208<br>[50.7082, 50.9342] | 182.107<br>[181.581, 183.053] |
+| 5 | 49.387<br>[49.2568, 49.646] | 72.4241<br>[72.2615, 72.6045] | 248.535<br>[248.092, 249.132] |
+| 8 | 121.461<br>[121.095, 121.843] | 164.014<br>[163.949, 164.415] | 342.54<br>[341.034, 344.24] |
+| 16 | 595.085<br>[594.293, 596.073] | 569.63<br>[569.282, 570.362] | 902.137<br>[901.111, 904.218] |
+| 32 | 2666.4<br>[2655.87, 2681.67] | 2526.45<br>[2521.92, 2530.52] | 3028.49<br>[3025.33, 3032.89] |
+| 64 | 17092.2<br>[17019.3, 17125.5] | 13698.5<br>[13641.6, 13771.5] | 12885.7<br>[12865.6, 12906.8] |
 
-Brackets show the 95% confidence interval for each median.
+Brackets show the recorded marginal timing intervals.
 
-The table shows all 24 LU solve measurements across eight dimensions and three libraries.
-The complete release benchmark suite contains 1,089 measurements.
+All 24 solve measurements in the current phase are shown across 8 dimensions and 3 libraries. The full release suite contains 1,093 measurements.
 
 - [Complete run evidence][rrt-performance-link-1]
 - [Evidence envelope][rrt-performance-link-2]
-- [Selected timings CSV](https://github.com/acgetchell/la-stack/blob/v0.6.0/docs/assets/bench/vs_linalg_lu_solve_median_log.csv)
+- [Selected timings CSV](https://github.com/acgetchell/la-stack/blob/v0.6.1/docs/assets/bench/vs_linalg_solve_median_log.csv)
 
 [rrt-performance-link-1]:
-  <https://github.com/acgetchell/la-stack/blob/v0.6.0/docs/performance-runs/runs/c1c1c3e1630bdfbde057b0e4f7495b73ef7c49c43e50b9307ee12ec2062e3c85/run.json>
+  <https://github.com/acgetchell/la-stack/blob/v0.6.1/docs/performance-runs/runs/47ba78802936e372e3153f53926b8828855196d39a02400fd9a81ace5dd9a4e5/run.json>
 
 [rrt-performance-link-2]:
-  <https://github.com/acgetchell/la-stack/blob/v0.6.0/docs/performance-runs/runs/c1c1c3e1630bdfbde057b0e4f7495b73ef7c49c43e50b9307ee12ec2062e3c85/evidence.json>
-
-[rrt-performance-link-3]:
-  <https://raw.githubusercontent.com/acgetchell/la-stack/v0.6.0/docs/assets/bench/vs_linalg_lu_solve_median_log.svg>
+  <https://github.com/acgetchell/la-stack/blob/v0.6.1/docs/performance-runs/runs/47ba78802936e372e3153f53926b8828855196d39a02400fd9a81ace5dd9a4e5/evidence.json>
 
 <!-- BENCHMARKS:END -->
 
