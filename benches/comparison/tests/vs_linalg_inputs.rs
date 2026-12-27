@@ -2,7 +2,7 @@
 
 //! Smoke tests for the deterministic inputs used by the `vs_linalg` benchmark.
 
-#![cfg(feature = "bench")]
+#![cfg(feature = "peers")]
 
 use core::array::from_fn;
 
@@ -22,72 +22,49 @@ use la_stack::{DEFAULT_SINGULAR_TOL, Matrix, Tolerance, Vector};
 mod baseline_matrix;
 #[path = "../../common/bench_utils.rs"]
 mod bench_utils;
+#[cfg(feature = "bench")]
+#[path = "../known_system.rs"]
+mod known_system;
 #[path = "../../common/vs_linalg.rs"]
 mod vs_linalg_common;
 
 use baseline_matrix::{make_matrix_rows, make_vector_array, matrix_entry, vector_entry};
 use vs_linalg_common::{
-    FaerNormInput, LuSolveScenario, PreparedFaerLuDet, delaunay_scaled_norm, faer_det_from_ldlt,
-    faer_perm_sign, iterative_hypot, make_balanced_dynamic_range_rows,
-    make_ill_conditioned_matrix_rows, make_norm_descending_array, make_norm_repeated_scale_array,
-    make_norm_sparse_array, make_norm_wide_dynamic_range_array, make_pivoting_matrix_rows,
-    nalgebra_inf_norm, norm_scenarios, validated_lu_solve_input,
+    FaerNormInput, LuSolveScenario, PreparedFaerLuDet, assert_baseline_solutions, assert_close,
+    delaunay_scaled_norm, faer_det_from_ldlt, faer_perm_sign, iterative_hypot,
+    make_balanced_dynamic_range_rows, make_ill_conditioned_matrix_rows, make_norm_descending_array,
+    make_norm_repeated_scale_array, make_norm_sparse_array, make_norm_wide_dynamic_range_array,
+    make_pivoting_matrix_rows, nalgebra_inf_norm, norm_scenarios, validated_lu_solve_input,
 };
 
-/// Assert scalar agreement with a tolerance that scales for larger magnitudes.
-fn assert_close(label: &str, actual: f64, expected: f64) {
-    assert!(
-        actual.is_finite() && expected.is_finite(),
-        "{label}: comparison requires finite values, actual={actual:?}, expected={expected:?}",
-    );
-    let scale = actual.abs().max(expected.abs()).max(1.0);
-    let diff = (actual - expected).abs();
-    assert!(
-        diff <= 1.0e-9 * scale,
-        "{label}: actual={actual:?}, expected={expected:?}, diff={diff:?}, scale={scale:?}",
-    );
-}
+#[cfg(feature = "bench")]
+#[test]
+fn constant_solutions_match_the_known_equations() {
+    use known_system::System;
 
-/// Check each solution against the stored equations as well as the other solvers.
-fn assert_baseline_solutions<const D: usize>(
-    matrix: &Matrix<D>,
-    rhs: &Vector<D>,
-    solutions: [(&str, [f64; D]); 3],
-) {
-    // Strict row dominance bounds ||A^-1||∞ by the reciprocal of the
-    // smallest diagonal margin. Check that κ∞ ≤ 2 on this corpus before
-    // using the scaled residual as evidence of small forward error.
-    let mut margin = f64::INFINITY;
-    let mut norm = 0.0_f64;
-    for (i, row) in matrix.as_rows().iter().enumerate() {
-        let off_diagonal: f64 = row[..i].iter().chain(&row[i + 1..]).map(|x| x.abs()).sum();
-        margin = margin.min(row[i].abs() - off_diagonal);
-        norm = norm.max(row[i].abs() + off_diagonal);
-    }
-    assert!(margin > 0.0 && norm <= 2.0 * margin);
-
-    let max_abs = |v: &[f64; D]| v.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
-    for (label, x) in &solutions {
-        // Allow for factorization, two substitutions and a separate
-        // unfused matrix-vector product measuring the residual.
-        let scale = norm.mul_add(max_abs(x), max_abs(rhs.as_array()));
-        let budget = 8.0 * f64::from(u32::try_from(D).unwrap()) * f64::EPSILON * scale;
-        assert!(budget.is_finite());
-        for (i, row) in matrix.as_rows().iter().enumerate() {
-            let observed: f64 = row.iter().zip(x).map(|(a, v)| a * v).sum();
-            let residual = (observed - rhs.as_array()[i]).abs();
-            assert!(
-                residual <= budget,
-                "{label}[{i}] residual exceeds budget: {residual:e} > {budget:e}"
+    fn check<const D: usize>(rhs: [f64; D], expected: [f64; D]) {
+        let input = System::<D>::INPUT;
+        let solution = System::<D>::SOLUTION.map(f64::to_bits);
+        assert_eq!(
+            input.rhs.into_array().map(f64::to_bits),
+            rhs.map(f64::to_bits)
+        );
+        assert_eq!(input.literal.map(f64::to_bits), expected.map(f64::to_bits));
+        assert_eq!(solution, expected.map(f64::to_bits));
+        #[cfg(feature = "exact")]
+        {
+            let exact = input.matrix.solve_exact(input.rhs).unwrap();
+            assert_eq!(
+                solution,
+                exact.try_to_f64().unwrap().into_array().map(f64::to_bits)
             );
         }
     }
-    let [(_, reference), peers @ ..] = &solutions;
-    for (label, actual) in peers {
-        for (i, (&value, &expected)) in actual.iter().zip(reference).enumerate() {
-            assert_close(&format!("{label}[{i}]"), value, expected);
-        }
-    }
+
+    check([4.0, 2.0], [1.0, 2.0]);
+    check([1.0, 8.0, 22.0], [1.0, 2.0, 3.0]);
+    check([5.0, 8.0, 14.0, 15.0], [1.0, 2.0, 3.0, 4.0]);
+    check([20.0, 13.0, 14.0, 20.0, 37.0], [1.0, 2.0, 3.0, 4.0, 5.0]);
 }
 
 #[test]
@@ -183,6 +160,8 @@ where
         &rhs,
         [
             ("la_stack_solve_from_lu", la_lu_x.into_array()),
+            #[cfg(feature = "bench")]
+            ("la_stack_solve", a.solve(rhs).unwrap().into_array()),
             ("nalgebra_solve_from_lu", nalgebra_vector_to_array(&na_lu_x)),
             ("faer_solve_from_lu", faer_column_to_array(&fa_lu_x)),
         ],

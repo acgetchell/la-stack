@@ -219,13 +219,13 @@ required = [
     "d16/la_stack_ldlt",
     "d16/la_stack_ldlt_solve",
     "d16/la_stack_lu",
-    "d16/la_stack_lu_solve",
     "d16/la_stack_norm2",
     "d16/la_stack_norm2_scenario_descending",
     "d16/la_stack_norm2_scenario_repeated_scale",
     "d16/la_stack_norm2_scenario_sparse",
     "d16/la_stack_norm2_scenario_wide_dynamic_range",
     "d16/la_stack_norm2_sq",
+    "d16/la_stack_solve",
     "d16/la_stack_solve_from_ldlt",
     "d16/la_stack_solve_from_lu",
     "d2/la_stack_det",
@@ -237,13 +237,13 @@ required = [
     "d2/la_stack_ldlt",
     "d2/la_stack_ldlt_solve",
     "d2/la_stack_lu",
-    "d2/la_stack_lu_solve",
     "d2/la_stack_norm2",
     "d2/la_stack_norm2_scenario_descending",
     "d2/la_stack_norm2_scenario_repeated_scale",
     "d2/la_stack_norm2_scenario_sparse",
     "d2/la_stack_norm2_scenario_wide_dynamic_range",
     "d2/la_stack_norm2_sq",
+    "d2/la_stack_solve",
     "d2/la_stack_solve_from_ldlt",
     "d2/la_stack_solve_from_lu",
     "d3/la_stack_det",
@@ -255,13 +255,13 @@ required = [
     "d3/la_stack_ldlt",
     "d3/la_stack_ldlt_solve",
     "d3/la_stack_lu",
-    "d3/la_stack_lu_solve",
     "d3/la_stack_norm2",
     "d3/la_stack_norm2_scenario_descending",
     "d3/la_stack_norm2_scenario_repeated_scale",
     "d3/la_stack_norm2_scenario_sparse",
     "d3/la_stack_norm2_scenario_wide_dynamic_range",
     "d3/la_stack_norm2_sq",
+    "d3/la_stack_solve",
     "d3/la_stack_solve_from_ldlt",
     "d3/la_stack_solve_from_lu",
     "d32/la_stack_det",
@@ -273,13 +273,13 @@ required = [
     "d32/la_stack_ldlt",
     "d32/la_stack_ldlt_solve",
     "d32/la_stack_lu",
-    "d32/la_stack_lu_solve",
     "d32/la_stack_norm2",
     "d32/la_stack_norm2_scenario_descending",
     "d32/la_stack_norm2_scenario_repeated_scale",
     "d32/la_stack_norm2_scenario_sparse",
     "d32/la_stack_norm2_scenario_wide_dynamic_range",
     "d32/la_stack_norm2_sq",
+    "d32/la_stack_solve",
     "d32/la_stack_solve_from_ldlt",
     "d32/la_stack_solve_from_lu",
     "d4/la_stack_det",
@@ -291,13 +291,13 @@ required = [
     "d4/la_stack_ldlt",
     "d4/la_stack_ldlt_solve",
     "d4/la_stack_lu",
-    "d4/la_stack_lu_solve",
     "d4/la_stack_norm2",
     "d4/la_stack_norm2_scenario_descending",
     "d4/la_stack_norm2_scenario_repeated_scale",
     "d4/la_stack_norm2_scenario_sparse",
     "d4/la_stack_norm2_scenario_wide_dynamic_range",
     "d4/la_stack_norm2_sq",
+    "d4/la_stack_solve",
     "d4/la_stack_solve_from_ldlt",
     "d4/la_stack_solve_from_lu",
     "d5/la_stack_det",
@@ -309,13 +309,13 @@ required = [
     "d5/la_stack_ldlt",
     "d5/la_stack_ldlt_solve",
     "d5/la_stack_lu",
-    "d5/la_stack_lu_solve",
     "d5/la_stack_norm2",
     "d5/la_stack_norm2_scenario_descending",
     "d5/la_stack_norm2_scenario_repeated_scale",
     "d5/la_stack_norm2_scenario_sparse",
     "d5/la_stack_norm2_scenario_wide_dynamic_range",
     "d5/la_stack_norm2_sq",
+    "d5/la_stack_solve",
     "d5/la_stack_solve_from_ldlt",
     "d5/la_stack_solve_from_lu",
     "d64/la_stack_det",
@@ -327,13 +327,13 @@ required = [
     "d64/la_stack_ldlt",
     "d64/la_stack_ldlt_solve",
     "d64/la_stack_lu",
-    "d64/la_stack_lu_solve",
     "d64/la_stack_norm2",
     "d64/la_stack_norm2_scenario_descending",
     "d64/la_stack_norm2_scenario_repeated_scale",
     "d64/la_stack_norm2_scenario_sparse",
     "d64/la_stack_norm2_scenario_wide_dynamic_range",
     "d64/la_stack_norm2_sq",
+    "d64/la_stack_solve",
     "d64/la_stack_solve_from_ldlt",
     "d64/la_stack_solve_from_lu",
     "d8/la_stack_det",
@@ -350,13 +350,13 @@ required = [
     "d8/la_stack_lu",
     "d8/la_stack_lu_ill_conditioned",
     "d8/la_stack_lu_pivoting",
-    "d8/la_stack_lu_solve",
     "d8/la_stack_norm2",
     "d8/la_stack_norm2_scenario_descending",
     "d8/la_stack_norm2_scenario_repeated_scale",
     "d8/la_stack_norm2_scenario_sparse",
     "d8/la_stack_norm2_scenario_wide_dynamic_range",
     "d8/la_stack_norm2_sq",
+    "d8/la_stack_solve",
     "d8/la_stack_solve_from_ldlt",
     "d8/la_stack_solve_from_lu",
     "exact_d2/det",
@@ -1399,13 +1399,13 @@ unit = "ns"
 "d16/la_stack_ldlt" = "d16/la_stack_ldlt"
 "d16/la_stack_ldlt_solve" = "d16/la_stack_ldlt_solve"
 "d16/la_stack_lu" = "d16/la_stack_lu"
-"d16/la_stack_lu_solve" = "d16/la_stack_lu_solve"
 "d16/la_stack_norm2" = "d16/la_stack_norm2"
 "d16/la_stack_norm2_scenario_descending" = "d16/la_stack_norm2_scenario_descending"
 "d16/la_stack_norm2_scenario_repeated_scale" = "d16/la_stack_norm2_scenario_repeated_scale"
 "d16/la_stack_norm2_scenario_sparse" = "d16/la_stack_norm2_scenario_sparse"
 "d16/la_stack_norm2_scenario_wide_dynamic_range" = "d16/la_stack_norm2_scenario_wide_dynamic_range"
 "d16/la_stack_norm2_sq" = "d16/la_stack_norm2_sq"
+"d16/la_stack_solve" = "d16/la_stack_solve"
 "d16/la_stack_solve_from_ldlt" = "d16/la_stack_solve_from_ldlt"
 "d16/la_stack_solve_from_lu" = "d16/la_stack_solve_from_lu"
 "d2/la_stack_det" = "d2/la_stack_det"
@@ -1417,13 +1417,13 @@ unit = "ns"
 "d2/la_stack_ldlt" = "d2/la_stack_ldlt"
 "d2/la_stack_ldlt_solve" = "d2/la_stack_ldlt_solve"
 "d2/la_stack_lu" = "d2/la_stack_lu"
-"d2/la_stack_lu_solve" = "d2/la_stack_lu_solve"
 "d2/la_stack_norm2" = "d2/la_stack_norm2"
 "d2/la_stack_norm2_scenario_descending" = "d2/la_stack_norm2_scenario_descending"
 "d2/la_stack_norm2_scenario_repeated_scale" = "d2/la_stack_norm2_scenario_repeated_scale"
 "d2/la_stack_norm2_scenario_sparse" = "d2/la_stack_norm2_scenario_sparse"
 "d2/la_stack_norm2_scenario_wide_dynamic_range" = "d2/la_stack_norm2_scenario_wide_dynamic_range"
 "d2/la_stack_norm2_sq" = "d2/la_stack_norm2_sq"
+"d2/la_stack_solve" = "d2/la_stack_solve"
 "d2/la_stack_solve_from_ldlt" = "d2/la_stack_solve_from_ldlt"
 "d2/la_stack_solve_from_lu" = "d2/la_stack_solve_from_lu"
 "d3/la_stack_det" = "d3/la_stack_det"
@@ -1435,13 +1435,13 @@ unit = "ns"
 "d3/la_stack_ldlt" = "d3/la_stack_ldlt"
 "d3/la_stack_ldlt_solve" = "d3/la_stack_ldlt_solve"
 "d3/la_stack_lu" = "d3/la_stack_lu"
-"d3/la_stack_lu_solve" = "d3/la_stack_lu_solve"
 "d3/la_stack_norm2" = "d3/la_stack_norm2"
 "d3/la_stack_norm2_scenario_descending" = "d3/la_stack_norm2_scenario_descending"
 "d3/la_stack_norm2_scenario_repeated_scale" = "d3/la_stack_norm2_scenario_repeated_scale"
 "d3/la_stack_norm2_scenario_sparse" = "d3/la_stack_norm2_scenario_sparse"
 "d3/la_stack_norm2_scenario_wide_dynamic_range" = "d3/la_stack_norm2_scenario_wide_dynamic_range"
 "d3/la_stack_norm2_sq" = "d3/la_stack_norm2_sq"
+"d3/la_stack_solve" = "d3/la_stack_solve"
 "d3/la_stack_solve_from_ldlt" = "d3/la_stack_solve_from_ldlt"
 "d3/la_stack_solve_from_lu" = "d3/la_stack_solve_from_lu"
 "d32/la_stack_det" = "d32/la_stack_det"
@@ -1453,13 +1453,13 @@ unit = "ns"
 "d32/la_stack_ldlt" = "d32/la_stack_ldlt"
 "d32/la_stack_ldlt_solve" = "d32/la_stack_ldlt_solve"
 "d32/la_stack_lu" = "d32/la_stack_lu"
-"d32/la_stack_lu_solve" = "d32/la_stack_lu_solve"
 "d32/la_stack_norm2" = "d32/la_stack_norm2"
 "d32/la_stack_norm2_scenario_descending" = "d32/la_stack_norm2_scenario_descending"
 "d32/la_stack_norm2_scenario_repeated_scale" = "d32/la_stack_norm2_scenario_repeated_scale"
 "d32/la_stack_norm2_scenario_sparse" = "d32/la_stack_norm2_scenario_sparse"
 "d32/la_stack_norm2_scenario_wide_dynamic_range" = "d32/la_stack_norm2_scenario_wide_dynamic_range"
 "d32/la_stack_norm2_sq" = "d32/la_stack_norm2_sq"
+"d32/la_stack_solve" = "d32/la_stack_solve"
 "d32/la_stack_solve_from_ldlt" = "d32/la_stack_solve_from_ldlt"
 "d32/la_stack_solve_from_lu" = "d32/la_stack_solve_from_lu"
 "d4/la_stack_det" = "d4/la_stack_det"
@@ -1471,13 +1471,13 @@ unit = "ns"
 "d4/la_stack_ldlt" = "d4/la_stack_ldlt"
 "d4/la_stack_ldlt_solve" = "d4/la_stack_ldlt_solve"
 "d4/la_stack_lu" = "d4/la_stack_lu"
-"d4/la_stack_lu_solve" = "d4/la_stack_lu_solve"
 "d4/la_stack_norm2" = "d4/la_stack_norm2"
 "d4/la_stack_norm2_scenario_descending" = "d4/la_stack_norm2_scenario_descending"
 "d4/la_stack_norm2_scenario_repeated_scale" = "d4/la_stack_norm2_scenario_repeated_scale"
 "d4/la_stack_norm2_scenario_sparse" = "d4/la_stack_norm2_scenario_sparse"
 "d4/la_stack_norm2_scenario_wide_dynamic_range" = "d4/la_stack_norm2_scenario_wide_dynamic_range"
 "d4/la_stack_norm2_sq" = "d4/la_stack_norm2_sq"
+"d4/la_stack_solve" = "d4/la_stack_solve"
 "d4/la_stack_solve_from_ldlt" = "d4/la_stack_solve_from_ldlt"
 "d4/la_stack_solve_from_lu" = "d4/la_stack_solve_from_lu"
 "d5/la_stack_det" = "d5/la_stack_det"
@@ -1489,13 +1489,13 @@ unit = "ns"
 "d5/la_stack_ldlt" = "d5/la_stack_ldlt"
 "d5/la_stack_ldlt_solve" = "d5/la_stack_ldlt_solve"
 "d5/la_stack_lu" = "d5/la_stack_lu"
-"d5/la_stack_lu_solve" = "d5/la_stack_lu_solve"
 "d5/la_stack_norm2" = "d5/la_stack_norm2"
 "d5/la_stack_norm2_scenario_descending" = "d5/la_stack_norm2_scenario_descending"
 "d5/la_stack_norm2_scenario_repeated_scale" = "d5/la_stack_norm2_scenario_repeated_scale"
 "d5/la_stack_norm2_scenario_sparse" = "d5/la_stack_norm2_scenario_sparse"
 "d5/la_stack_norm2_scenario_wide_dynamic_range" = "d5/la_stack_norm2_scenario_wide_dynamic_range"
 "d5/la_stack_norm2_sq" = "d5/la_stack_norm2_sq"
+"d5/la_stack_solve" = "d5/la_stack_solve"
 "d5/la_stack_solve_from_ldlt" = "d5/la_stack_solve_from_ldlt"
 "d5/la_stack_solve_from_lu" = "d5/la_stack_solve_from_lu"
 "d64/la_stack_det" = "d64/la_stack_det"
@@ -1507,13 +1507,13 @@ unit = "ns"
 "d64/la_stack_ldlt" = "d64/la_stack_ldlt"
 "d64/la_stack_ldlt_solve" = "d64/la_stack_ldlt_solve"
 "d64/la_stack_lu" = "d64/la_stack_lu"
-"d64/la_stack_lu_solve" = "d64/la_stack_lu_solve"
 "d64/la_stack_norm2" = "d64/la_stack_norm2"
 "d64/la_stack_norm2_scenario_descending" = "d64/la_stack_norm2_scenario_descending"
 "d64/la_stack_norm2_scenario_repeated_scale" = "d64/la_stack_norm2_scenario_repeated_scale"
 "d64/la_stack_norm2_scenario_sparse" = "d64/la_stack_norm2_scenario_sparse"
 "d64/la_stack_norm2_scenario_wide_dynamic_range" = "d64/la_stack_norm2_scenario_wide_dynamic_range"
 "d64/la_stack_norm2_sq" = "d64/la_stack_norm2_sq"
+"d64/la_stack_solve" = "d64/la_stack_solve"
 "d64/la_stack_solve_from_ldlt" = "d64/la_stack_solve_from_ldlt"
 "d64/la_stack_solve_from_lu" = "d64/la_stack_solve_from_lu"
 "d8/la_stack_det" = "d8/la_stack_det"
@@ -1530,13 +1530,13 @@ unit = "ns"
 "d8/la_stack_lu" = "d8/la_stack_lu"
 "d8/la_stack_lu_ill_conditioned" = "d8/la_stack_lu_ill_conditioned"
 "d8/la_stack_lu_pivoting" = "d8/la_stack_lu_pivoting"
-"d8/la_stack_lu_solve" = "d8/la_stack_lu_solve"
 "d8/la_stack_norm2" = "d8/la_stack_norm2"
 "d8/la_stack_norm2_scenario_descending" = "d8/la_stack_norm2_scenario_descending"
 "d8/la_stack_norm2_scenario_repeated_scale" = "d8/la_stack_norm2_scenario_repeated_scale"
 "d8/la_stack_norm2_scenario_sparse" = "d8/la_stack_norm2_scenario_sparse"
 "d8/la_stack_norm2_scenario_wide_dynamic_range" = "d8/la_stack_norm2_scenario_wide_dynamic_range"
 "d8/la_stack_norm2_sq" = "d8/la_stack_norm2_sq"
+"d8/la_stack_solve" = "d8/la_stack_solve"
 "d8/la_stack_solve_from_ldlt" = "d8/la_stack_solve_from_ldlt"
 "d8/la_stack_solve_from_lu" = "d8/la_stack_solve_from_lu"
 "exact_d2/det" = "exact_d2/det"

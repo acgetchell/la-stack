@@ -7,6 +7,7 @@
 - [Linear algebra algorithms](#linear-algebra-algorithms)
   - [Absolute error bound for closed-form determinants](#absolute-error-bound-for-closed-form-determinants)
   - [Certified fixed-vector reductions](#certified-fixed-vector-reductions)
+  - [Correctly rounded direct solves](#correctly-rounded-direct-solves)
   - [Exact determinant sign](#exact-determinant-sign-adaptive-precision-integer-arithmetic)
   - [Exact linear system solve](#exact-linear-system-solve-hybrid-bareiss--bigrational)
   - [Exact rational inputs](#exact-rational-inputs-and-row-denominator-clearing)
@@ -88,6 +89,19 @@ unavailable rather than turning an inconclusive result into equality. The affine
 `axis_i × left_i` and `-axis_i × right_i` FMAs, so its certificate covers the
 original coordinates rather than an already-rounded difference vector.
 
+### Correctly rounded direct solves
+
+[`Matrix::solve_direct()`](src/solve/direct.rs) applies Cramer's rule \[[26]\].
+When `det(A) ≠ 0`, it replaces each column of `A` in turn with `b` and
+divides the resulting determinant by `det(A)` to obtain that component. The
+[Leibniz expansion](src/determinant/replay.rs) sums signed products exactly
+for the stored binary64 inputs. Only the [quotient](src/solve/quotient.rs)
+rounds to binary64, with ties to even \[[9], [10]\].
+
+The [derivation](docs/mathematical_basis.md#correctly-rounded-direct-solves)
+explains the fixed storage bound, exact midpoint comparison and search for
+the first dependent column when `det(A) = 0`.
+
 ### Exact determinant sign (adaptive-precision integer arithmetic)
 
 For D ≤ 5, `det_sign_exact()` first applies the Shewchuk-style error-bound
@@ -112,7 +126,7 @@ of the right-hand side. The [binary64 derivation][binary64-inputs]
 shows why this preserves the solution.
 
 Both input domains share the [integer solver][integer-solves].
-It uses Cramer's rule for two equations \[[12]\] and can recover small solutions
+It uses Cramer's rule for two equations \[[26]\] and can recover small solutions
 of wider systems by Wang's rational reconstruction \[[25]\] with full-rank and
 exact residual checks. The general fallback uses fraction-free Bareiss
 elimination \[[7]\] and integer back-substitution \[[11]\]. The adjugate identity
@@ -443,6 +457,12 @@ alphabetized for navigation without renumbering citations.
     An Almost Optimal Algorithm for Rational Reconstruction." *ISSAC* (2004).
     [Algorithm RR, p. 3](https://www.cecm.sfu.ca/CAG/papers/MQRR.pdf#page=3)
     describes Wang's bounded rational reconstruction.
+26. <a name="ref-26"></a> Cramer, Gabriel. *Introduction à l'analyse des lignes courbes algébriques*.
+    Genève, chez les Frères Cramer & Cl. Philibert, 1750.
+    [Appendice, no. I, pp. 657–658](https://www.e-rara.ch/download/pdf/1666252.pdf#page=3) ·
+    [DOI](https://doi.org/10.3931/e-rara-4048).
+    Cramer derives the signs of the products from permutation parity and
+    forms each numerator by replacing one column with the right-hand side.
 
 [1]: #ref-1
 [2]: #ref-2
@@ -468,6 +488,7 @@ alphabetized for navigation without renumbering citations.
 [23]: #ref-23
 [24]: #ref-24
 [25]: #ref-25
+[26]: #ref-26
 [binary64-inputs]: https://github.com/acgetchell/la-stack/blob/main/docs/mathematical_basis.md#exact-arithmetic-over-binary64-inputs
 [integer-solves]: https://github.com/acgetchell/la-stack/blob/main/docs/mathematical_basis.md#exact-integer-solves
 [wide-reduction]: https://github.com/acgetchell/la-stack/blob/main/docs/mathematical_basis.md#exact-reduction-of-wide-rationals

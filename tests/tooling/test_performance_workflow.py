@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 import tomli_w
 from research_repo_tools import release_workflow
-from research_repo_tools.benchmark_series import SeriesBaseline, SeriesPair
+from research_repo_tools.benchmark_series import SeriesBaseline, SeriesPair, series_contract
 from research_repo_tools.candidate_reuse import parse_candidate_policy
 from research_repo_tools.cli import main, parser
 from research_repo_tools.common_measurement import CompleteMeasurementPlan, DiscoveryPolicy, validate_run_policy
@@ -37,6 +37,7 @@ from research_repo_tools.release_assets import ReleaseTarget
 from research_repo_tools.release_backup import evidence_directory, handoff_directory
 from research_repo_tools.release_metadata import read_package_info
 from research_repo_tools.release_pairs import ReleasePair
+from research_repo_tools.run_presentation import RunLayout, RunRow, SeriesSelection
 from research_repo_tools.scheduled_runs import select_trial
 from research_repo_tools.suite_measurement import SuiteMeasurementPlan
 from research_repo_tools.suite_runs import comparison_incompatibilities, parse_suite_run
@@ -49,12 +50,14 @@ from tests.tooling.support_workflow import read_workflow
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
-    from research_repo_tools.evidence import Evidence
+    from research_repo_tools.evidence import Evidence, Provenance
 
 RELEASE_SETTINGS = "tooling/performance-release.toml"
 PUBLIC_SERIES = "benchmark-series/public.toml"
 RELEASE_SCRATCH = Path("target/bench-reports/public")
 PAIR = ReleasePair("v0.6.1", "v0.6.0")
+FULL_PAIR = ReleasePair("v0.6.2", "v0.6.1")
+README_SOLVES = ("la_stack_solve", "nalgebra_lu_solve", "faer_lu_solve")
 DRIVER = """import json, os, sys
 from pathlib import Path
 from statistics import mean as sample_mean, median as sample_median
@@ -129,7 +132,7 @@ def suite_ids() -> Mapping[str, set[str]]:
         "interval-solve": {name for name in library if name.startswith(("interval_division/", "interval_solve_d"))},
         "polynomial": {name for name in library if name.startswith("polynomial/")},
         "rational-dot": {name for name in library if name.startswith("rational_dot/")},
-        "lu-solve": {name for name in library if name.endswith("/la_stack_lu_solve")} | peers,
+        "solve": {name for name in library if name.endswith("/la_stack_solve")} | peers,
     }
     separate = set().union(*families.values())
     core = {"core-default": set(catalog["release"]["default"]) - separate, "core-exact": set(catalog["release"]["exact"]) - separate}
@@ -149,7 +152,7 @@ def synthetic_timings() -> dict[str, dict[str, dict[str, float]]]:
     }
 
 
-@pytest.mark.parametrize("release", [PAIR.baseline, PAIR.current])
+@pytest.mark.parametrize("release", [FULL_PAIR.baseline, FULL_PAIR.current])
 def test_full_diagnostic_uses_matching_inventories_and_current_peers(release: str) -> None:
     plan = declaration(ROOT)
     assert isinstance(plan, SuiteMeasurementPlan)
@@ -164,7 +167,7 @@ def test_full_diagnostic_uses_matching_inventories_and_current_peers(release: st
         assert suite.before is None
         assert suite.decision(release, "{}")["state"] == "available"
         assert suite.nominal_seconds_per_case == 8
-        assert suite.measurement.measurement.minimum_release == "v0.6.0"
+        assert suite.measurement.measurement.minimum_release == "v0.6.1"
         assert suite.measurement.baseline == suite.measurement.current
         assert suite.measurement.baseline.sources is None
         assert "README.md" not in suite.measurement.sources
@@ -184,8 +187,8 @@ def test_full_diagnostic_uses_matching_inventories_and_current_peers(release: st
         provenance = suite.measurement.measurement
         assert dict(provenance.probes)["cargo-fingerprint"] == ("research-repo-tools", "performance", "cargo-fingerprint")
         assert {"context.os", "context.architecture", "context.cpu", "context.tool.cargo-fingerprint", "harness_sha256"} <= set(provenance.compatible)
-    lu = next(suite for suite in plan.suites if suite.name == "lu-solve")
-    assert {item.name: item.phase for item in lu.measurement.series} == {
+    solve = next(suite for suite in plan.suites if suite.name == "solve")
+    assert {item.name: item.phase for item in solve.measurement.series} == {
         "la-stack baseline": "baseline",
         "la-stack current": "current",
         "nalgebra": "current",
@@ -267,6 +270,22 @@ def test_non_exact_diagnostic_measures_only_the_eight_peer_metrics() -> None:
         "nalgebra": "current",
         "faer": "current",
     }
+
+
+def test_non_exact_gate_uses_only_peer_inputs() -> None:
+    """The v0.6.0 baseline lacks the D=5 bound required by exact_bench_config."""
+    plan = declaration(ROOT, "non-exact")
+    assert isinstance(plan, CompleteMeasurementPlan)
+    assert plan.baseline.gate == plan.current.gate
+    gate = dry_run(ROOT, plan.baseline.gate[-1], justfile=Path("tooling/performance.just")).stderr
+    test, build = [shlex.split(line) for line in gate.splitlines() if line.startswith("cargo ")]
+    assert test[:3] == ["cargo", "test", "--locked"]
+    assert [test[i + 1] for i, arg in enumerate(test) if arg == "--test"] == ["vs_linalg_inputs"]
+    assert test[test.index("-p") + 1] == "la-stack-comparison"
+    assert test[test.index("--features") + 1] == "peers"
+    assert build[:5] == ["cargo", "build", "--locked", "--release", "--lib"]
+    assert build[build.index("--features") + 1] == "bench"
+    assert "benchmark compilation reads README.md" in gate
 
 
 def test_routine_ci_validates_benchmarks_without_acquiring_timings() -> None:
@@ -356,9 +375,16 @@ def test_named_views_keep_every_metric_statistic_axis_and_explicit_input_choice(
             assert axis in {"linear", "log"}
             assert [row["coordinate"] for row in view["rows"]] == catalog["dimensions"]
             assert [series["name"] for series in view["series"]] == [
-                ("" if source == "non-exact" else "lu-solve/") + name for name in ("la-stack current", "nalgebra", "faer")
+                ("" if source == "non-exact" else "solve/") + name for name in ("la-stack current", "nalgebra", "faer")
             ]
-            for series, benchmark in zip(view["series"], catalog["metrics"][metric]["benchmarks"], strict=True):
+            if source == "non-exact":
+                operations = catalog["metrics"][metric]["benchmarks"]
+            else:
+                assert metric == "solve"
+                assert view["plot"]["title"] == f"Linear solve — {statistic} time vs dimension"
+                assert view["csv"] == f"docs/assets/bench/vs_linalg_solve_{statistic}_{axis}.csv"
+                operations = README_SOLVES
+            for series, benchmark in zip(view["series"], operations, strict=True):
                 assert series["rows"] == {str(d): f"d{d}/{benchmark}" for d in catalog["dimensions"]}
             diagnostic = source == "non-exact"
             scratch = Path("target/bench-reports/non-exact") if diagnostic else RELEASE_SCRATCH
@@ -376,7 +402,7 @@ def test_named_views_keep_every_metric_statistic_axis_and_explicit_input_choice(
                 assert "manifest" not in view
 
 
-def test_canonical_readme_selects_absolute_lu_solve_medians() -> None:
+def test_canonical_readme_selects_absolute_dispatch_and_peer_medians() -> None:
     catalog = tomllib.loads((ROOT / "tooling/performance-policy.toml").read_text(encoding="utf-8"))
     view = tomllib.loads((ROOT / "tooling/performance-readme.toml").read_text(encoding="utf-8"))
     assert view["measurement"] == PUBLIC_SERIES
@@ -387,11 +413,23 @@ def test_canonical_readme_selects_absolute_lu_solve_medians() -> None:
     assert view["statistic"] == "median"
     assert view["unit"] == "ns"
     assert view["rows"] == [{"key": str(d), "label": str(d), "coordinate": d} for d in catalog["dimensions"]]
-    assert [series["name"] for series in view["series"]] == ["lu-solve/la-stack current", "lu-solve/nalgebra", "lu-solve/faer"]
-    for series, benchmark in zip(view["series"], catalog["metrics"]["lu_solve"]["benchmarks"], strict=True):
+    assert [series["name"] for series in view["series"]] == ["solve/la-stack current", "solve/nalgebra", "solve/faer"]
+    assert view["plot"]["title"] == "Linear solve — median time vs dimension"
+    assert view["plot"]["path"] == "docs/assets/bench/vs_linalg_solve_median_log.svg"
+    assert view["csv"] == "docs/assets/bench/vs_linalg_solve_median_log.csv"
+    for series, benchmark in zip(view["series"], README_SOLVES, strict=True):
         assert series["rows"] == {str(d): f"d{d}/{benchmark}" for d in catalog["dimensions"]}
     assert view["table"]["intervals"] == "below"
     assert {reference["source"] for reference in view["references"]} == {"version", "tag"}
+
+
+def test_readme_rejects_missing_dispatcher_row() -> None:
+    view = tomllib.loads((ROOT / "tooling/performance-readme.toml").read_text(encoding="utf-8"))
+    assert view["series"][0]["rows"].pop("5") == "d5/la_stack_solve"
+    series = tuple(SeriesSelection(item["name"], item["label"], tuple(item["rows"].items())) for item in view["series"])
+    rows = tuple(RunRow(**row) for row in view["rows"])
+    with pytest.raises(ValueError, match="missing rows"):
+        RunLayout(series, rows, view["statistic"], view["unit"], view["missing"])
 
 
 @pytest.fixture
@@ -480,11 +518,11 @@ def test_standalone_gate_builds_both_profiles(gate_workspace: Path, build_dir: s
 
 
 def test_checkpoint_resume_preserves_completed_scientific_pairs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Recover the real LU/column-basis declarations without repeating LU samples."""
+    """Recover the real solve and column-basis declarations without repeating solve samples."""
     _baseline, root = prepared(tmp_path)
     full = declaration(root)
     assert isinstance(full, SuiteMeasurementPlan)
-    selected = replace(full, suites=tuple(suite for suite in full.suites if suite.name in {"lu-solve", "column-basis"}))
+    selected = replace(full, suites=tuple(suite for suite in full.suites if suite.name in {"solve", "column-basis"}))
     checkpoint = root / "target/checkpoint"
     checkpoint.parent.mkdir()
     calls: list[tuple[str, str]] = []
@@ -492,7 +530,7 @@ def test_checkpoint_resume_preserves_completed_scientific_pairs(tmp_path: Path, 
 
     def native(command: str, args: Sequence[str] = (), **kwargs: Any) -> Any:
         nonlocal interrupted
-        if args and args[-1] in {"lu-solve", "column-basis"}:
+        if args and args[-1] in {"solve", "column-basis"}:
             phase = (cast("Path", kwargs["cwd"]) / "src/lib.rs").read_text(encoding="utf-8").strip().removeprefix("// ")
             if (args[-1], phase) == ("column-basis", "current") and not interrupted:
                 interrupted = True
@@ -502,29 +540,29 @@ def test_checkpoint_resume_preserves_completed_scientific_pairs(tmp_path: Path, 
 
     monkeypatch.setattr("research_repo_tools.common_measurement.run_command_live", native)
     with pytest.raises(KeyboardInterrupt):
-        measure_pair(root, selected, PAIR, working_tree=True, checkpoint=checkpoint, progress=ProgressReporter(mode="none"))
+        measure_pair(root, selected, FULL_PAIR, working_tree=True, checkpoint=checkpoint, progress=ProgressReporter(mode="none"))
     original = (checkpoint / "events.jsonl").read_bytes()
-    assert calls == [("lu-solve", "baseline"), ("lu-solve", "current"), ("column-basis", "baseline")]
-    evidence = measure_pair(root, selected, PAIR, working_tree=True, checkpoint=checkpoint, resume=True, progress=ProgressReporter(mode="none"))
+    assert calls == [("solve", "baseline"), ("solve", "current"), ("column-basis", "baseline")]
+    evidence = measure_pair(root, selected, FULL_PAIR, working_tree=True, checkpoint=checkpoint, resume=True, progress=ProgressReporter(mode="none"))
     validate_run_policy(evidence, selected, release=True)
     assert (checkpoint / "events.jsonl").read_bytes().startswith(original)
     assert calls == [
-        ("lu-solve", "baseline"),
-        ("lu-solve", "current"),
+        ("solve", "baseline"),
+        ("solve", "current"),
         ("column-basis", "baseline"),
         ("column-basis", "baseline"),
         ("column-basis", "current"),
     ]
     trial = select_trial(evidence, 1)
     for dimension in (2, 3, 4, 5, 8, 16, 32, 64):
-        name = f"d{dimension}/la_stack_lu_solve"
+        name = f"d{dimension}/la_stack_solve"
         assert comparison_incompatibilities(trial, ("baseline", name), ("current", name)) == ()
     # Input drift rejects before another native measurement and preserves the journal.
     completed = (checkpoint / "events.jsonl").read_bytes()
     before_calls = list(calls)
     (root / "src/lib.rs").write_text("// changed current input\n", encoding="utf-8", newline="\n")
     with pytest.raises(ValueError, match="identity changed"):
-        measure_pair(root, selected, PAIR, working_tree=True, checkpoint=checkpoint, resume=True, progress=ProgressReporter(mode="none"))
+        measure_pair(root, selected, FULL_PAIR, working_tree=True, checkpoint=checkpoint, resume=True, progress=ProgressReporter(mode="none"))
     assert calls == before_calls
     assert (checkpoint / "events.jsonl").read_bytes() == completed
 
@@ -560,6 +598,7 @@ def test_comparison_recipe_modes(tmp_path: Path, mode: list[str], flags: list[st
         assert result.returncode == 0, result.stderr
         args = result.stdout.splitlines()
         assert args[args.index("-p") + 1] == "la-stack-comparison"
+        assert args[args.index("--features") + 1] == "peers"
         selector = args[args.index("--bench") + 3]
         assert args[args.index("--bench") :] == ["--bench", "vs_linalg", "--", selector, "--noplot", *flags]
         library, peers = scientific_ids("non-exact")
@@ -629,6 +668,8 @@ def test_native_recipes_preserve_scientific_gates_and_peer_reuse() -> None:
         assert gate.index("cargo build --locked --release --lib") < check
         if suite.name in dedicated_tests:
             assert dedicated_tests[suite.name] in re.findall(r"--test\s+([\w-]+)", gate)
+        else:
+            assert set(re.findall(r"--test\s+([\w-]+)", gate)) == {"vs_linalg_inputs", "exact_bench_config"}
     targets = {
         bench["name"]
         for manifest in (ROOT / "Cargo.toml", ROOT / "benches/comparison/Cargo.toml")
@@ -638,18 +679,19 @@ def test_native_recipes_preserve_scientific_gates_and_peer_reuse() -> None:
     core = dry_run(ROOT, "core-default", justfile=justfile).stderr
     assert "|lu|lu_pivoting|lu_ill_conditioned|" in core
     assert "la_stack_lu_solve" not in core
-    lu = dry_run(ROOT, "lu-solve", justfile=justfile).stderr
-    assert "(la_stack|nalgebra|faer)_lu_solve$" in lu
-    assert lu.count("cargo bench --locked") == 1
+    solve = dry_run(ROOT, "solve", justfile=justfile).stderr
+    assert "(la_stack_solve|(nalgebra|faer)_lu_solve)$" in solve
+    assert "solve_from_.*" in core
+    assert solve.count("cargo bench --locked") == 1
     for name in ("performance-local", "performance-local-non-exact"):
         command = dry_run(ROOT, name).stderr
         assert "research-repo-tools performance measure" in command
         assert "--mode current-vs-latest" in command
         assert "--allow-git-mutations" not in command
-    assert "--allow-git-mutations" not in dry_run(ROOT, "performance-measure", [PAIR.current, PAIR.baseline]).stderr
+    assert "--allow-git-mutations" not in dry_run(ROOT, "performance-measure", [FULL_PAIR.current, FULL_PAIR.baseline]).stderr
 
 
-def prepared(tmp_path: Path, pair: ReleasePair = PAIR, *, public_series: bool = False) -> tuple[Path, Path]:
+def prepared(tmp_path: Path, pair: ReleasePair = FULL_PAIR, *, public_series: bool = False) -> tuple[Path, Path]:
     """Replace only native timing/gates with a bounded fixture, retaining real policy."""
     plan = declaration(ROOT)
     assert isinstance(plan, SuiteMeasurementPlan)
@@ -686,15 +728,24 @@ def prepared(tmp_path: Path, pair: ReleasePair = PAIR, *, public_series: bool = 
             command = suite.measurement.current.command[-1]
             native += f'\n{command} mode="measure":\n    {driver} {suite.name} {{{{mode}}}}\n'
         native += f'\npeer-metrics mode="measure":\n    {driver} vs_linalg {{{{mode}}}}\n'
-        for gate in sorted({phase.gate[-1] for suite in plan.suites for phase in (suite.measurement.baseline, suite.measurement.current)}):
+        gates = {phase.gate[-1] for suite in plan.suites for phase in (suite.measurement.baseline, suite.measurement.current)}
+        for gate in sorted(gates | {"gate-peers"}):
             native += f"\n{gate}:\n    {driver} all gate\n"
         (root / "tooling/performance.just").write_text(native, encoding="utf-8", newline="\n")
         if public_series and (phase == "current" or pair.baseline == "v0.6.0"):
             copy_repo_files(root, PUBLIC_SERIES)
             if phase == "baseline":
-                # A published v0.6.0 declaration may predate the explicit policy.
+                # v0.6.0 published the LU workload before the dispatcher and explicit history policy.
                 path = root / PUBLIC_SERIES
-                path.write_text(path.read_text(encoding="utf-8").replace('history-policy = "current-only"\n', ""), encoding="utf-8", newline="\n")
+                previous = (
+                    path.read_text(encoding="utf-8")
+                    .replace('history-policy = "current-only"\n', "")
+                    .replace("\nsolve = [", "\nlu-solve = [")
+                    .replace('"solve"', '"lu-solve"')
+                    .replace('"la-stack-solve"', '"la-stack-lu-solve"')
+                    .replace('/la_stack_solve"', '/la_stack_lu_solve"')
+                )
+                path.write_text(previous, encoding="utf-8", newline="\n")
         for config in (*root.glob("tooling/measurements/*.toml"), *root.glob("benchmark-series/*.toml")):
             config.write_text(
                 config.read_text(encoding="utf-8").replace("harness = [\n", 'harness = [\n    "tooling/fixture.py",\n'),
@@ -722,7 +773,7 @@ def configure_paired_publication(root: Path) -> None:
         view = tomllib.loads(path.read_text(encoding="utf-8"))
         view.update(measurement="tooling/measurements/full.toml", trial=1)
         view["provenance"]["baseline"] = {}
-        view["comparisons"] = [{"numerator": f"lu-solve/{peer}", "denominator": "lu-solve/la-stack current"} for peer in ("nalgebra", "faer")]
+        view["comparisons"] = [{"numerator": f"solve/{peer}", "denominator": "solve/la-stack current"} for peer in ("nalgebra", "faer")]
         if path == readme:
             view["table"].update(
                 {"comparison-columns": ["ratio"], "ratio-headings": ["Speedup vs nalgebra", "Speedup vs faer"], "ratio-suffix": "\N{MULTIPLICATION SIGN}"}
@@ -738,9 +789,9 @@ def measured_run(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Eviden
     baseline, current = prepared(tmp_path_factory.mktemp("performance"))
     configure_paired_publication(current)
     asserted = [
-        PAIR.current,
+        FULL_PAIR.current,
         resolve_revision(current, "HEAD"),
-        PAIR.baseline,
+        FULL_PAIR.baseline,
         resolve_revision(baseline, "HEAD"),
     ]
     (current / "fixture-identities.json").write_text(json.dumps(asserted), encoding="utf-8", newline="\n")
@@ -749,7 +800,7 @@ def measured_run(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Eviden
     evidence = measure_pair(
         current,
         declaration(current),
-        PAIR,
+        FULL_PAIR,
         working_tree=True,
         progress=ProgressReporter(stream=progress, observer=events.append),
     )
@@ -789,7 +840,7 @@ def test_shared_progress_reports_validated_inventory_and_unknown_eta(measured_ru
     validate_run_policy(evidence, declaration(root))
     trial = select_trial(evidence, 1)
     for dimension in (2, 3, 4, 5, 8, 16, 32, 64):
-        library_id = f"d{dimension}/la_stack_lu_solve"
+        library_id = f"d{dimension}/la_stack_solve"
         assert comparison_incompatibilities(trial, ("baseline", library_id), ("current", library_id)) == ()
         for peer in ("nalgebra", "faer"):
             assert comparison_incompatibilities(trial, ("current", f"d{dimension}/{peer}_lu_solve"), ("current", library_id)) == ()
@@ -811,7 +862,7 @@ def test_supported_api_discovery_failure_is_not_treated_as_unavailable(tmp_path:
     selected = replace(plan, suites=(replace(suite, measurement=replace(suite.measurement, baseline=baseline)),))
     progress = io.StringIO()
     with pytest.raises(subprocess.CalledProcessError) as raised:
-        measure_pair(current, selected, PAIR, working_tree=True, progress=ProgressReporter(mode="json", stream=progress))
+        measure_pair(current, selected, FULL_PAIR, working_tree=True, progress=ProgressReporter(mode="json", stream=progress))
     assert raised.value.returncode == 7
     assert b"fixture column-basis compilation failed" in raised.value.stderr
     events = [json.loads(line) for line in progress.getvalue().splitlines()]
@@ -1131,6 +1182,12 @@ def test_public_series_verifies_history_without_measuring_the_previous_release(t
     preparation = prepare_performance(root, settings, release_intent=True)
     assert isinstance(preparation.pair, SeriesBaseline)
     assert preparation.pair.history.predecessor == ((pair.baseline, published[pair.baseline]) if pair == PAIR else None)
+    if pair == PAIR:
+        plan = load_measurement(root, PUBLIC_SERIES)
+        assert isinstance(plan, SuiteMeasurementPlan)
+        _, _, _, previous_contract = preparation.pair.history.releases[0]
+        assert previous_contract is not None
+        assert previous_contract != series_contract(plan)
     assert preparation.identities == {"current": (pair.current, resolve_revision(root, "HEAD"))}
     owner = tmp_path / "public-owner"
     assert main(series_release(root, owner, "target/checkpoint")) == 0
@@ -1151,24 +1208,62 @@ def test_public_series_verifies_history_without_measuring_the_previous_release(t
     result = recipe(root, "performance-readme")
     assert result.returncode == 0, result.stdout + result.stderr
     document = (root / "README.md").read_text(encoding="utf-8")
-    assert all(label in document for label in (f"la-stack {pair.current}", "nalgebra", "faer"))
     assert "Speedup" not in document
     assert "Confidence level: 95%" in document
-    assert document.count("<br>") == len(expected["lu-solve"])
-    csv_path = root / "docs/assets/bench/vs_linalg_lu_solve_median_log.csv"
+    assert len(expected["solve"]) == 24
+    provenance = next(source for suite, phase, _, source in run.observations if (suite, phase) == ("solve", "current"))
+    assert_readme_solve_view(root, document, pair.current, provenance)
+    for source in ("scratch", "retained"):
+        result = recipe(root, "plot-vs-linalg", pair.current, preparation.current_revision, "solve-mean-log", source)
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / "docs/assets/bench/vs_linalg_solve_mean_log.svg").is_file()
+
+
+def readme_solve_table(document: str) -> tuple[list[str], list[list[str]]]:
+    """Read only the generated runtime table, leaving the compile-time table out."""
+    _, after_begin = document.split("<!-- BENCHMARKS:BEGIN -->")
+    section, _ = after_begin.split("<!-- BENCHMARKS:END -->")
+    header, _, *rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in section.splitlines() if line.startswith("|")]
+    return header, rows
+
+
+def assert_readme_solve_view(root: Path, document: str, release: str, provenance: Provenance) -> None:
+    """Check each dispatcher and peer median against its measurement and source."""
+    dimensions = (2, 3, 4, 5, 8, 16, 32, 64)
+    context = dict(provenance.context)
+    timings = synthetic_timings()["current"]
+    header, rendered = readme_solve_table(document)
+    assert header == ["Dimension", f"la-stack {release}", f"nalgebra {context['dependency.nalgebra']}", f"faer {context['dependency.faer']}"]
+    for dimension, (label, *cells) in zip(dimensions, rendered, strict=True):
+        assert label == str(dimension)
+        for operation, cell in zip(README_SOLVES, cells, strict=True):
+            median, interval = cell.split("<br>")
+            expected = timings[f"d{dimension}/{operation}"]["median"]
+            assert float(median) == expected
+            assert interval == f"[{expected:g}, {expected:g}]"
+
+    csv_path = root / "docs/assets/bench/vs_linalg_solve_median_log.csv"
+    assert "Linear solve — median time vs dimension" in csv_path.with_suffix(".svg").read_text(encoding="utf-8")
     with csv_path.open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream))
     assert len(rows) == 24
-    assert {row["benchmark"] for row in rows} == expected["lu-solve"]
-    timings = synthetic_timings()["current"]
+    assert {row["benchmark"] for row in rows} == {f"d{d}/{operation}" for d in dimensions for operation in README_SOLVES}
+    assert len({row["run_id"] for row in rows}) == 1
+    run_id = rows[0]["run_id"]
+    assert re.fullmatch(r"[0-9a-f]{64}", run_id)
+    assert run_id in document
     for row in rows:
-        assert (row["phase"], row["release"], row["statistic"], row["unit"]) == ("current", pair.current, "median", "ns")
-        assert float(row["point"]) == timings[row["benchmark"]]["median"]
+        assert (row["phase"], row["release"], row["statistic"], row["unit"]) == ("current", release, "median", "ns")
+        assert float(row["lower"]) == float(row["point"]) == float(row["upper"]) == timings[row["benchmark"]]["median"]
+        assert row["harness_sha256"] == provenance.harness_sha256
+        if row["benchmark"].endswith("/la_stack_solve"):
+            assert (row["source_kind"], row["revision"], row["source_sha256"]) == ("working-tree", provenance.revision, provenance.source_sha256)
+        else:
+            # The fixture supplies locked peer versions without crate archives.
+            peer = row["benchmark"].split("/")[1].removesuffix("_lu_solve")
+            assert (row["source_kind"], row["dependency"], row["version"]) == ("version-only", peer, context[f"dependency.{peer}"])
+            assert row["revision"] == row["source_sha256"] == ""
         assert float(row["confidence_level"]) == 0.95
-    for source in ("scratch", "retained"):
-        result = recipe(root, "plot-vs-linalg", pair.current, preparation.current_revision, "lu_solve-mean-log", source)
-        assert result.returncode == 0, result.stdout + result.stderr
-    assert (root / "docs/assets/bench/vs_linalg_lu_solve_mean_log.svg").is_file()
 
 
 @pytest.mark.release_candidate
@@ -1348,7 +1443,7 @@ def assert_matching_measurements(evidence: Evidence) -> None:
 
 
 def test_actual_non_exact_measurement_recipe_discovers_and_retains_complete_samples(tmp_path: Path) -> None:
-    baseline, root = prepared(tmp_path)
+    baseline, root = prepared(tmp_path, PAIR)
     fixture_git(root, "tag", PAIR.current)
     asserted = [PAIR.current, resolve_revision(root, "HEAD"), PAIR.baseline.removeprefix("v"), resolve_revision(baseline, "HEAD")]
     result = recipe(root, "performance-measure", PAIR.current, PAIR.baseline, "non-exact")
@@ -1379,7 +1474,7 @@ def test_actual_non_exact_measurement_recipe_discovers_and_retains_complete_samp
     assert {row["phase"] for row in rows} == {"current"}
     timings = synthetic_timings()["current"]
     assert all(float(row["point"]) == timings[row["benchmark"]]["median"] for row in rows)
-    assert not (root / "docs/assets/bench/vs_linalg_lu_solve_median_log.csv").exists()
+    assert not (root / "docs/assets/bench/vs_linalg_solve_median_log.csv").exists()
 
 
 @pytest.mark.parametrize(("statistic", "axis", "source"), [("mean", "linear", "scratch"), ("median", "log", "retained")])
@@ -1391,17 +1486,17 @@ def test_actual_retention_offline_plot_and_readme_recipes(complete_run: tuple[Pa
         shutil.rmtree(root / "target")
         result = recipe(root, "performance-doc")
         assert result.returncode == 0, result.stdout + result.stderr
-    result = recipe(root, "plot-vs-linalg", *identities(root), f"lu_solve-{statistic}-{axis}", source)
+    result = recipe(root, "plot-vs-linalg", *identities(root), f"solve-{statistic}-{axis}", source)
     assert result.returncode == 0, result.stdout + result.stderr
-    csv_text = (root / f"docs/assets/bench/vs_linalg_lu_solve_{statistic}_{axis}.csv").read_text(encoding="utf-8")
+    csv_text = (root / f"docs/assets/bench/vs_linalg_solve_{statistic}_{axis}.csv").read_text(encoding="utf-8")
     csv_rows = list(csv.DictReader(io.StringIO(csv_text)))
     catalog = tomllib.loads((ROOT / "tooling/performance-policy.toml").read_text(encoding="utf-8"))
     timings = synthetic_timings()
     expected_points = {}
     for dimension in catalog["dimensions"]:
-        for series, benchmark in zip(("la-stack current", "nalgebra", "faer"), catalog["metrics"]["lu_solve"]["benchmarks"], strict=True):
+        for series, benchmark in zip(("la-stack current", "nalgebra", "faer"), README_SOLVES, strict=True):
             case = f"d{dimension}/{benchmark}"
-            expected_points[f"lu-solve/{series}", dimension, case] = timings["current"][case][statistic]
+            expected_points[f"solve/{series}", dimension, case] = timings["current"][case][statistic]
     assert len(csv_rows) == len(expected_points) == 24
     assert {(row["series"], float(row["coordinate"]), row["benchmark"]): float(row["point"]) for row in csv_rows} == expected_points
     assert {row["phase"] for row in csv_rows} == {"current"}
@@ -1415,15 +1510,13 @@ def test_actual_retention_offline_plot_and_readme_recipes(complete_run: tuple[Pa
     assert "Speedup vs faer" in document
     assert "Complete run evidence" in document
     assert "Evidence envelope" in document
-    assert f"la-stack {PAIR.current}" in document
+    assert f"la-stack {FULL_PAIR.current}" in document
     assert "Statistic: median. Unit: ns." in document
-    rows = [
-        [cell.strip() for cell in line.strip("|").split("|")] for line in document.splitlines() if line.startswith("|") and line.split("|")[1].strip().isdigit()
-    ]
+    _, rows = readme_solve_table(document)
     assert [row[0] for row in rows] == [str(d) for d in catalog["dimensions"]]
     for dimension, row in zip(catalog["dimensions"], rows, strict=True):
         assert len(row) == 6
-        expected = [timings["current"][f"d{dimension}/{benchmark}"]["median"] for benchmark in catalog["metrics"]["lu_solve"]["benchmarks"]]
+        expected = [timings["current"][f"d{dimension}/{benchmark}"]["median"] for benchmark in README_SOLVES]
         assert [float(cell.split("<br>")[0]) for cell in row[1:4]] == pytest.approx(expected)
         # Published ratios have six significant digits; the oracle uses the
         # intended peer/current medians, independently of the view declaration.
@@ -1497,7 +1590,7 @@ def test_publication_boundaries_leave_all_outputs_unchanged(
     assert published_outputs() == before
     if failure == "partial-scratch":
         assert "[Errno 2]" in result.stderr
-        result = recipe(root, "plot-vs-linalg", *identities(root), "lu_solve-median-log", "scratch")
+        result = recipe(root, "plot-vs-linalg", *identities(root), "solve-median-log", "scratch")
         assert result.returncode == 1, result.stdout + result.stderr
         assert "[Errno 2]" in result.stderr
         assert repr(str(manifest)) in result.stderr
@@ -1511,8 +1604,10 @@ def test_publication_boundaries_leave_all_outputs_unchanged(
         assert {path: path.read_bytes() for path in retained} == retained
 
 
-@pytest.mark.parametrize("release", ["v0.4.6", "v0.5.0", "v0.5.1", "v0.5.4"])
-@pytest.mark.parametrize("view", ["full", "non-exact"])
+@pytest.mark.parametrize(
+    ("view", "release"),
+    [(view, tag) for view in ("full", "non-exact") for tag in ("v0.4.6", "v0.5.0", "v0.5.1", "v0.5.4")] + [("full", "v0.6.0")],
+)
 @pytest.mark.parametrize("phase", ["baseline", "current"])
 def test_actual_measurement_recipe_rejects_old_releases_before_git(phase: str, view: str, release: str, tmp_path: Path) -> None:
     root = tmp_path / "consumer"
@@ -1522,9 +1617,10 @@ def test_actual_measurement_recipe_rejects_old_releases_before_git(phase: str, v
         copy_repo_files(root, *(source.relative_to(ROOT) for source in ROOT.glob(pattern)))
     (root / "src").mkdir()
     (root / "src/lib.rs").write_text("// fixture\n", encoding="utf-8", newline="\n")
-    result = recipe(root, "performance-measure", release if phase == "current" else PAIR.current, release if phase == "baseline" else PAIR.baseline, view)
+    pair = FULL_PAIR if view == "full" else PAIR
+    result = recipe(root, "performance-measure", release if phase == "current" else pair.current, release if phase == "baseline" else pair.baseline, view)
     assert result.returncode != 0
-    assert "requires v0.6.0 or newer" in result.stderr
+    assert f"requires {pair.baseline} or newer" in result.stderr
     assert not (root / ".git").exists()
     assert not (root / "target").exists()
 

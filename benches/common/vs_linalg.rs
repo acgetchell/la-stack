@@ -14,6 +14,63 @@ use la_stack::{Matrix, Tolerance, Vector};
 use crate::baseline_matrix::{make_matrix_rows, vector_entry};
 use crate::bench_utils::OrAbort;
 
+/// Assert scalar agreement with a tolerance that scales for larger magnitudes.
+pub(crate) fn assert_close(label: &str, actual: f64, expected: f64) {
+    assert!(
+        actual.is_finite() && expected.is_finite(),
+        "{label}: comparison requires finite values, actual={actual:?}, expected={expected:?}",
+    );
+    let scale = actual.abs().max(expected.abs()).max(1.0);
+    let diff = (actual - expected).abs();
+    assert!(
+        diff <= 1.0e-9 * scale,
+        "{label}: actual={actual:?}, expected={expected:?}, diff={diff:?}, scale={scale:?}",
+    );
+}
+
+/// Check each solution against the stored equations as well as the other solvers.
+pub(crate) fn assert_baseline_solutions<const D: usize, const N: usize>(
+    matrix: &Matrix<D>,
+    rhs: &Vector<D>,
+    solutions: [(&str, [f64; D]); N],
+) {
+    // Strict row dominance bounds ||A^-1||∞ by the reciprocal of the
+    // smallest diagonal margin. Check that κ∞ ≤ 2 on this corpus before
+    // using the scaled residual as evidence of small forward error.
+    let mut margin = f64::INFINITY;
+    let mut norm = 0.0_f64;
+    for (i, row) in matrix.as_rows().iter().enumerate() {
+        let off_diagonal: f64 = row[..i].iter().chain(&row[i + 1..]).map(|x| x.abs()).sum();
+        margin = margin.min(row[i].abs() - off_diagonal);
+        norm = norm.max(row[i].abs() + off_diagonal);
+    }
+    assert!(margin > 0.0 && norm <= 2.0 * margin);
+
+    let max_abs = |v: &[f64; D]| v.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    for (label, x) in &solutions {
+        // Allow for factorization, two substitutions and a separate
+        // unfused matrix-vector product measuring the residual.
+        let scale = norm.mul_add(max_abs(x), max_abs(rhs.as_array()));
+        let dimension = u32::try_from(D).or_abort("baseline solve dimension");
+        let budget = 8.0 * f64::from(dimension) * f64::EPSILON * scale;
+        assert!(budget.is_finite());
+        for (i, row) in matrix.as_rows().iter().enumerate() {
+            let observed: f64 = row.iter().zip(x).map(|(a, v)| a * v).sum();
+            let residual = (observed - rhs.as_array()[i]).abs();
+            assert!(
+                residual <= budget,
+                "{label}[{i}] residual exceeds budget: {residual:e} > {budget:e}"
+            );
+        }
+    }
+    let reference = &solutions[0].1;
+    for (label, actual) in &solutions[1..] {
+        for (i, (&value, &expected)) in actual.iter().zip(reference).enumerate() {
+            assert_close(&format!("{label}[{i}]"), value, expected);
+        }
+    }
+}
+
 /// Return `det(P)` for faer's permutation representation.
 ///
 /// Sign(det(P)) is +1 for even permutations and -1 for odd. Parity is computed

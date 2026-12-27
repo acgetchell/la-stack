@@ -164,6 +164,13 @@ def test_configured_inventory_includes_public_workloads_without_peers() -> None:
     assert len(CATALOG["release"]["default"]) == 638
     assert len(CATALOG["release"]["exact"]) == 439
     assert len(REQUIRED) == 1077
+    for dimension in CATALOG["dimensions"]:
+        name = f"d{dimension}/la_stack_solve"
+        assert name in REQUIRED
+        assert STORAGE[name] == name
+        legacy = f"d{dimension}/la_stack_lu_solve"
+        assert legacy not in REQUIRED | DECLARED
+        assert legacy not in STORAGE
     for dimension in range(2, 6):
         assert {f"public_d{dimension}/det_direct", f"public_d{dimension}/det_with_bound"} <= set(CATALOG["release"]["default"])
         assert {f"exact_d{dimension}/det_direct", f"exact_d{dimension}/det_direct_with_errbound"} <= set(CATALOG["release"]["exact"])

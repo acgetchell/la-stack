@@ -30,8 +30,8 @@ def consumer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     copy_repo_files(root, "tooling/measurements/full.toml", "tooling/performance-release.toml")
     use_paired_release(root)
     fixture_git(root, "init", "--quiet")
-    for tag in ("v0.5.4", "v0.6.0", "v0.6.1", "head"):
-        release = "0.6.2" if tag == "head" else tag.removeprefix("v")
+    for tag in ("v0.5.4", "v0.6.0", "v0.6.1", "v0.6.2", "head"):
+        release = "0.6.3" if tag == "head" else tag.removeprefix("v")
         (root / "Cargo.toml").write_text(f'[package]\nname = "fixture"\nversion = "{release}"\n', encoding="utf-8", newline="\n")
         fixture_git(root, "add", "Cargo.toml")
         fixture_git(root, "commit", "--quiet", "-m", tag)
@@ -54,16 +54,16 @@ def releases(monkeypatch: pytest.MonkeyPatch, *tags: str) -> None:
 def test_preparation_resolves_prospective_head_or_publication_order(
     consumer: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], published: bool
 ) -> None:
-    current = "v0.6.1" if published else "v0.6.2"
+    current = "v0.6.2" if published else "v0.6.3"
     (consumer / "Cargo.toml").write_text(f'[package]\nname = "fixture"\nversion = "{current[1:]}"\n', encoding="utf-8")
-    releases(monkeypatch, *(("v0.6.0", "v0.6.1") if published else ("v0.6.1", "v0.6.0")))
+    releases(monkeypatch, *(("v0.6.1", "v0.6.2") if published else ("v0.6.2", "v0.6.1")))
     before = run_git_command(["--no-pager", "show-ref"], cwd=consumer).stdout
     assert main(["performance", "prepare", "tooling/performance-release.toml"]) == 0
     assert f"Saved preparation: {INPUTS}" in capsys.readouterr().out
     record = performance_release.load_preparation(consumer, settings(consumer))
     assert record.identities == {
-        "current": (current, run_git_command(["--no-pager", "rev-parse", "v0.6.1" if published else "HEAD"], cwd=consumer).stdout.strip()),
-        "baseline": ("v0.6.0", run_git_command(["--no-pager", "rev-parse", "v0.6.0"], cwd=consumer).stdout.strip()),
+        "current": (current, run_git_command(["--no-pager", "rev-parse", current if published else "HEAD"], cwd=consumer).stdout.strip()),
+        "baseline": ("v0.6.1", run_git_command(["--no-pager", "rev-parse", "v0.6.1"], cwd=consumer).stdout.strip()),
     }
     assert run_git_command(["--no-pager", "show-ref"], cwd=consumer).stdout == before
     assert not (consumer / settings(consumer).payload).exists()
@@ -89,7 +89,7 @@ def test_failed_preparation_never_writes_partial_assertions(
         "empty-history": "a published stable release is required",
         "provider": "provider unavailable",
         "missing-tag": "show-ref --verify --hash refs/tags/v0.6.1",
-        "old-release": "requires v0.6.0 or newer",
+        "old-release": "requires v0.6.1 or newer",
     }
     assert expected[failure] in capsys.readouterr().err
 
@@ -106,7 +106,7 @@ def test_readme_rejects_stale_preparation_before_publication(consumer: Path, mon
         path = consumer / "tooling/measurements/full.toml"
         path.write_bytes(path.read_bytes() + b"\n# changed\n")
     else:
-        (consumer / "Cargo.toml").write_bytes(b'[package]\nname="fixture"\nversion="0.6.3"\n')
+        (consumer / "Cargo.toml").write_bytes(b'[package]\nname="fixture"\nversion="0.6.4"\n')
     monkeypatch.setattr(performance_release, "published_releases", lambda *_args, **_kwargs: pytest.fail("README must not rediscover"))
     with pytest.raises(ValueError, match="stale preparation"):
         performance_release.load_readme_plan(consumer, settings(consumer))

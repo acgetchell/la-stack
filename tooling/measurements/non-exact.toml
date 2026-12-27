@@ -67,7 +67,7 @@ faer = "Cargo.lock"
 
 [phases.baseline]
 command = [ "just", "--justfile", "tooling/performance.just", "--working-directory", ".", "peer-metrics" ]
-gate = [ "just", "--justfile", "tooling/performance.just", "--working-directory", ".", "gate" ]
+gate = [ "just", "--justfile", "tooling/performance.just", "--working-directory", ".", "gate-peers" ]
 
 [phases.baseline.environment]
 CARGO_TARGET_DIR = "target/build"
@@ -283,7 +283,7 @@ timeout = 14400
 
 [phases.current]
 command = [ "just", "--justfile", "tooling/performance.just", "--working-directory", ".", "peer-metrics" ]
-gate = [ "just", "--justfile", "tooling/performance.just", "--working-directory", ".", "gate" ]
+gate = [ "just", "--justfile", "tooling/performance.just", "--working-directory", ".", "gate-peers" ]
 
 [phases.current.environment]
 CARGO_TARGET_DIR = "target/build"

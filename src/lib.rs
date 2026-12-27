@@ -13,21 +13,23 @@ mod readme_doctests {
     /// ```rust
     /// use la_stack::prelude::*;
     ///
-    /// fn main() -> Result<(), LaError> {
-    ///     // The zero leading entry requires LU pivoting.
-    ///     let a = Matrix::<5>::try_from_rows([
+    /// const X: Result<Option<Vector<5>>, LaError> = {
+    ///     let a = Matrix::try_from_rows([
     ///         [0.0, 2.0, -1.0, 1.0, 3.0],
     ///         [4.0, -1.0, 2.0, 0.0, 1.0],
     ///         [1.0, 3.0, 5.0, -2.0, 0.0],
     ///         [2.0, 0.0, -1.0, 4.0, 1.0],
     ///         [-1.0, 2.0, 0.0, 1.0, 6.0],
-    ///     ])?;
-    ///     let b = Vector::try_new([20.0, 13.0, 14.0, 20.0, 37.0])?;
-    ///     let x = a.lu(DEFAULT_SINGULAR_TOL)?.solve(b)?;
-    ///
-    ///     for (&actual, expected) in x.as_array().iter().zip([1.0, 2.0, 3.0, 4.0, 5.0]) {
-    ///         assert!((actual - expected).abs() <= 1e-12);
+    ///     ]);
+    ///     let b = Vector::try_new([20.0, 13.0, 14.0, 20.0, 37.0]);
+    ///     match (a, b) {
+    ///         (Ok(a), Ok(b)) => a.solve_direct(b),
+    ///         (Err(err), _) | (_, Err(err)) => Err(err),
     ///     }
+    /// };
+    ///
+    /// fn main() -> Result<(), LaError> {
+    ///     assert_eq!(X?.map(Vector::into_array), Some([1.0, 2.0, 3.0, 4.0, 5.0]));
     ///     Ok(())
     /// }
     /// ```
@@ -48,7 +50,7 @@ pub mod guide {
     //!
     //! - [Adaptive determinant filtering](adaptive)
     //! - [Certified dot products and affine differences](certified)
-    //! - [Compile-time determinants](compile_time)
+    //! - [Compile-time determinants and solves](compile_time)
     //! - [LDLT determinants and symmetry](ldlt)
     //! - [Outward-rounded interval determinants](intervals)
     //! - [Overflow-safe Euclidean norms](norms)
@@ -63,6 +65,11 @@ pub mod guide {
     )]
     //!
     //! # Solving and reusing factors
+    //!
+    //! For one approximate solution, [`Matrix::solve`](crate::Matrix::solve)
+    //! uses pivoted LU with zero pivot tolerance in every dimension.
+    //! For correct rounding through D = 5, choose
+    //! [`Matrix::solve_direct`](crate::Matrix::solve_direct) explicitly.
     //!
     //! [`Matrix::lu`](crate::Matrix::lu) computes a partially pivoted
     //! factorization. Keep the resulting [`Lu`](crate::Lu) to solve multiple
@@ -319,7 +326,40 @@ See [rational dimension dispatch](exact#rational-dimension-dispatch)."
     }
 
     pub mod compile_time {
-        //! Compile-time determinants and dimension dispatch.
+        //! Compile-time determinants, solves and dimension dispatch.
+        //!
+        //! # Direct solves
+        //!
+        //! [`Matrix::solve_direct`](crate::Matrix::solve_direct) evaluates
+        //! Cramer's rule through D = 5. Dividing two `det_direct()` results
+        //! can introduce extra rounding or lose the denominator to underflow.
+        //! The solver retains exact determinant sums until final rounding.
+        //!
+        //! A constant can hold a typed error. Here the second column is twice
+        //! the first, so the first missing pivot has zero-based index 1.
+        //! The right-hand side is valid even though the matrix is singular.
+        //!
+        //! ```rust
+        //! use la_stack::prelude::*;
+        //!
+        //! const X: Result<Option<Vector<2>>, LaError> =
+        //!     match Matrix::try_from_rows([[1.0, 2.0], [2.0, 4.0]]) {
+        //!         Ok(a) => a.solve_direct(Vector::zero()),
+        //!         Err(err) => Err(err),
+        //!     };
+        //! assert_eq!(X, Err(LaError::singular_exact(1)));
+        //! ```
+        //!
+        //! [`LaError::Singular`](crate::LaError::Singular) here carries
+        //! [`SingularityReason::Exact`](crate::SingularityReason::Exact).
+        //! If a solution component rounds to infinity, the solver returns
+        //! [`LaError::Unrepresentable`](crate::LaError::Unrepresentable) with
+        //! [`UnrepresentableReason::NotFinite`](crate::UnrepresentableReason::NotFinite)
+        //! and the first overflowing component's index. Only D > 5 returns
+        //! `Ok(None)`. For an approximate runtime solution at any dimension,
+        //! [`Matrix::solve`](crate::Matrix::solve) currently uses zero-tolerance LU.
+        //!
+        //! # Determinants
         //!
         //! [`Matrix::det_direct`](crate::Matrix::det_direct) is a `const fn` with closed
         //! forms for D = 0 through 5. It returns `Ok(Some(det))` for a finite result,
@@ -331,7 +371,7 @@ See [rational dimension dispatch](exact#rational-dimension-dispatch)."
         //! ```rust
         //! use la_stack::prelude::*;
         //!
-        //! // Evaluated entirely at compile time — no runtime cost.
+        //! // The compiler evaluates the determinant once.
         //! const DET: Result<Option<f64>, LaError> = match Matrix::<5>::try_from_rows([
         //!     [2.0, 0.0, 0.0, 0.0, 0.0],
         //!     [0.0, 3.0, 0.0, 0.0, 0.0],
@@ -1043,11 +1083,12 @@ mod determinant {
 
     mod certificate;
     mod det5;
-    mod det5_replay;
     mod direct;
+    mod replay;
     mod scaled_product;
 
     pub use certificate::{DeterminantSign, DeterminantWithErrorBound};
+    pub(crate) use replay::{SignedDet, WORDS as REPLAY_WORDS, replay};
     pub(crate) use scaled_product::diagonal_determinant;
 }
 mod error;
@@ -1104,6 +1145,12 @@ mod rational {
     pub use vector::{RationalVector, rational_dot};
 }
 mod rounding;
+mod solve {
+    //! Binary64 linear solves and nearest-even rounding of exact determinant ratios.
+
+    mod direct;
+    mod quotient;
+}
 mod tolerance;
 mod vector;
 

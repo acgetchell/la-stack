@@ -26,15 +26,19 @@ use la_stack::{DEFAULT_SINGULAR_TOL, Matrix, Tolerance, Vector};
 mod baseline_matrix;
 #[path = "common/bench_utils.rs"]
 mod bench_utils;
+#[cfg(feature = "bench")]
+#[path = "comparison/known_system.rs"]
+mod known_system;
 #[path = "common/vs_linalg.rs"]
 mod vs_linalg_common;
 
 use baseline_matrix::{make_matrix_rows, make_vector_array, matrix_entry, vector_entry};
 use bench_utils::OrAbort;
 use vs_linalg_common::{
-    FaerNormInput, LuSolveScenario, PreparedFaerLuDet, delaunay_scaled_norm, faer_det_from_ldlt,
-    iterative_hypot, make_balanced_dynamic_range_rows, make_ill_conditioned_matrix_rows,
-    make_pivoting_matrix_rows, nalgebra_inf_norm, norm_scenarios, validated_lu_solve_input,
+    FaerNormInput, LuSolveScenario, PreparedFaerLuDet, assert_baseline_solutions,
+    delaunay_scaled_norm, faer_det_from_ldlt, iterative_hypot, make_balanced_dynamic_range_rows,
+    make_ill_conditioned_matrix_rows, make_pivoting_matrix_rows, nalgebra_inf_norm, norm_scenarios,
+    validated_lu_solve_input,
 };
 
 /// Build the deterministic la-stack matrix shared by a benchmark family.
@@ -170,8 +174,9 @@ where
     });
 }
 
-/// Register solves that include LU factorization work.
-fn register_lu_solve<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
+/// Time one solve per library. The optional paired diagnostic must also
+/// compile against v0.6.0, which predates `Matrix::solve`.
+fn register_solve<const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
 where
     Const<D>: DimMin<Const<D>, Output = Const<D>>,
 {
@@ -182,12 +187,28 @@ where
     let fa = faer_matrix::<D>();
     let frhs = faer_vector::<D>(0.0);
 
-    group.bench_function("la_stack_lu_solve", |bencher| {
+    #[cfg(feature = "bench")]
+    let (name, solve) = ("la_stack_solve", Matrix::<D>::solve);
+    #[cfg(not(feature = "bench"))]
+    let (name, solve) = ("la_stack_lu_solve", |matrix: Matrix<D>, b| {
+        matrix.lu(DEFAULT_SINGULAR_TOL)?.solve(b)
+    });
+    let x = solve(a, rhs).or_abort("baseline solve");
+    let nx = na.lu().solve(&nrhs).or_abort("baseline nalgebra solve");
+    let fx = fa.partial_piv_lu().solve(&frhs);
+    assert_baseline_solutions(
+        &a,
+        &rhs,
+        [
+            (name, x.into_array()),
+            ("nalgebra_lu_solve", from_fn(|i| nx[i])),
+            ("faer_lu_solve", from_fn(|i| fx[(i, 0)])),
+        ],
+    );
+
+    group.bench_function(name, |bencher| {
         bencher.iter(|| {
-            let lu = black_box(a)
-                .lu(DEFAULT_SINGULAR_TOL)
-                .or_abort("la_stack LU factorization");
-            let x = lu.solve(black_box(rhs)).or_abort("la_stack LU solve");
+            let x = solve(black_box(a), black_box(rhs)).or_abort("la_stack solve");
             let _ = black_box(x);
         });
     });
@@ -717,7 +738,7 @@ macro_rules! bench_dimension {
                 let mut group = c.benchmark_group(concat!("d", stringify!($d)));
                 register_determinants::<$d>(&mut group);
                 register_factorizations::<$d>(&mut group);
-                register_lu_solve::<$d>(&mut group);
+                register_solve::<$d>(&mut group);
                 register_ldlt_solve::<$d>(&mut group);
                 register_solve_from_lu::<$d>(&mut group);
                 register_solve_from_ldlt::<$d>(&mut group);
@@ -745,8 +766,159 @@ bench_dimension!(bench_d16, 16);
 bench_dimension!(bench_d32, 32);
 bench_dimension!(bench_d64, 64);
 
+/// Materialize an already solved constant or a literal. Keep runtime solves
+/// on the same equations separate from both constant and release timings.
+#[cfg(feature = "bench")]
+fn register_const_solve<const D: usize>(c: &mut Criterion)
+where
+    Const<D>: DimMin<Const<D>, Output = Const<D>>,
+{
+    use known_system::System;
+    use vs_linalg_common::assert_close;
+
+    let System {
+        matrix: a,
+        rhs: b,
+        literal,
+    } = System::<D>::INPUT;
+    let na = SMatrix::<f64, D, D>::from_fn(|i, j| a.as_rows()[i][j]);
+    let nb = SVector::<f64, D>::from_column_slice(b.as_array());
+    let fa = Mat::from_fn(D, D, |i, j| a.as_rows()[i][j]);
+    let fb = Mat::from_fn(D, 1, |i, _| b.as_array()[i]);
+    assert_eq!(
+        System::<D>::SOLUTION.map(f64::to_bits),
+        literal.map(f64::to_bits)
+    );
+    let x = a.solve(b).or_abort("known system solve");
+    let nx = na.lu().solve(&nb).or_abort("known system nalgebra solve");
+    let fx = fa.partial_piv_lu().solve(&fb);
+    for (i, expected) in literal.into_iter().enumerate() {
+        assert_close("la-stack", x.as_array()[i], expected);
+        assert_close("nalgebra", nx[i], expected);
+        assert_close("faer", fx[(i, 0)], expected);
+    }
+
+    let mut group = c.benchmark_group(format!("const_solve_d{D}"));
+    group.bench_function("la_stack_const_solve", |timer| {
+        timer.iter(|| black_box(System::<D>::SOLUTION));
+    });
+    group.bench_function("literal_solution", |timer| {
+        timer.iter(|| black_box(System::<D>::INPUT.literal));
+    });
+    group.bench_function("la_stack_solve", |timer| {
+        timer.iter(|| black_box(black_box(a).solve(black_box(b)).or_abort("la-stack solve")));
+    });
+    group.bench_function("nalgebra_lu_solve", |timer| {
+        timer.iter(|| {
+            black_box(
+                black_box(na)
+                    .lu()
+                    .solve(black_box(&nb))
+                    .or_abort("nalgebra solve"),
+            )
+        });
+    });
+    group.bench_function("faer_lu_solve", |timer| {
+        timer.iter(|| black_box(black_box(&fa).partial_piv_lu().solve(black_box(&fb))));
+    });
+    group.finish();
+}
+
+/// Local diagnostic only. Validate all three methods before registering times.
+#[cfg(all(feature = "bench", feature = "exact"))]
+fn register_solve_cutoff<const D: usize>(c: &mut Criterion) {
+    use la_stack::ExactF64Conversion;
+
+    let zero = Tolerance::try_new(0.0).or_abort("zero tolerance");
+    for scenario in [
+        None,
+        Some(LuSolveScenario::Pivoting),
+        Some(LuSolveScenario::DenseIllConditioned),
+    ] {
+        let input = scenario.map(validated_lu_solve_input::<D>);
+        let (a, b) = input.as_ref().map_or_else(
+            || (la_matrix(), la_vector(0.0, "baseline RHS")),
+            |case| (*case.matrix(), case.rhs()),
+        );
+        let reference = a
+            .solve_exact(b)
+            .and_then(|x| x.to_rounded_f64())
+            .or_abort("rounded reference");
+        let direct = a
+            .solve_direct(b)
+            .or_abort("direct solve")
+            .or_abort("supported order");
+        assert_eq!(
+            direct.into_array().map(f64::to_bits),
+            reference.into_array().map(f64::to_bits)
+        );
+        let lu = a
+            .lu(zero)
+            .and_then(|f| f.solve(b))
+            .or_abort("zero-tolerance solve");
+        let dispatched = a.solve(b).or_abort("one-shot solve");
+        if let Some(case) = input {
+            case.validate_solution(lu.as_array());
+            case.validate_solution(dispatched.as_array());
+        } else {
+            assert_baseline_solutions(
+                &a,
+                &b,
+                [
+                    ("rounded reference", reference.into_array()),
+                    ("LU", lu.into_array()),
+                    ("dispatcher", dispatched.into_array()),
+                ],
+            );
+        }
+        let label = scenario.map_or("well_conditioned", |value| value.name());
+        let mut group = c.benchmark_group(format!("solve_cutoff_{label}_d{D}"));
+        group.bench_function("direct", |timer| {
+            timer.iter(|| {
+                black_box(
+                    black_box(a)
+                        .solve_direct(black_box(b))
+                        .or_abort("direct")
+                        .or_abort("supported"),
+                )
+            });
+        });
+        group.bench_function("lu_zero", |timer| {
+            timer.iter(|| {
+                let (matrix, rhs) = (black_box(a), black_box(b));
+                black_box(
+                    matrix
+                        .lu(zero)
+                        .and_then(|f| f.solve(rhs))
+                        .or_abort("LU solve"),
+                )
+            });
+        });
+        group.bench_function("solve", |timer| {
+            timer.iter(|| black_box(black_box(a).solve(black_box(b)).or_abort("solve")));
+        });
+        group.finish();
+    }
+}
+
 fn main() {
     let mut c = Criterion::default().configure_from_args();
+
+    #[cfg(feature = "bench")]
+    {
+        register_const_solve::<2>(&mut c);
+        register_const_solve::<3>(&mut c);
+        register_const_solve::<4>(&mut c);
+        register_const_solve::<5>(&mut c);
+    }
+
+    #[cfg(all(feature = "bench", feature = "exact"))]
+    {
+        register_solve_cutoff::<2>(&mut c);
+        register_solve_cutoff::<3>(&mut c);
+        register_solve_cutoff::<4>(&mut c);
+        register_solve_cutoff::<5>(&mut c);
+    }
 
     bench_d2(&mut c);
     bench_d3(&mut c);
