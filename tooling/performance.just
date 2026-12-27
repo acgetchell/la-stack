@@ -59,8 +59,8 @@ common-public-default mode="measure" sample="": (native "vs_linalg" '^d[0-9]+/la
 
 common-public-exact mode="measure" sample="": (native "exact" exact_cases "bench,exact" mode sample) (native "rational_solve" solve_cases "bench,exact" mode sample) (native "public_api" '^public_exact_' "bench,exact" mode sample)
 
-# LU factor-and-solve and its peers share one suite.
-core-default mode="measure": (native "vs_linalg" '^d[0-9]+/la_stack_(det.*|dot|inf_norm.*|ldlt.*|lu|lu_pivoting|lu_ill_conditioned|norm2.*|solve.*)$' "bench" mode) (default-operations mode)
+# One-shot solves share a suite with the two peer libraries.
+core-default mode="measure": (native "vs_linalg" '^d[0-9]+/la_stack_(det.*|dot|inf_norm.*|ldlt.*|lu|lu_pivoting|lu_ill_conditioned|norm2.*|solve_from_.*)$' "bench" mode) (default-operations mode)
 
 default-operations mode="measure" sample="": (native "angle" angle_cases "bench" mode sample) (native "gram" '/la_stack$' "bench" mode sample) (native "interval" "" "bench" mode sample) (native "linear_form" "" "bench" mode sample) (native "public_api" "" "bench" mode sample)
 
@@ -73,6 +73,10 @@ gate-column-basis: && (_gate-release "bench")
 gate-interval-solve: && _gate-release
     cargo test --locked --target {{ host_target }} --features bench,exact --test interval_solve
 
+# The eight peer metrics also run against v0.6.0, before D=5 determinant bounds.
+gate-peers: && (_gate-release "bench")
+    cargo test --locked --target {{ host_target }} -p la-stack-comparison --features peers --test vs_linalg_inputs
+
 gate-polynomial: && _gate-release
     cargo test --locked --target {{ host_target }} --features bench,exact --test polynomial_bench_inputs
 
@@ -83,7 +87,7 @@ interval-solve mode="measure": (native "interval_solve" "" "bench" mode)
 
 la-stack mode="measure" sample="": (public-default mode sample) (public-exact mode sample)
 
-lu-solve mode="measure": (native "vs_linalg" '^d(2|3|4|5|8|16|32|64)/(la_stack|nalgebra|faer)_lu_solve$' "bench" mode)
+solve mode="measure": (native "vs_linalg" '^d(2|3|4|5|8|16|32|64)/(la_stack_solve|(nalgebra|faer)_lu_solve)$' "bench" mode)
 
 # Shared native argument construction keeps discovery and measurement identical.
 native suite filter features mode="measure" sample="":
@@ -102,7 +106,7 @@ native suite filter features mode="measure" sample="":
     cargo bench --locked --target {{ host_target }} -p "$package" --features {{ quote(features) }} --bench {{ quote(suite) }} -- {{ quote(filter) }} "${args[@]}"
 
 # Eight comparable operations, each on the same three libraries and eight dimensions.
-peer-metrics mode="measure": (native "vs_linalg" '^d(2|3|4|5|8|16|32|64)/((la_stack|nalgebra|faer)_(det_from_lu|det_via_lu|inf_norm|lu|lu_solve|solve_from_lu)|(la_stack|nalgebra)_dot|faer_dot_native|(la_stack|faer)_norm2_sq|nalgebra_norm_squared)$' "bench" mode)
+peer-metrics mode="measure": (native "vs_linalg" '^d(2|3|4|5|8|16|32|64)/((la_stack|nalgebra|faer)_(det_from_lu|det_via_lu|inf_norm|lu|lu_solve|solve_from_lu)|(la_stack|nalgebra)_dot|faer_dot_native|(la_stack|faer)_norm2_sq|nalgebra_norm_squared)$' "peers" mode)
 
 polynomial mode="measure": (native "polynomial" "" "bench,exact" mode)
 

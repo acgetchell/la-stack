@@ -48,6 +48,13 @@ dimension algorithm, the size cutoff moves to D=6. At D=2–4, underflow can
 still leave the bound unavailable. With `exact`, `det_sign_exact()` now
 tries the floating-point sign filter at D=5 before Bareiss elimination.
 
+For one right-hand side, `a.solve(b)?` replaces
+`a.lu(Tolerance::try_new(0.0)?)?.solve(b)?` when you want the library to
+choose the algorithm. In v0.6.1 it uses pivoted LU with zero tolerance.
+Keep explicit LU for a custom tolerance or repeated solves. Through D=5,
+`a.solve_direct(b)` rounds each solution component once and works in a
+[`const` initializer](../README.md#-quickstart) with default features.
+
 For borrowed coordinates (`&[f64]`), you can replace a local maximum-magnitude
 scan and scaled sum of squares with `norm_factors(coords)?` from the prelude.
 Empty and all-zero slices return `None`. For `Some(f)`, use the two

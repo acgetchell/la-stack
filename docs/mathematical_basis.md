@@ -9,6 +9,7 @@
 - [Tolerances and typed errors](#tolerances-and-typed-errors)
 - [Linear algebra algorithms](#linear-algebra-algorithms)
   - [Certified fixed-vector reductions](#certified-fixed-vector-reductions)
+  - [Correctly rounded direct solves](#correctly-rounded-direct-solves)
   - [Determinants and certified sign filtering](#determinants-and-certified-sign-filtering)
     - [Derivation of the returned determinant bound](#derivation-of-the-returned-determinant-bound)
     - [Guarded order-five determinants](#guarded-order-five-determinants)
@@ -35,8 +36,9 @@
 
 `la-stack` provides fixed-dimension numerical linear algebra over two deliberate
 point-value input domains plus one bounded layer. `Matrix<D>` and `Vector<D>`
-store finite IEEE 754 binary64 values; their default algorithms operate in
-binary64 and are therefore approximate. `Interval` and `IntervalMatrix<D>`
+store finite IEEE 754 binary64 values. Most default algorithms operate in
+binary64. Direct solves retain exact integer sums until the final rounding.
+`Interval` and `IntervalMatrix<D>`
 enclose exact-real expression values between outward-rounded finite binary64
 bounds when interval operations are used throughout expression assembly.
 Lifting an already-rounded `Matrix` encloses only its stored values. The
@@ -56,7 +58,8 @@ Reference numbers point to [REFERENCES.md](../REFERENCES.md).
 
 | Need | API | Important boundary |
 |------|-----|--------------------|
-| General floating solve | `lu(tol)` then `solve` | Approximate; absolute pivot policy |
+| Correctly rounded solution, D ≤ 5 | `solve_direct` | Exact singularity and one rounding per component for stored inputs |
+| General floating solve | `solve` or `lu(tol)` then `solve` | Approximate. The one-shot call uses zero pivot tolerance in every dimension |
 | Positive-definite floating solve | `ldlt(tol)` then `solve` | Exact symmetry; computed pivots must exceed tolerance; success is not a certificate |
 | Floating determinant, any `D` | `det` | No certified bound; zero is not exact singularity |
 | `D ≤ 5` determinant sign filter | `det_direct_with_errbound` then `certified_nonzero_sign` | The estimated magnitude must exceed the bound. An inconclusive result leaves singularity undecided |
@@ -138,10 +141,10 @@ fixed dimension” is the intended performance scope. `try_with_stack_matrix!` i
 separately limited to `D = 0..=MAX_STACK_MATRIX_DISPATCH_DIM` (currently 7)
 because it enumerates concrete stack types.
 
-Except for the fixed-vector reduction and determinant filters described below,
+Except for the fixed-vector reduction and determinant filters and direct solves,
 the floating-point APIs do not provide certified forward, backward, or absolute
 error bounds. This includes plain `Vector::dot`, Euclidean and squared norms,
-matrix norms, factorizations, and solves. Some kernels use FMA to reduce rounding
+matrix norms, factorizations, and LU and LDLT solves. Some kernels use FMA to reduce rounding
 steps, but that does not make them exact.
 
 The [validation index](https://github.com/acgetchell/la-stack/blob/main/docs/validation/README.md#arithmetic-contracts-and-evidence)
@@ -260,6 +263,53 @@ and rules it out when `u ≤ a`. The second case includes equality. Otherwise
 the comparison is inconclusive. An exact fallback must reconstruct the same
 expression and threshold from the original inputs. The certificate bounds
 roundoff in this arithmetic tree independently of any caller-chosen tolerance.
+
+### Correctly rounded direct solves
+
+For `1 ≤ D ≤ 5`, replace column `i` of `A` by `b` to obtain `Aᵢ`. If
+`det(A) ≠ 0`, Cramer's rule gives `xᵢ = det(Aᵢ) / det(A)`
+\[[26](../REFERENCES.md#ref-26)\].
+The [solver](../src/solve/direct.rs) computes both determinants on the same
+`2^-5370` grid, which cancels in the ratio. At each order through five,
+every term is a multiple of that grid and has magnitude below `2^5120`.
+The [order-five storage bound](#guarded-order-five-determinants) therefore
+applies even to the smaller minors. Neither determinant has to fit in binary64.
+For example, `A = 2^-220 I₅` has determinant `2^-1100` and right-hand side
+`2^-220 (1,1,1,1,1)ᵀ` gives five exact ones.
+
+**Quotient rounding.** For nonzero magnitudes, use the
+[leading-word enclosure](#exact-to-binary64-conversion) with scaled endpoints
+`q ± 2`. Since `2^61 ≤ q < 2^63`, spacing between binary64 rounding boundaries
+in these scaled units is at least `2^(60−52) = 256`, including across a binade
+change. Subnormal spacing can only increase this lower bound. The four-unit
+interval crosses at most one boundary. Equal rounded endpoints settle the answer.
+Otherwise, for lower neighbor `m × 2^e`, compare the exact numerator magnitude
+with the denominator magnitude times `(2m + 1) × 2^(e−1)`. Equality selects the
+even neighbor. The same rule covers the midpoint above zero and the overflow
+threshold `2^1024 − 2^970`, where a tie overflows \[9-10\].
+An exact zero gives +0. Applying the sign after rounding preserves negative
+underflow. Finite results differ from the stored-input solution by at most
+half the local spacing, including an absolute bound of `2^-1075` below the
+normal range. Ill-conditioning can still amplify perturbations in `A` or `b`.
+
+**Storage.** Each exact magnitude needs at most 10,497 bits. Multiplication
+by `2m + 1 < 2^54` needs at most 10,551 bits, within 165 64-bit words.
+The [comparison](../src/solve/quotient.rs) tracks the exponent separately
+and reads aligned leading blocks without expanding either operand. The solver
+retains one denominator and one numerator at a time. Each sum uses two scratch
+arrays and midpoint comparison needs one scratch array after summation.
+Four 1,320-byte word arrays bound the simultaneous arithmetic payload,
+plus a five-word product, a matrix copy of at most 200 bytes, vectors and scalar
+state. Compiler-generated copies, padding and call frames depend on the build.
+No heap storage or recursion is required.
+
+**Singularity.** For an exactly zero denominator, find the first dependent
+column. Suppose the selected `k` rows have a nonsingular minor on the first
+`k` columns. Append each remaining row in turn and test the bordered minor
+on the first `k+1` columns exactly. A nonzero minor extends the selected rows.
+If none works, every row restricted to that prefix lies in the span of the
+selected rows. Column `k` is then the first missing pivot under row pivoting,
+even if later columns are independent. The empty system has an empty solution.
 
 ### Determinants and certified sign filtering
 
@@ -452,7 +502,7 @@ Matrix::det() accepts if |d| > 2^37 B.
 
 **Direct methods.** Both `const fn` methods use the same estimate. If the
 scale is outside the window or `|d| ≤ B`, they [sum the signed products
-exactly](../src/determinant/det5_replay.rs) before rounding once. Each binary64
+exactly](../src/determinant/replay.rs) before rounding once. Each binary64
 entry is a multiple of `2^-1074` with magnitude below `2^1024`. Each
 five-factor product therefore lies on the `2^-5370` grid with magnitude
 below `2^5120`. At most 120 terms of either sign sum to less than `2^5127`.
@@ -746,8 +796,8 @@ solver. In this section `x` denotes the solution before restoring any
 binary64 scale. The empty system has the unique empty solution.
 
 For D=2, Cramer's rule divides the two column-replacement determinants by
-`det(A_int)` \[12\]. If the right-hand side equals column `j`, the solution is
-the unit vector at `j` once the determinant is known to be nonzero. When it
+`det(A_int)` \[[26](../REFERENCES.md#ref-26)\]. If the right-hand side equals
+column `j`, the solution is the unit vector at `j` once the determinant is known to be nonzero. When it
 vanishes, a zero first column gives missing pivot 0. Otherwise elimination
 has a first pivot and must fail at pivot 1.
 

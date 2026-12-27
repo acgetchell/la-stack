@@ -32,9 +32,10 @@ while keeping the API intentionally small and explicit.
   - [Adaptive determinant filtering (D ≤ 5)](#adaptive-determinant-filtering-d--5)
   - [Certified dot products and affine differences](#certified-dot-products-and-affine-differences)
   - [Compile-time determinants (D ≤ 5)](#compile-time-determinants-d--5)
+  - [Compile-time linear solves (D ≤ 5)](#compile-time-linear-solves-d--5)
   - [Exact arithmetic](#exact-arithmetic-exact-feature)
   - [LDLT determinant](#ldlt-determinant)
-  - [LU solve](#lu-solve)
+  - [Linear solve](#linear-solve)
   - [Outward-rounded interval determinants](#outward-rounded-interval-determinants)
   - [Overflow-safe Euclidean norms](#overflow-safe-euclidean-norms)
   - [Unsigned vector angles](#unsigned-vector-angles)
@@ -44,6 +45,9 @@ while keeping the API intentionally small and explicit.
 - [Documentation Map](#documentation-map)
 - [Examples](#-examples)
 - [Benchmarks](#-benchmarks-vs-nalgebrafaer)
+  - [Table 1. Runtime solves](#table-1-runtime-solves)
+  - [Table 2. Compile-time solves in la-stack](#table-2-compile-time-solves-in-la-stack)
+  - [Runtime benchmark methodology](#runtime-benchmark-methodology)
 - [Contributing](#-contributing)
 - [Citation](#-citation)
 - [References](#-references)
@@ -77,6 +81,9 @@ values and sparse polynomials use heap allocation.
   symmetric positive-definite matrices (solve + det; typed pivot diagnostics)
 - `Lu<const D: usize>` for LU factorization with partial pivoting (solve + det)
 - `Matrix<const D: usize>` for fixed-size square `f64` matrices backed by `[[f64; D]; D]`
+- `Matrix::solve()` for one approximate runtime solve using pivoted LU
+- `Matrix::solve_direct()` for correctly rounded linear solves through D=5
+  at compile time or runtime, with no heap allocation
 - `RationalVector<const D: usize>` and `RationalMatrix<const D: usize>` for
   exact rational inputs behind the optional `"exact"` feature; vector `dot`
   and the checked `rational_dot` slice adapter preserve exact products at any length
@@ -126,41 +133,47 @@ Add this to your `Cargo.toml`:
 la-stack = "0.6.0"
 ```
 
-### Solve a 5×5 system
+### Solve a 5×5 system at compile time
 
-This system has solution `[1, 2, 3, 4, 5]` and requires partial pivoting:
+With default features in v0.6.1 or later, `solve_direct` can solve `Ax = b`
+at compile time. All five solution components here are exactly representable.
+The constant keeps any `LaError` from constructing the inputs or solving the
+system. At runtime, `X?` propagates that error without repeating the solve.
 
 ```rust
 use la_stack::prelude::*;
 
-fn main() -> Result<(), LaError> {
-    // The zero leading entry requires LU pivoting.
-    let a = Matrix::<5>::try_from_rows([
+const X: Result<Option<Vector<5>>, LaError> = {
+    let a = Matrix::try_from_rows([
         [0.0, 2.0, -1.0, 1.0, 3.0],
         [4.0, -1.0, 2.0, 0.0, 1.0],
         [1.0, 3.0, 5.0, -2.0, 0.0],
         [2.0, 0.0, -1.0, 4.0, 1.0],
         [-1.0, 2.0, 0.0, 1.0, 6.0],
-    ])?;
-    let b = Vector::try_new([20.0, 13.0, 14.0, 20.0, 37.0])?;
-    let x = a.lu(DEFAULT_SINGULAR_TOL)?.solve(b)?;
-
-    for (&actual, expected) in x.as_array().iter().zip([1.0, 2.0, 3.0, 4.0, 5.0]) {
-        assert!((actual - expected).abs() <= 1e-12);
+    ]);
+    let b = Vector::try_new([20.0, 13.0, 14.0, 20.0, 37.0]);
+    match (a, b) {
+        (Ok(a), Ok(b)) => a.solve_direct(b),
+        (Err(err), _) | (_, Err(err)) => Err(err),
     }
+};
+
+fn main() -> Result<(), LaError> {
+    assert_eq!(X?.map(Vector::into_array), Some([1.0, 2.0, 3.0, 4.0, 5.0]));
     Ok(())
 }
 ```
 
-The assertion tolerance is suitable for this known example; LU does not
-provide a certified solution error bound.
+At runtime, use `a.solve(b)?` for one right-hand side. The
+[`solve_5x5` example][example-solve] also shows how to reuse LU factors.
 
 ### Feature flags
 
 - `bench`: repository-development gate used only by benchmark targets and
   benchmark-input tests; application crates should not enable it
 - `default`: no runtime dependencies. Includes `DeterminantSign`, certified
-  nonzero determinant signs through D=5, vector error bounds, and
+  nonzero determinant signs and correctly rounded linear solves through D=5,
+  vector error bounds, and
   outward-rounded `Interval` and `IntervalMatrix` arithmetic
 - `exact`: automatic fallback for determinant signs, exact determinants and
   solves over stored `f64` or caller-supplied `BigRational` inputs, rational
@@ -176,7 +189,7 @@ just
 just examples
 ```
 
-Run another 5×5 pivoted solve with a different matrix and right-hand side.
+Run a 5×5 pivoted LU solve with a different matrix and right-hand side.
 
 ```bash
 cargo run --locked --example solve_5x5
@@ -225,14 +238,16 @@ To browse the API for this checkout, run `cargo doc --locked --no-deps --feature
 |---|---|
 | Certified determinant bounds and nonzero signs through D=5 | [`Matrix::det_direct_with_errbound`][api-det-pair], [`DeterminantWithErrorBound`][api-det-bound] |
 | Certified dot and affine-difference estimates | [`ScalarWithErrorBound`][api-scalar-bound] |
+| Correctly rounded solutions through D=5, including in constants | [`Matrix::solve_direct`][api-solve-direct] |
 | Exact rational dot products for fixed vectors or runtime-length slices¹ | [`RationalVector::dot`][api-rational-dot], [`rational_dot`][api-rational-dot-slice] |
-| Exact determinant signs and values, solves, and output conversion¹ | [`Matrix::det_sign_exact`][api-det-exact-sign], [exact arithmetic examples][api-exact] |
+| Exact determinant signs and values, rational solutions and output conversion¹ | [`Matrix::det_sign_exact`][api-det-exact-sign], [`Matrix::solve_exact`][api-solve-exact], [examples][api-exact] |
 | Exact sparse polynomial determinants through order eight¹ | [`polynomial_determinant`][api-polynomial], [`SparsePolynomial`][api-sparse-polynomial], [`PolynomialDeterminantBudget`][api-polynomial-budget] |
-| Floating-point determinants and solves | [`Matrix<D>`][api-matrix], [`Lu<D>`][api-lu], [`Ldlt<D>`][api-ldlt] |
+| Floating-point determinants and reusable factorizations | [`Matrix<D>`][api-matrix], [`Lu<D>`][api-lu], [`Ldlt<D>`][api-ldlt] |
 | Gram matrix construction | [`gram_matrix`][api-gram] |
 | Interval arithmetic, division, and reciprocals | [`Interval`][api-interval], [`Interval::try_div`][api-interval-division], [`Interval::try_recip`][api-interval-reciprocal] |
 | Interval determinant signs | [`IntervalMatrix<D>`][api-interval-matrix] |
 | Interval linear solution enclosures | [`IntervalMatrix::solve`][api-interval-solve] |
+| One runtime solve or repeated solves with reusable LU factors | [`Matrix::solve`][api-solve] or [`Lu::solve`][api-lu-solve] |
 | Provisional rectangular column basis and numerical rank | [`column_basis`][api-column-basis] |
 | Runtime selection of a const-generic matrix dimension | [Dimension dispatch examples][api-dispatch] |
 | Unsigned vector angles in radians | [`VectorAngle::angle`][api-angle], [`Vector::angle`][api-vector-angle] |
@@ -260,6 +275,10 @@ and [interval division and solution enclosures][guide-intervals]. Runnable workf
 [api-vector-angle]: https://docs.rs/la-stack/latest/la_stack/struct.Vector.html#method.angle
 [api-matrix]: https://docs.rs/la-stack/latest/la_stack/struct.Matrix.html
 [api-lu]: https://docs.rs/la-stack/latest/la_stack/struct.Lu.html
+[api-lu-solve]: https://docs.rs/la-stack/latest/la_stack/struct.Lu.html#method.solve
+[api-solve]: https://docs.rs/la-stack/latest/la_stack/struct.Matrix.html#method.solve
+[api-solve-direct]: https://docs.rs/la-stack/latest/la_stack/struct.Matrix.html#method.solve_direct
+[api-solve-exact]: https://docs.rs/la-stack/latest/la_stack/struct.Matrix.html#method.solve_exact
 [api-ldlt]: https://docs.rs/la-stack/latest/la_stack/struct.Ldlt.html
 [api-gram]: https://docs.rs/la-stack/latest/la_stack/fn.gram_matrix.html
 [api-scalar-bound]: https://docs.rs/la-stack/latest/la_stack/struct.ScalarWithErrorBound.html
@@ -317,6 +336,20 @@ expansion and falls back to zero-tolerance LU when the result is uncertain.
 Larger dimensions always use LU. A failed numerical pivot returns `LaError::Singular`.
 [Compile-time example and dimension contracts][guide-compile-time].
 
+### Compile-time linear solves (D ≤ 5)
+
+[`Matrix::solve_direct()`][api-solve-direct] uses Cramer's rule without heap
+allocation or optional dependencies. It keeps the determinants exact and
+rounds each component of the solution for the stored inputs once to the nearest
+`f64`, ties to even. A determinant can overflow or underflow in `f64` while
+the solution remains finite. Input rounding can still affect ill-conditioned systems.
+
+An exactly singular matrix returns `LaError::Singular` with
+`SingularityReason::Exact` and the first missing pivot column. If a component
+rounds to infinity, `LaError::Unrepresentable` reports its index and
+`UnrepresentableReason::NotFinite`. Only D > 5 returns `Ok(None)`.
+[Compile-time examples and error handling][guide-compile-time].
+
 ### Exact arithmetic (`"exact"` feature)
 
 Enable `exact` for automatic sign fallback, exact determinant values, and solves.
@@ -345,7 +378,12 @@ Approximate symmetry is not sufficient, and floating-point success is not an
 exact positive-definiteness certificate.
 [Worked example and typed pivot diagnostics][guide-ldlt].
 
-### LU solve
+### Linear solve
+
+For one right-hand side, `a.solve(b)?` currently uses pivoted LU with zero
+pivot tolerance at every dimension. The result is approximate. A zero
+numerical pivot leaves exact singularity undecided. Through D=5, call
+`a.solve_direct(b)` explicitly for a correctly rounded result or a constant expression.
 
 `Matrix::lu()` uses partial pivoting for general square systems. Save the
 result of `a.lu(DEFAULT_SINGULAR_TOL)?` to reuse the factors for multiple
@@ -481,7 +519,7 @@ for current release planning.
 
 - [API guide][api-guide] — worked examples, API selection, storage, and error contracts.
 - [Architecture](https://github.com/acgetchell/la-stack/blob/main/docs/code_organization.md) — module, feature, file, and documentation ownership.
-- [Benchmarking](https://github.com/acgetchell/la-stack/blob/main/docs/BENCHMARKING.md) — benchmark suites, comparison workflows, and measurement methodology.
+- [Benchmarking][benchmark-suites] — benchmark suites, comparison workflows, and measurement methodology.
 - [Coverage](https://github.com/acgetchell/la-stack/blob/main/docs/MEASURING_COVERAGE.md) — local and CI coverage commands and report locations.
 - [Mathematical basis](https://github.com/acgetchell/la-stack/blob/main/docs/mathematical_basis.md) — algorithms, numerical guarantees, and limitations.
 - [Performance reports](https://github.com/acgetchell/la-stack/blob/main/docs/performance.md) — release timings, confidence intervals, and measurement provenance.
@@ -503,7 +541,7 @@ The `examples/` directory contains small, runnable programs:
 - **[`ldlt_solve_3x3`][example-ldlt-solve]** — solve a 3×3 symmetric positive definite system via LDLT
 - **[`polynomial_determinant`][example-polynomial]** — exact cancellation, leading coefficients, and explicit work limits (requires `exact` feature)
 - **[`rational_input_5x5`][example-rational-input]** — exact solve and rational dot products for a system that becomes singular as f64 (requires `exact`)
-- **[`solve_5x5`][example-solve]** — solve a 5×5 system via LU with partial pivoting
+- **[`solve_5x5`][example-solve]** — solve a 5×5 system with `Matrix::solve` and reuse LU factors
 - **[`vector_angles`][example-vector-angles]** — unsigned angles for fixed vectors and borrowed slices, including extreme magnitudes and subnormal separations
 
 [example-column-basis]: https://github.com/acgetchell/la-stack/blob/main/examples/column_basis.rs
@@ -537,6 +575,8 @@ cargo run --locked --example vector_angles
 ```
 
 ## 📈 Benchmarks (vs nalgebra/faer)
+
+### Table 1. Runtime solves
 
 <!-- BENCHMARKS:BEGIN -->
 
@@ -585,7 +625,34 @@ The complete release benchmark suite contains 1,089 measurements.
 
 <!-- BENCHMARKS:END -->
 
-`lu_solve` factors the matrix and solves for one right-hand side. Lower median times are better.
+Table 1 measures one solve with runtime inputs, including factorization.
+Lower median times are better. In v0.6.1, `Matrix::solve` uses pivoted LU
+at every dimension. In a separate [runtime study][solve-cutoff], pivoted LU
+had a lower median than `solve_direct` on all 12 systems tested at D=2–5.
+The nalgebra and faer benchmarks also use pivoted LU.
+
+If you know both `A` and `b` at compile time, you can skip the runtime solve.
+
+### Table 2. Compile-time solves in la-stack
+
+Through D=5, call `Matrix::solve_direct` in a `const` initializer as in the
+[Quickstart](#-quickstart). The compiler computes the solution. Table 2 shows
+the extra compile time and compares two ways to use the answer at runtime,
+as a precomputed constant or as a literal array.
+
+| D | Solution | Extra compile time | Use `const` result | Use literal array |
+| ---: | --- | ---: | ---: | ---: |
+| 2 | `[1, 2]` | 3.91 ms | 0.636 ns | 0.636 ns |
+| 3 | `[1, 2, 3]` | 7.21 ms | 0.978 ns | 0.973 ns |
+| 4 | `[1, 2, 3, 4]` | 22.6 ms | 1.29 ns | 1.30 ns |
+| 5 | `[1, 2, 3, 4, 5]` | 132 ms | 1.70 ns | 1.70 ns |
+
+Medians on an Apple M4 Max with Rust 1.101.0, using the Quickstart matrix
+and its leading blocks. Extra compile time is measured against the literal
+array with la-stack already built. Runtime measurements include the benchmark
+barrier. [Measurement details and samples](https://github.com/acgetchell/la-stack/blob/main/docs/BENCHMARKING.md#compile-time-solves).
+
+### Runtime benchmark methodology
 
 Timings count only when the implementation preserves the documented
 correctness guarantees and invariants. Performance claims require comparable
@@ -597,7 +664,7 @@ requires complete canonical-dimension coverage and publishes the CSV, SVG,
 README table, and evidence links together. Original plot-provenance sidecars
 remain available as frozen records.
 
-Use the [benchmark guide and suite index](https://github.com/acgetchell/la-stack/blob/main/docs/BENCHMARKING.md#benchmark-suites)
+Use the [benchmark guide and suite index][benchmark-suites]
 to find an operation, check its inputs and methodology, or reproduce a measurement.
 The [full report](https://github.com/acgetchell/la-stack/blob/main/docs/performance.md)
 includes the recorded estimates and confidence intervals.
@@ -608,6 +675,8 @@ for the current revision. Optional paired diagnostics compare matching groups
 under the same toolchain. Historical reports keep their original coverage notes. The benchmark target also provides
 `BigRational` Gaussian references for optional diagnostics; those reference
 timings are excluded from required release acquisition.
+
+[benchmark-suites]: https://github.com/acgetchell/la-stack/blob/main/docs/BENCHMARKING.md#benchmark-suites
 
 The focused `interval` Criterion suite covers conclusive and inconclusive
 relative-coordinate lifted determinant signs at D=4 and the maximum supported
@@ -687,5 +756,6 @@ BSD 3-Clause License. See [LICENSE](https://github.com/acgetchell/la-stack/blob/
 [refs-reductions]: https://github.com/acgetchell/la-stack/blob/main/REFERENCES.md#certified-fixed-vector-reductions
 [semgrep-badge]: https://github.com/acgetchell/la-stack/actions/workflows/semgrep-sarif.yml/badge.svg?branch=main
 [semgrep-workflow]: https://github.com/acgetchell/la-stack/actions/workflows/semgrep-sarif.yml
+[solve-cutoff]: https://github.com/acgetchell/la-stack/blob/main/docs/archive/performance/studies/solve-cutoff.md
 [zizmor-badge]: https://github.com/acgetchell/la-stack/actions/workflows/zizmor.yml/badge.svg?branch=main
 [zizmor-workflow]: https://github.com/acgetchell/la-stack/actions/workflows/zizmor.yml

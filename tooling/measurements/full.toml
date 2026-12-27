@@ -2,14 +2,14 @@
 schema = 6
 outputs = [
     "README.md",
-    "docs/assets/bench/vs_linalg_lu_solve_mean_linear.csv",
-    "docs/assets/bench/vs_linalg_lu_solve_mean_linear.svg",
-    "docs/assets/bench/vs_linalg_lu_solve_mean_log.csv",
-    "docs/assets/bench/vs_linalg_lu_solve_mean_log.svg",
-    "docs/assets/bench/vs_linalg_lu_solve_median_linear.csv",
-    "docs/assets/bench/vs_linalg_lu_solve_median_linear.svg",
-    "docs/assets/bench/vs_linalg_lu_solve_median_log.csv",
-    "docs/assets/bench/vs_linalg_lu_solve_median_log.svg",
+    "docs/assets/bench/vs_linalg_solve_mean_linear.csv",
+    "docs/assets/bench/vs_linalg_solve_mean_linear.svg",
+    "docs/assets/bench/vs_linalg_solve_mean_log.csv",
+    "docs/assets/bench/vs_linalg_solve_mean_log.svg",
+    "docs/assets/bench/vs_linalg_solve_median_linear.csv",
+    "docs/assets/bench/vs_linalg_solve_median_linear.svg",
+    "docs/assets/bench/vs_linalg_solve_median_log.csv",
+    "docs/assets/bench/vs_linalg_solve_median_log.svg",
 ]
 
 [schedule]
@@ -23,7 +23,7 @@ nominal-seconds-per-case = 8
 
 [suites.measurement]
 schema = 4
-minimum-release = "v0.6.0"
+minimum-release = "v0.6.1"
 sources = [ "src/**/*.rs", "Cargo.toml" ]
 harness = [
     "benches/**/*.rs",
@@ -1260,7 +1260,7 @@ nominal-seconds-per-case = 8
 
 [suites.measurement]
 schema = 4
-minimum-release = "v0.6.0"
+minimum-release = "v0.6.1"
 sources = [ "src/**/*.rs", "Cargo.toml" ]
 harness = [
     "benches/**/*.rs",
@@ -2169,13 +2169,13 @@ include = [ "*" ]
 exclude = [ "d*/nalgebra_*", "d*/faer_*" ]
 
 [[suites]]
-name = "lu-solve"
-contract = "la-stack-lu-solve"
+name = "solve"
+contract = "la-stack-solve"
 nominal-seconds-per-case = 8
 
 [suites.measurement]
 schema = 4
-minimum-release = "v0.6.0"
+minimum-release = "v0.6.1"
 sources = [ "src/**/*.rs", "Cargo.toml" ]
 harness = [
     "benches/**/*.rs",
@@ -2226,7 +2226,7 @@ workloads = [ "benches/**/*.rs" ]
 [suites.measurement.context]
 phase-driver = "just"
 phase-driver-version = "1"
-suite = "lu-solve"
+suite = "solve"
 contract-version = "1"
 scope = "public"
 repository = "acgetchell/la-stack"
@@ -2246,7 +2246,7 @@ faer = "Cargo.lock"
 [suites.measurement.phases]
 
 [suites.measurement.phases.baseline]
-command = [ "just", "--justfile", "tooling/performance.just", "--working-directory", ".", "lu-solve" ]
+command = [ "just", "--justfile", "tooling/performance.just", "--working-directory", ".", "solve" ]
 gate = [ "just", "--justfile", "tooling/performance.just", "--working-directory", ".", "gate" ]
 
 [suites.measurement.phases.baseline.environment]
@@ -2263,46 +2263,46 @@ CARGO_BUILD_BUILD_DIR = "target/build/intermediates"
 [suites.measurement.phases.baseline.discovery]
 required = [
     "d16/faer_lu_solve",
-    "d16/la_stack_lu_solve",
+    "d16/la_stack_solve",
     "d16/nalgebra_lu_solve",
     "d2/faer_lu_solve",
-    "d2/la_stack_lu_solve",
+    "d2/la_stack_solve",
     "d2/nalgebra_lu_solve",
     "d3/faer_lu_solve",
-    "d3/la_stack_lu_solve",
+    "d3/la_stack_solve",
     "d3/nalgebra_lu_solve",
     "d32/faer_lu_solve",
-    "d32/la_stack_lu_solve",
+    "d32/la_stack_solve",
     "d32/nalgebra_lu_solve",
     "d4/faer_lu_solve",
-    "d4/la_stack_lu_solve",
+    "d4/la_stack_solve",
     "d4/nalgebra_lu_solve",
     "d5/faer_lu_solve",
-    "d5/la_stack_lu_solve",
+    "d5/la_stack_solve",
     "d5/nalgebra_lu_solve",
     "d64/faer_lu_solve",
-    "d64/la_stack_lu_solve",
+    "d64/la_stack_solve",
     "d64/nalgebra_lu_solve",
     "d8/faer_lu_solve",
-    "d8/la_stack_lu_solve",
+    "d8/la_stack_solve",
     "d8/nalgebra_lu_solve",
 ]
 
 [[suites.measurement.phases.baseline.discovery.suites]]
-name = "lu-solve"
+name = "solve"
 command = [
     "just",
     "--justfile",
     "tooling/performance.just",
     "--working-directory",
     ".",
-    "lu-solve",
+    "solve",
     "list",
 ]
 timeout = 14400
 
 [suites.measurement.phases.current]
-command = [ "just", "--justfile", "tooling/performance.just", "--working-directory", ".", "lu-solve" ]
+command = [ "just", "--justfile", "tooling/performance.just", "--working-directory", ".", "solve" ]
 gate = [ "just", "--justfile", "tooling/performance.just", "--working-directory", ".", "gate" ]
 
 [suites.measurement.phases.current.environment]
@@ -2319,40 +2319,40 @@ CARGO_BUILD_BUILD_DIR = "target/build/intermediates"
 [suites.measurement.phases.current.discovery]
 required = [
     "d16/faer_lu_solve",
-    "d16/la_stack_lu_solve",
+    "d16/la_stack_solve",
     "d16/nalgebra_lu_solve",
     "d2/faer_lu_solve",
-    "d2/la_stack_lu_solve",
+    "d2/la_stack_solve",
     "d2/nalgebra_lu_solve",
     "d3/faer_lu_solve",
-    "d3/la_stack_lu_solve",
+    "d3/la_stack_solve",
     "d3/nalgebra_lu_solve",
     "d32/faer_lu_solve",
-    "d32/la_stack_lu_solve",
+    "d32/la_stack_solve",
     "d32/nalgebra_lu_solve",
     "d4/faer_lu_solve",
-    "d4/la_stack_lu_solve",
+    "d4/la_stack_solve",
     "d4/nalgebra_lu_solve",
     "d5/faer_lu_solve",
-    "d5/la_stack_lu_solve",
+    "d5/la_stack_solve",
     "d5/nalgebra_lu_solve",
     "d64/faer_lu_solve",
-    "d64/la_stack_lu_solve",
+    "d64/la_stack_solve",
     "d64/nalgebra_lu_solve",
     "d8/faer_lu_solve",
-    "d8/la_stack_lu_solve",
+    "d8/la_stack_solve",
     "d8/nalgebra_lu_solve",
 ]
 
 [[suites.measurement.phases.current.discovery.suites]]
-name = "lu-solve"
+name = "solve"
 command = [
     "just",
     "--justfile",
     "tooling/performance.just",
     "--working-directory",
     ".",
-    "lu-solve",
+    "solve",
     "list",
 ]
 timeout = 14400
@@ -2378,28 +2378,28 @@ name = "nalgebra"
 phase = "current"
 
 [suites.measurement.series.rows]
-"d2/la_stack_lu_solve" = "d2/nalgebra_lu_solve"
-"d3/la_stack_lu_solve" = "d3/nalgebra_lu_solve"
-"d4/la_stack_lu_solve" = "d4/nalgebra_lu_solve"
-"d5/la_stack_lu_solve" = "d5/nalgebra_lu_solve"
-"d8/la_stack_lu_solve" = "d8/nalgebra_lu_solve"
-"d16/la_stack_lu_solve" = "d16/nalgebra_lu_solve"
-"d32/la_stack_lu_solve" = "d32/nalgebra_lu_solve"
-"d64/la_stack_lu_solve" = "d64/nalgebra_lu_solve"
+"d2/la_stack_solve" = "d2/nalgebra_lu_solve"
+"d3/la_stack_solve" = "d3/nalgebra_lu_solve"
+"d4/la_stack_solve" = "d4/nalgebra_lu_solve"
+"d5/la_stack_solve" = "d5/nalgebra_lu_solve"
+"d8/la_stack_solve" = "d8/nalgebra_lu_solve"
+"d16/la_stack_solve" = "d16/nalgebra_lu_solve"
+"d32/la_stack_solve" = "d32/nalgebra_lu_solve"
+"d64/la_stack_solve" = "d64/nalgebra_lu_solve"
 
 [[suites.measurement.series]]
 name = "faer"
 phase = "current"
 
 [suites.measurement.series.rows]
-"d2/la_stack_lu_solve" = "d2/faer_lu_solve"
-"d3/la_stack_lu_solve" = "d3/faer_lu_solve"
-"d4/la_stack_lu_solve" = "d4/faer_lu_solve"
-"d5/la_stack_lu_solve" = "d5/faer_lu_solve"
-"d8/la_stack_lu_solve" = "d8/faer_lu_solve"
-"d16/la_stack_lu_solve" = "d16/faer_lu_solve"
-"d32/la_stack_lu_solve" = "d32/faer_lu_solve"
-"d64/la_stack_lu_solve" = "d64/faer_lu_solve"
+"d2/la_stack_solve" = "d2/faer_lu_solve"
+"d3/la_stack_solve" = "d3/faer_lu_solve"
+"d4/la_stack_solve" = "d4/faer_lu_solve"
+"d5/la_stack_solve" = "d5/faer_lu_solve"
+"d8/la_stack_solve" = "d8/faer_lu_solve"
+"d16/la_stack_solve" = "d16/faer_lu_solve"
+"d32/la_stack_solve" = "d32/faer_lu_solve"
+"d64/la_stack_solve" = "d64/faer_lu_solve"
 
 [[suites]]
 name = "column-basis"
@@ -2408,7 +2408,7 @@ nominal-seconds-per-case = 8
 
 [suites.measurement]
 schema = 4
-minimum-release = "v0.6.0"
+minimum-release = "v0.6.1"
 sources = [ "src/**/*.rs", "Cargo.toml" ]
 harness = [
     "benches/**/*.rs",
@@ -2675,7 +2675,7 @@ nominal-seconds-per-case = 8
 
 [suites.measurement]
 schema = 4
-minimum-release = "v0.6.0"
+minimum-release = "v0.6.1"
 sources = [ "src/**/*.rs", "Cargo.toml" ]
 harness = [
     "benches/**/*.rs",
@@ -2902,7 +2902,7 @@ nominal-seconds-per-case = 8
 
 [suites.measurement]
 schema = 4
-minimum-release = "v0.6.0"
+minimum-release = "v0.6.1"
 sources = [ "src/**/*.rs", "Cargo.toml" ]
 harness = [
     "benches/**/*.rs",
@@ -3057,7 +3057,7 @@ nominal-seconds-per-case = 8
 
 [suites.measurement]
 schema = 4
-minimum-release = "v0.6.0"
+minimum-release = "v0.6.1"
 sources = [ "src/**/*.rs", "Cargo.toml" ]
 harness = [
     "benches/**/*.rs",

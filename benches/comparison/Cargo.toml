@@ -15,14 +15,16 @@ la-stack = { path = "../.." }
 nalgebra = { version = "0.35.0", default-features = false, features = [ "std" ] }
 
 [features]
-bench = [  ]
+bench = [ "peers" ]
 exact = [ "la-stack/exact" ]
+# The original eight metrics can still compile against v0.6.0.
+peers = [  ]
 
 [[bench]]
 name = "vs_linalg"
 path = "../vs_linalg.rs"
 harness = false
-required-features = [ "bench" ]
+required-features = [ "peers" ]
 
 [lints]
 workspace = true

@@ -527,6 +527,11 @@ macro_rules! gen_solve_exact_mixed_exponent_residual_proptests {
                         .solve_exact(b)
                         .expect("strict diagonal dominance guarantees invertibility");
 
+                    let bits = |v: Vector<$d>| v.into_array().map(f64::to_bits);
+                    prop_assert_eq!(
+                        a.solve_direct(b).map(|v| v.map(bits)),
+                        x.to_rounded_f64().map(|v| Some(bits(v))),
+                    );
                     let ax = big_rational_matvec::<$d>(&rows, x.as_array());
                     for i in 0..$d {
                         let b_rat = BigRational::from_f64(b_arr[i])

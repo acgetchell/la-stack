@@ -431,8 +431,9 @@ use the following command. A snapshot alone cannot establish a speedup or regres
 just bench
 ```
 
-Use the optional release comparison only when the latest release is v0.6.0
-or newer and supports the same harness.
+Use the full comparison when the latest release is v0.6.1 or newer and
+supports the same harness. For v0.6.0, use `just performance-local-non-exact`
+to compare the eight peer metrics.
 
 ```bash
 just performance-local

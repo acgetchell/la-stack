@@ -266,17 +266,19 @@ both phase definitions in the plan and checks current discovery against
 `benchmark-series.workloads`. All seven native gates and the full inventory of
 1,077 la-stack and 16 LU peer cases remain required. Every case retains 100
 samples, mean and median estimates, 95% intervals and nanosecond units.
-The README and both retained and scratch LU plots use current observations
-from `benchmark-series/public.toml` with versioned peer labels.
+The README and the retained and scratch plots use the same 24 observations
+from the `solve` suite in `benchmark-series/public.toml`. At each dimension,
+`la_stack_solve` measures `Matrix::solve` once alongside the two peer LU solves.
 The README has no trial selector, previous-tag reference or historical ratios.
 Hosted release jobs reuse the accepted local acquisition.
 
-Both paired diagnostics require compatible APIs and revisions at v0.6.0 or
-later. The full diagnostic also requires direct D=5 determinant support
-on both revisions, introduced in v0.6.1. Each measures the same cases on
-both revisions. The full diagnostic
-produces a local report for one sequential trial. The non-exact diagnostic
-covers 192 cases per revision and plots current peers for eight metrics.
+Each paired diagnostic measures the same cases on both revisions.
+The full diagnostic requires v0.6.1 or later on both sides for `Matrix::solve`
+and direct D=5 determinant support. It produces a local report for one sequential trial.
+The non-exact diagnostic supports v0.6.0 and covers 192 cases per revision.
+It plots current peers for eight metrics.
+It uses the original `la_stack_lu_solve` on both sides for compatibility
+with v0.6.0. No release acquisition measures both one-shot solve IDs.
 The shared reporter prints the resolved suite inventory and nominal budget
 before measurement. `performance-release` records elapsed seconds and failure
 status under ignored scratch outputs. The

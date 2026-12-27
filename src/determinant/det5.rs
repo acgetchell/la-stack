@@ -4,7 +4,7 @@
 //! [rounding analysis](https://github.com/acgetchell/la-stack/blob/main/docs/mathematical_basis.md#guarded-order-five-determinants)
 //! covers the FMA order below, subnormal intermediates and rounding of the bound.
 
-use super::{DeterminantWithErrorBound, det5_replay::rounded_det5};
+use super::{DeterminantWithErrorBound, replay::rounded_det5};
 use crate::{ArithmeticOperation, LaError, Matrix};
 
 const MAX_SCALE: f64 = f64::from_bits((1023 + 192) << 52);

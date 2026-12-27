@@ -17,6 +17,7 @@ Use the [suite index](#benchmark-suites) to find timings for an operation or
   - [Create The Release Performance Report](#create-the-release-performance-report)
 - [Output Locations](#output-locations)
 - [`vs_linalg` Methodology](#vs_linalg-methodology)
+  - [Compile-time solves](#compile-time-solves)
 - [Exact-Arithmetic Notes](#exact-arithmetic-notes)
 - [Release Notes](#release-notes)
   - [Starting an approved benchmark series](#starting-an-approved-benchmark-series)
@@ -27,7 +28,7 @@ Use the [suite index](#benchmark-suites) to find timings for an operation or
 
 The v0.6.0 release starts the [public benchmark series](../benchmark-series/public.toml).
 Measure the current implementation once, including nalgebra and faer in the
-same LU suite. Earlier releases have incompatible APIs. Their archived
+same linear solve suite. Earlier releases have incompatible APIs. Their archived
 measurements stay available under their original policies.
 
 During [release preparation](RELEASING.md#110-acquire-release-benchmarks),
@@ -110,7 +111,7 @@ retains its original inventory of 1,089 measurements.
 | --- | ---: | --- |
 | [Core, default features](performance.md#core-default) | 540 | Floating-point matrix and vector operations, filters and public API costs |
 | [Core, exact feature](performance.md#core-exact) | 379 | Exact determinants, solves, rational inputs and conversions |
-| [LU factorization and solve](performance.md#lu-solve) | 24 | One right-hand side at eight dimensions for each of three libraries |
+| [Linear solve](performance.md) | 24 | One call to la-stack's `Matrix::solve` and one pivoted LU solve per peer at eight dimensions |
 | [Column basis](performance.md#column-basis) | 55 | Column selection and rank |
 | [Interval solve](performance.md#interval-solve) | 35 | Division, certification and fallback |
 | [Sparse polynomials](performance.md#polynomial) | 6 | Construction and exact determinants |
@@ -127,9 +128,10 @@ for diagnostics.
 
 The seven suites measure **1,093 current cases**. They cover 638
 default-feature and 439 exact-feature la-stack cases, plus 16 peer cases.
-At D=2, 3, 4, 5, 8, 16, 32 and 64, the `lu-solve` suite measures factorization
-and one solve for la-stack, nalgebra and faer on the same host. Each release
-report and README show absolute timings with 95% confidence intervals.
+At D=2, 3, 4, 5, 8, 16, 32 and 64, the `solve` suite measures
+`la_stack_solve`, `nalgebra_lu_solve` and `faer_lu_solve` on the same system
+with one right-hand side. The release report and README use the same 24
+measurements and show absolute timings with 95% confidence intervals.
 
 The public series uses `history-policy = "current-only"`. RRT checks published
 history in version order and records the preceding series tag and commit when
@@ -148,9 +150,11 @@ contains the independent required case catalog; native `--list` discovery
 retains the observed inventory and rejects missing required cases.
 The installed engine rejects duplicate semantic IDs and incomplete raw samples.
 
-Both paired diagnostics require compatible revisions at v0.6.0 or later.
-The full harness also requires the D=5 direct determinant APIs introduced
-in v0.6.1 on both revisions. Setup rejects a missing result before timing.
+The full paired diagnostic requires v0.6.1 or later on both sides for
+the D=5 direct determinant APIs and `Matrix::solve`. The eight-metric
+diagnostic supports v0.6.0 and runs `vs_linalg_inputs` with the comparison package's `peers`
+feature on both revisions. The full and release gates also run
+`exact_bench_config`, which requires D=5 determinant bounds.
 The diagnostics use the same source patterns, commands and correctness checks on each
 revision. Native gates verify that debug and release builds exclude README
 before timing. Only rustdoc includes it. Finalize all source and harness
@@ -192,8 +196,9 @@ outside timing.
 Broad peer operations, Gaussian and hand-written reference timings, determinant
 implementation diagnostics and exponent-spread studies remain opt-in. Use
 `bench-vs-linalg`, `bench-exact`, or the non-exact diagnostic workflow explicitly.
-Routine release acquisition excludes them. The README retains its existing
-eight-dimension LU graph; no additional performance page or graph is produced.
+Routine release acquisition excludes them. The README shows the one-shot
+solve comparison across eight dimensions. The optional non-exact diagnostic
+retains the explicit LU comparison.
 
 The [archived workload review](archive/development/benchmark-workload-review.md) maps required,
 optional and excluded measurements to caller costs, numerical regimes and
@@ -447,8 +452,8 @@ The shared engine discovers complete native inventories on both sources, checks
 independent required scientific IDs, and runs both correctness gates before any
 timing. The full gate covers `vs_linalg_inputs`, `exact_bench_config`,
 `column_basis`, `rational_dot`, `interval_solve` (including its rational oracle),
-and `polynomial_bench_inputs`. The non-exact diagnostic runs `vs_linalg_inputs`
-and `exact_bench_config`. Each diagnostic measures identical cases on both
+and `polynomial_bench_inputs`. The non-exact diagnostic runs only
+`vs_linalg_inputs`. Each diagnostic measures identical cases on both
 revisions, including nalgebra and faer. Peer plots use the current revision
 for all three libraries. Both sets of samples remain available in the evidence.
 
@@ -543,8 +548,11 @@ If the preparation record is missing or invalid, publication stops with guidance
 Restore the original owner-held preparation or supply the reviewed assertions.
 Both paths reuse the promoted report without repeating measurements.
 
-The canonical README view is LU solve, median, logarithmic time axis, declared
-in `tooling/performance-readme.toml`. It selects archived evidence and checks
+The canonical README view in `tooling/performance-readme.toml` selects
+24 medians for `la_stack_solve`, `nalgebra_lu_solve` and `faer_lu_solve` from
+one run. It writes `vs_linalg_solve_median_log.csv` and the corresponding SVG
+under `docs/assets/bench/`, preserving the archived LU plots. Missing
+dispatcher measurements stop publication. The publisher checks
 release eligibility, current source/harness membership and hashes, package and
 report release references, and existing-tag artifact identity. The current
 release may be prospective; tag-pinned links become available when its reviewed
@@ -559,13 +567,13 @@ a confidence legend and the measured library versions.
 For plot/CSV-only output, select a named view and input source:
 
 ```bash
-just plot-vs-linalg "$CURRENT_TAG" "$CURRENT_COMMIT" lu_solve-mean-log retained
-just plot-vs-linalg "$CURRENT_TAG" "$CURRENT_COMMIT" lu_solve-median-linear scratch
+just plot-vs-linalg "$CURRENT_TAG" "$CURRENT_COMMIT" solve-mean-log retained
+just plot-vs-linalg "$CURRENT_TAG" "$CURRENT_COMMIT" solve-median-linear scratch
 just plot-vs-linalg "$CURRENT_TAG" "$CURRENT_COMMIT" "$PREVIOUS_TAG" "$PREVIOUS_COMMIT" lu_solve-median-log non-exact
 ```
 
 View names combine a metric, `mean` or `median`, and `linear` or `log`.
-Release scratch and retained evidence support the four `lu_solve` views.
+Release scratch and retained evidence support the four `solve` views.
 The optional non-exact diagnostic supports 32 views: `det_from_lu`,
 `det_via_lu`, `dot`, `inf_norm`, `lu`, `lu_solve`, `norm2_sq` and
 `solve_from_lu`, declared under `tooling/plots/non-exact/`. Scratch views consume
@@ -669,7 +677,8 @@ adapter code computes the agreed mathematical kernel inside the timed closure:
 
 | Metric family | la-stack implementation | nalgebra implementation | faer implementation |
 |---------------|-------------------------|-------------------------|---------------------|
-| LU factorization and solve rows | Native `Lu` APIs | Native `LU` APIs | Native partial-pivoting LU APIs |
+| One-shot linear solve | `Matrix::solve` | `lu().solve()` | `partial_piv_lu().solve()` |
+| Explicit LU factorization and solve rows | Native `Lu` APIs | Native `LU` APIs | Native partial-pivoting LU APIs |
 | LDLT/Cholesky factorization and solve rows | Native `Ldlt` APIs | Native `Cholesky` APIs | Native LDLT APIs |
 | `det_via_lu`, `det_from_lu` | Native `Lu::det` | Native `LU::determinant` | Harness adapter: product of the U diagonal and permutation sign |
 | `det_from_ldlt` / `det_from_cholesky` | Native `Ldlt::det` | Native `Cholesky::determinant` | Harness adapter: product of the D diagonal |
@@ -681,9 +690,20 @@ adapter code computes the agreed mathematical kernel inside the timed closure:
 Native faer dot products use the `faer_dot_native` benchmark ID. Historical
 `faer_dot` samples measured a repository-owned scalar fused multiply-add loop;
 report readers never substitute those samples for the native operation. A saved
-baseline without `faer_dot_native` has no native faer dot context. The README
-chart and table compare LU factorization plus one solve; the detailed release
-report also includes dot products and other kernels.
+baseline without `faer_dot_native` has no native faer dot context.
+
+For v0.6.1, README Table 1 compares la-stack's public `Matrix::solve`
+with pivoted LU in nalgebra and faer. All three include factorization and
+one solve. The dispatcher uses zero-tolerance LU at every dimension. Its
+median runtime was lower than `solve_direct` on all 12 systems in the
+[D=2–5 cutoff study](archive/performance/studies/solve-cutoff.md).
+[Table 2](#compile-time-solves) measures a different workload
+where the compiler knows both inputs.
+
+The optional eight-metric diagnostic uses `la_stack_lu_solve` with
+`DEFAULT_SINGULAR_TOL` on both revisions so it can compare releases that
+predate `Matrix::solve`. Each `d{D}` group registers one la-stack benchmark
+for the complete solve. Keep the two benchmark IDs distinct when reading saved results.
 
 The `norm2`, `norm2_sq`, and `inf_norm` benchmark IDs, including scenario suffixes, are
 retained for continuity with saved baselines. The current public methods are
@@ -716,13 +736,13 @@ All three crates receive equivalent deterministic inputs for a given dimension:
   generator
 - each benchmark uses `black_box` around inputs and outputs to keep the
   measured operation visible to the optimizer
-- the `lu_solve` factor-plus-solve comparison uses direct Criterion
+- the one-shot solve comparison uses direct Criterion
   `bencher.iter` measurement; batching overhead is large enough at D=2 to
   distort both the absolute timing and cross-crate ratio
 - precomputed-factor benchmarks pass the factor itself through `black_box`
   before each solve or determinant query, preventing invariant captured factors
   from being hoisted out of the measured closure
-- `lu_solve` receives owned fixed-size `black_box` inputs inside the measured
+- the one-shot solve receives owned fixed-size `black_box` inputs inside the measured
   closure, applying the same complete-operation protocol to la-stack and
   nalgebra
 - borrowed operations receive references through `black_box`; in particular,
@@ -773,11 +793,27 @@ Run both diagnostic families across all eight dimensions with:
 just bench-vs-linalg '^lu_solve_'
 ```
 
+To check the runtime cutoff, compare the explicit direct method, pivoted LU
+with zero tolerance and the public dispatcher in a single binary.
+
+```bash
+cargo bench --locked -p la-stack-comparison --features bench,exact --bench vs_linalg -- \
+  '^solve_cutoff_' --noplot --warm-up-time 1 --measurement-time 2 --sample-size 100
+```
+
+The diagnostic covers all three input families at D=2–5. Before timing it
+checks direct results bitwise against the rounded rational solution and checks
+LU and dispatcher results against reference solutions and scaled residuals.
+The `exact` feature supplies the reference outside the measured closures.
+Reuse of factors remains a separate measurement. Retain LU unless a direct
+advantage holds consistently across the input families.
+
 The main comparable metrics are:
 
 - `det_via_lu` — factor the matrix and compute determinant from the LU factor
 - `lu` — LU factorization only
-- `lu_solve` — factor the matrix and solve one right-hand side
+- `solve` — solve one right-hand side through the public API, including any factorization
+- `lu_solve` — explicitly factor and solve in the optional eight-metric diagnostic
 - `solve_from_lu` — solve one right-hand side using a precomputed LU factor
 - `det_from_lu` — compute determinant using a precomputed LU factor
 - `dot` — vector dot product
@@ -803,7 +839,67 @@ README dimensions. It links the regression tests and current benchmark command.
 Optional saved-baseline reports compare local la-stack measurements against
 saved samples and can show saved peer timings as context. They do not satisfy
 release acquisition. README plots and comparison tables consume the complete
-release plan's LU suite, using current-phase nalgebra/faer observations.
+release plan's `solve` suite, using current-phase nalgebra/faer observations.
+
+### Compile-time solves
+
+README Table 2 measures a fixed system known to the compiler. The
+[fixture](../benches/comparison/known_system.rs) uses the leading D×D block
+of the Quickstart matrix for D=2–5. Multiplying by `[1, …, D]` gives an
+exact integer right-hand side. The input tests check the stored equations
+and solution bits, including a rational reference with `exact` enabled.
+Run the following commands separately on an idle machine.
+
+```bash
+cargo test --locked -p la-stack-comparison --features bench,exact --test vs_linalg_inputs
+cargo bench --locked -p la-stack-comparison --features bench --bench vs_linalg -- \
+  '^const_solve_d[2-5]/' --noplot --save-baseline const382
+```
+
+**Runtime use.** Criterion passes the complete array through `black_box` in
+both `la_stack_const_solve` and `literal_solution`. These rows measure the
+cost of making the values available to a caller, including the benchmark
+barrier. A compiler can eliminate this work in other contexts. Three more
+rows time la-stack, nalgebra and faer solving the same equations from opaque
+runtime inputs. Each includes factorization. All five results are checked
+against the known solution before timing. The separate `const_solve_d*`
+groups stay outside the release measurements and chart.
+
+**Compilation.** Build la-stack once with default features. The following
+command assumes Cargo's default target directory.
+
+```bash
+cargo build --locked --release --lib
+cargo run --locked -p la-stack-comparison --example compile_solve -- \
+  "$(rustup which rustc)" target/release/libla_stack.rlib
+```
+
+The [driver](../benches/comparison/examples/compile_solve.rs) runs fresh
+compiler processes against the same [consumer](../benches/comparison/compile_probe.rs).
+Both variants construct the same inputs, check the result bits and emit
+an optimized object. One evaluates `solve_direct` and the other uses the
+literal answer. Wall time includes compiler startup and object generation.
+It excludes the library build and linking. After one warm-up per variant,
+the driver records 40 pairs per dimension, alternating execution order.
+Subtract `literal_ns` from `solve_ns` within each pair, then take the median.
+The difference estimates the extra cost of one constant in this consumer.
+
+**Table 2 evidence.** The [recorded samples and build identities](archive/performance/studies/const-solve.measurements.json)
+come from an Apple M4 Max running macOS 27.3.1 and Rust 1.101.0 on
+December 26, 2026. Each Criterion row uses 100 samples and a 95% confidence
+interval for its median. The compiler pairs give the following median
+differences in milliseconds. Brackets show the 14th and 27th ordered
+differences out of 40, a descriptive measure of uncertainty.
+
+- D=2 — 3.91 [3.53, 4.59]
+- D=3 — 7.21 [6.02, 8.18]
+- D=4 — 22.64 [22.02, 23.16]
+- D=5 — 131.73 [131.27, 132.70]
+
+The literal build excludes the solver constant with `#[cfg]`. An earlier
+control used `if cfg!(...)` and evaluated the solver in both builds. Those
+compiler measurements were discarded. The separate runtime executable had
+the same SHA-256 digest before and after the change.
 
 ## Exact-Arithmetic Notes
 
@@ -971,9 +1067,11 @@ Choose a stable, descriptive ID for the series and use `benchmark-series/<id>.to
 Keep versions out of filenames, suite names, contract labels and Criterion IDs.
 Record the benchmark revision once in `tooling/performance-policy.toml` under
 `release.benchmark-version`. Each suite records its own `contract-version` in
-the measurement context. RRT checks the series ID, first release, workload IDs
-and contract labels across tags. Changing revision metadata alone cannot start
-a new series. Choose a new ID for incompatible workloads.
+the measurement context. RRT checks the series ID and first release across tags.
+Paired history requires matching workload IDs and contract labels.
+The current-only policy records each tag's contract and permits the inventory
+to evolve. For example, v0.6.1 replaces `lu-solve` with `solve` while preserving
+the v0.6.0 results under their original IDs.
 
 Use schema 5 for the first participating tag, retain every native scientific gate,
 and declare the complete per-suite case IDs in `benchmark-series.workloads`.

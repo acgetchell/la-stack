@@ -25,9 +25,11 @@ require explicit crate-root imports. There is no `src/main.rs`.
 Declare multi-file modules inline in [`src/lib.rs`](../src/lib.rs) and group
 their implementations by responsibility. For example, `src/matrix.rs` owns
 finite storage, while `src/determinant/` implements determinant methods on
-`Matrix` and supplies the diagonal product shared by LU and LDLT. The
-`determinant`, `exact`, and `rational` modules are private. Their public types,
-traits, and functions remain available at the crate root.
+`Matrix` and supplies the diagonal product shared by LU and LDLT.
+The direct solver in `src/solve/` uses exact determinant sums to round each
+solution component once. The `determinant`, `exact`, `rational`, and `solve`
+modules are private. Their public types, traits, and functions remain
+available at the crate root.
 
 | Module | Owns |
 |--------|------|
@@ -35,8 +37,8 @@ traits, and functions remain available at the crate root.
 | [`src/column_basis.rs`](../src/column_basis.rs) | `column_basis` and `ColumnBasis<R, C>`, provisional rectangular column selection with explicit absolute tolerance |
 | [`src/determinant/certificate.rs`](../src/determinant/certificate.rs) | `DeterminantSign`, `DeterminantWithErrorBound`, and the certified nonzero sign test |
 | [`src/determinant/det5.rs`](../src/determinant/det5.rs) | 5×5 shared-minor expansion, absolute error bound, and guards for direct evaluation, sign filtering, and LU dispatch |
-| [`src/determinant/det5_replay.rs`](../src/determinant/det5_replay.rs) | Stack-based exact summation and final rounding of the 5×5 determinant when direct evaluation is uncertain |
 | [`src/determinant/direct.rs`](../src/determinant/direct.rs) | `Matrix` determinant methods, closed forms and bounds through 4×4, 5×5 dispatch, adaptive sign filtering, and LU fallback |
+| [`src/determinant/replay.rs`](../src/determinant/replay.rs) | Fixed-size signed Leibniz sums for order-five determinant fallback, Cramer solves and singularity checks |
 | [`src/determinant/scaled_product.rs`](../src/determinant/scaled_product.rs) | Diagonal products for triangular matrices and factorizations, and the exact product shared with 5×5 replay |
 | [`src/error.rs`](../src/error.rs) | `LaError` and typed singularity, non-finite, positive-semidefinite, tolerance, factorization, arithmetic-operation, and exact-conversion categories |
 | [`src/exact/bareiss.rs`](../src/exact/bareiss.rs) | Fraction-free elimination for determinants and augmented systems |
@@ -58,6 +60,8 @@ traits, and functions remain available at the crate root.
 | [`src/rational/matrix.rs`](../src/rational/matrix.rs) | `RationalMatrix<D>`, denominator clearing, determinants, and triangular and general solves |
 | [`src/rational/vector.rs`](../src/rational/vector.rs) | `RationalVector<D>`, exact dot products, and the checked `rational_dot` slice adapter |
 | [`src/rounding.rs`](../src/rounding.rs) | Shared binary64 rounding primitives for certificates, exact products and sums |
+| [`src/solve/direct.rs`](../src/solve/direct.rs) | One-shot runtime `Matrix::solve`, compile-time `Matrix::solve_direct` and first missing exact pivot |
+| [`src/solve/quotient.rs`](../src/solve/quotient.rs) | Nearest-even rounding of a ratio of exact determinant sums |
 | [`src/tolerance.rs`](../src/tolerance.rs) | Validated singular-tolerance policy |
 | [`src/vector.rs`](../src/vector.rs) | `Vector<D>`, finite storage, reductions, norms, and certified scalar results |
 
@@ -106,11 +110,14 @@ The [Cargo manifest](../Cargo.toml) owns feature and dependency declarations.
   dependency for test and example targets even when `bench` is disabled.
   Nalgebra and faer belong only to the unpublished
   `la-stack-comparison` package under `benches/comparison`, so exact benchmark
-  builds do not compile either peer library.
+  builds do not compile either peer library. Its `bench` feature includes
+  `peers`, which can run the original peer metrics alone on earlier revisions.
 
 ## Tests and examples
 
 - Rust unit tests live in inline `#[cfg(test)]` modules alongside their implementations under `src/`.
+- `tests/direct_solve.rs` checks const solves, runtime dispatch, allocation counts,
+  exact singularity and rounding boundaries against analytical and rational references.
 - `tests/interval_solve.rs` owns D=1–6 solution and consumer-equation enclosures,
   typed fallback regressions, allocation evidence, and benchmark fixture gates.
   `tests/common/interval_solve_oracle.rs` owns its independent rational
@@ -229,6 +236,12 @@ owns the `vs_linalg` target at `benches/vs_linalg.rs` and its input test. Select
 it with `just bench-vs-linalg` or Cargo's `-p la-stack-comparison`. Both packages
 inherit the root workspace lints and share the lockfile and target directory.
 
+`benches/comparison/known_system.rs` supplies the Quickstart matrix and its
+leading blocks to the `const_solve_d*` diagnostics and input tests.
+`benches/comparison/examples/compile_solve.rs` runs paired compilations of
+`benches/comparison/compile_probe.rs` against a prebuilt library. These
+measurements stay separate from the release chart.
+
 The [Benchmarking guide](BENCHMARKING.md) owns benchmark commands, methodology,
 baselines, output locations, and report promotion. The [Tooling guide](../tooling/README.md)
 owns the performance declaration inventory, consumer-test scope, and recipe ownership.
@@ -337,7 +350,7 @@ release guide owns the implemented operational procedure.
 `benchmark-series/public.toml` and owns the current report and immutable history.
 `tooling/performance-readme.toml` declares the canonical README view, formatter,
 freshness checks and tagged evidence links. Static named configurations under
-`tooling/plots/{retained,scratch}/` use that public series for LU solve with
+`tooling/plots/{retained,scratch}/` use that public series for `Matrix::solve` with
 mean/median and linear/log choices. `tooling/plots/non-exact/` retains eight diagnostic metrics.
 All views require explicit input ownership.
 
@@ -431,6 +444,10 @@ The [exact determinant row scaling study](archive/performance/studies/exact-row-
 owns the row-local scaling comparison, exponent-spread diagnostics, and workload tradeoffs.
 The [exact solve normalization study](archive/performance/studies/exact-solve-normalization.md)
 owns the shared-denominator back-substitution comparison and diagonal controls.
+The [solve dispatch study](archive/performance/studies/solve-cutoff.md) records the
+runtime comparison of direct solves, pivoted LU and `Matrix::solve` for #382.
+The [compile-time solve measurements](archive/performance/studies/const-solve.measurements.json)
+record the separate compiler and runtime samples for README Table 2.
 The [algebraic floating-point study](archive/performance/studies/algebraic-float.md)
 owns the #250 numerical/performance experiment and its raw evidence.
 

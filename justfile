@@ -459,7 +459,7 @@ plot-vs-linalg current_tag current_revision *args: python-sync
         echo "Expected [baseline_tag baseline_revision] [view [input]]." >&2
         exit 2
     fi
-    view=${1:-lu_solve-median-linear}
+    view=${1:-solve-median-linear}
     input=${2:-retained}
     {{ _managed_rrt }} performance publish "tooling/plots/$input/$view.toml" --artifacts-only "${sources[@]}"
 
