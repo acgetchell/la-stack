@@ -13,6 +13,12 @@
       "report_renderer": 3
     },
     {
+      "current": "v0.6.1",
+      "current_series": "public",
+      "id": "47ba78802936e372e3153f53926b8828855196d39a02400fd9a81ace5dd9a4e5",
+      "report_renderer": 4
+    },
+    {
       "baseline": "v0.5.1",
       "current": "v0.5.2",
       "id": "5af2e5bf8a3aa22f12f45efad18280cebd2b4be31a0612901374306d4a7eb652",

@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="656" viewBox="0 0 960 656" role="img" aria-labelledby="title description" data-run-id="47ba78802936e372e3153f53926b8828855196d39a02400fd9a81ace5dd9a4e5">
+<title id="title">Linear solve — median time vs dimension</title>
+<desc id="description">Run 47ba78802936e372e3153f53926b8828855196d39a02400fd9a81ace5dd9a4e5. median timing (ns). Recorded marginal timing intervals; no ratio interval or significance claim. la-stack v0.6.1: current phase, v0.6.1 working-tree snapshot based on commit c2e8f6d5879824a9c0458b3fb1ec4b777722375d; measured source SHA-256 f3782bd4454627304d19ca9464298807a5a08efd79714152a9c4742ffb249671. nalgebra 0.35.0: current phase, packaged commit and crate archive SHA-256 unavailable. faer 0.24.4: current phase, packaged commit and crate archive SHA-256 unavailable.</desc>
+<rect width="960" height="656" fill="#ffffff"/>
+<g font-family="sans-serif" font-size="13" fill="#222222">
+<text x="80" y="28">Linear solve — median time vs dimension</text>
+<path d="M 80 60 V 420 H 900" stroke="#222222" fill="none"/>
+<text x="490" y="475" text-anchor="middle">Dimension D (linear)</text>
+<text transform="translate(18 240) rotate(-90)" text-anchor="middle">Time (ns, log)</text>
+<text x="80.000000" y="444" text-anchor="middle">2</text>
+<text x="93.225806" y="444" text-anchor="middle">3</text>
+<text x="106.451613" y="444" text-anchor="middle">4</text>
+<text x="119.677419" y="444" text-anchor="middle">5</text>
+<text x="159.354839" y="444" text-anchor="middle">8</text>
+<text x="265.161290" y="444" text-anchor="middle">16</text>
+<text x="476.774194" y="444" text-anchor="middle">32</text>
+<text x="900.000000" y="444" text-anchor="middle">64</text>
+<path d="M 80 420.000000 H 900" stroke="#dddddd"/>
+<text x="72" y="420.000000" text-anchor="end">2.1738</text>
+<path d="M 80 60.000000 H 900" stroke="#dddddd"/>
+<text x="72" y="60.000000" text-anchor="end">17125.5</text>
+<g stroke="#267394" fill="#267394" stroke-dasharray="2 2" data-series="solve/la-stack current">
+<path d="M 80.000000 420.000000 V 419.564252 M 76.000000 420.000000 H 84.000000 M 76.000000 419.564252 H 84.000000" stroke-dasharray="none"/>
+<circle cx="80.000000" cy="419.872140" r="4" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>la-stack v0.6.1, 2, x=2: 2.18073 ns [2.1738, 2.19753] (0.95 confidence); current phase, v0.6.1 working-tree snapshot based on commit c2e8f6d5879824a9c0458b3fb1ec4b777722375d; measured source SHA-256 f3782bd4454627304d19ca9464298807a5a08efd79714152a9c4742ffb249671</title></circle>
+<path d="M 80.000000 419.872140 L 93.225806 346.780514" fill="none"/>
+<path d="M 93.225806 346.824808 V 346.705654 M 89.225806 346.824808 H 97.225806 M 89.225806 346.705654 H 97.225806" stroke-dasharray="none"/>
+<circle cx="93.225806" cy="346.780514" r="4" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>la-stack v0.6.1, 3, x=3: 13.4804 ns [13.4655, 13.5056] (0.95 confidence); current phase, v0.6.1 working-tree snapshot based on commit c2e8f6d5879824a9c0458b3fb1ec4b777722375d; measured source SHA-256 f3782bd4454627304d19ca9464298807a5a08efd79714152a9c4742ffb249671</title></circle>
+<path d="M 93.225806 346.780514 L 106.451613 330.943039" fill="none"/>
+<path d="M 106.451613 331.004773 V 330.900511 M 102.451613 331.004773 H 110.451613 M 102.451613 330.900511 H 110.451613" stroke-dasharray="none"/>
+<circle cx="106.451613" cy="330.943039" r="4" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>la-stack v0.6.1, 4, x=4: 20.0041 ns [19.9733, 20.0253] (0.95 confidence); current phase, v0.6.1 working-tree snapshot based on commit c2e8f6d5879824a9c0458b3fb1ec4b777722375d; measured source SHA-256 f3782bd4454627304d19ca9464298807a5a08efd79714152a9c4742ffb249671</title></circle>
+<path d="M 106.451613 330.943039 L 119.677419 294.679567" fill="none"/>
+<path d="M 119.677419 294.785508 V 294.469649 M 115.677419 294.785508 H 123.677419 M 115.677419 294.469649 H 123.677419" stroke-dasharray="none"/>
+<circle cx="119.677419" cy="294.679567" r="4" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>la-stack v0.6.1, 5, x=5: 49.387 ns [49.2568, 49.646] (0.95 confidence); current phase, v0.6.1 working-tree snapshot based on commit c2e8f6d5879824a9c0458b3fb1ec4b777722375d; measured source SHA-256 f3782bd4454627304d19ca9464298807a5a08efd79714152a9c4742ffb249671</title></circle>
+<path d="M 119.677419 294.679567 L 159.354839 258.570414" fill="none"/>
+<path d="M 159.354839 258.691557 V 258.444490 M 155.354839 258.691557 H 163.354839 M 155.354839 258.444490 H 163.354839" stroke-dasharray="none"/>
+<circle cx="159.354839" cy="258.570414" r="4" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>la-stack v0.6.1, 8, x=8: 121.461 ns [121.095, 121.843] (0.95 confidence); current phase, v0.6.1 working-tree snapshot based on commit c2e8f6d5879824a9c0458b3fb1ec4b777722375d; measured source SHA-256 f3782bd4454627304d19ca9464298807a5a08efd79714152a9c4742ffb249671</title></circle>
+<path d="M 159.354839 258.570414 L 265.161290 194.806516" fill="none"/>
+<path d="M 265.161290 194.859925 V 194.739926 M 261.161290 194.859925 H 269.161290 M 261.161290 194.739926 H 269.161290" stroke-dasharray="none"/>
+<circle cx="265.161290" cy="194.806516" r="4" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>la-stack v0.6.1, 16, x=16: 595.085 ns [594.293, 596.073] (0.95 confidence); current phase, v0.6.1 working-tree snapshot based on commit c2e8f6d5879824a9c0458b3fb1ec4b777722375d; measured source SHA-256 f3782bd4454627304d19ca9464298807a5a08efd79714152a9c4742ffb249671</title></circle>
+<path d="M 265.161290 194.806516 L 476.774194 134.627036" fill="none"/>
+<path d="M 476.774194 134.785896 V 134.397855 M 472.774194 134.785896 H 480.774194 M 472.774194 134.397855 H 480.774194" stroke-dasharray="none"/>
+<circle cx="476.774194" cy="134.627036" r="4" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>la-stack v0.6.1, 32, x=32: 2666.4 ns [2655.87, 2681.67] (0.95 confidence); current phase, v0.6.1 working-tree snapshot based on commit c2e8f6d5879824a9c0458b3fb1ec4b777722375d; measured source SHA-256 f3782bd4454627304d19ca9464298807a5a08efd79714152a9c4742ffb249671</title></circle>
+<path d="M 476.774194 134.627036 L 900.000000 60.078187" fill="none"/>
+<path d="M 900.000000 60.249637 V 60.000000 M 896.000000 60.249637 H 904.000000 M 896.000000 60.000000 H 904.000000" stroke-dasharray="none"/>
+<circle cx="900.000000" cy="60.078187" r="4" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>la-stack v0.6.1, 64, x=64: 17092.2 ns [17019.3, 17125.5] (0.95 confidence); current phase, v0.6.1 working-tree snapshot based on commit c2e8f6d5879824a9c0458b3fb1ec4b777722375d; measured source SHA-256 f3782bd4454627304d19ca9464298807a5a08efd79714152a9c4742ffb249671</title></circle>
+<path d="M 55 500 H 72" fill="none"/>
+<text x="80" y="505" stroke="none">la-stack v0.6.1 — current phase, v0.6.1 working tree based on c2e8f6d58798</text>
+<text x="80" y="522" stroke="none">8 selected; 0 unavailable rows</text>
+</g>
+<g stroke="#9c4420" fill="#9c4420" stroke-dasharray="3 2" data-series="solve/nalgebra">
+<path d="M 80.000000 390.647942 V 390.555505 M 76.000000 390.647942 H 84.000000 M 76.000000 390.555505 H 84.000000" stroke-dasharray="none"/>
+<circle cx="80.000000" cy="390.636428" r="5" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>nalgebra 0.35.0, 2, x=2: 4.5189 ns [4.5176, 4.52802] (0.95 confidence); current phase, packaged commit and crate archive SHA-256 unavailable</title></circle>
+<path d="M 80.000000 390.636428 L 93.225806 311.997458" fill="none"/>
+<path d="M 93.225806 312.169635 V 311.830839 M 89.225806 312.169635 H 97.225806 M 89.225806 311.830839 H 97.225806" stroke-dasharray="none"/>
+<circle cx="93.225806" cy="311.997458" r="5" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>nalgebra 0.35.0, 3, x=3: 32.0755 ns [31.9382, 32.209] (0.95 confidence); current phase, packaged commit and crate archive SHA-256 unavailable</title></circle>
+<path d="M 93.225806 311.997458 L 106.451613 293.531245" fill="none"/>
+<path d="M 106.451613 293.620211 V 293.441767 M 102.451613 293.620211 H 110.451613 M 102.451613 293.441767 H 110.451613" stroke-dasharray="none"/>
+<circle cx="106.451613" cy="293.531245" r="5" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>nalgebra 0.35.0, 4, x=4: 50.8208 ns [50.7082, 50.9342] (0.95 confidence); current phase, packaged commit and crate archive SHA-256 unavailable</title></circle>
+<path d="M 106.451613 293.531245 L 119.677419 279.317427" fill="none"/>
+<path d="M 119.677419 279.407631 V 279.217608 M 115.677419 279.407631 H 123.677419 M 115.677419 279.217608 H 123.677419" stroke-dasharray="none"/>
+<circle cx="119.677419" cy="279.317427" r="5" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>nalgebra 0.35.0, 5, x=5: 72.4241 ns [72.2615, 72.6045] (0.95 confidence); current phase, packaged commit and crate archive SHA-256 unavailable</title></circle>
+<path d="M 119.677419 279.317427 L 159.354839 246.518279" fill="none"/>
+<path d="M 159.354839 246.534258 V 246.420323 M 155.354839 246.534258 H 163.354839 M 155.354839 246.420323 H 163.354839" stroke-dasharray="none"/>
+<circle cx="159.354839" cy="246.518279" r="5" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>nalgebra 0.35.0, 8, x=8: 164.014 ns [163.949, 164.415] (0.95 confidence); current phase, packaged commit and crate archive SHA-256 unavailable</title></circle>
+<path d="M 159.354839 246.518279 L 265.161290 196.560678" fill="none"/>
+<path d="M 265.161290 196.585204 V 196.509156 M 261.161290 196.585204 H 269.161290 M 261.161290 196.509156 H 269.161290" stroke-dasharray="none"/>
+<circle cx="265.161290" cy="196.560678" r="5" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>nalgebra 0.35.0, 16, x=16: 569.63 ns [569.282, 570.362] (0.95 confidence); current phase, packaged commit and crate archive SHA-256 unavailable</title></circle>
+<path d="M 265.161290 196.560678 L 476.774194 136.790336" fill="none"/>
+<path d="M 476.774194 136.862414 V 136.725854 M 472.774194 136.862414 H 480.774194 M 472.774194 136.725854 H 480.774194" stroke-dasharray="none"/>
+<circle cx="476.774194" cy="136.790336" r="5" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>nalgebra 0.35.0, 32, x=32: 2526.45 ns [2521.92, 2530.52] (0.95 confidence); current phase, packaged commit and crate archive SHA-256 unavailable</title></circle>
+<path d="M 476.774194 136.790336 L 900.000000 68.959463" fill="none"/>
+<path d="M 900.000000 69.126381 V 68.746031 M 896.000000 69.126381 H 904.000000 M 896.000000 68.746031 H 904.000000" stroke-dasharray="none"/>
+<circle cx="900.000000" cy="68.959463" r="5" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>nalgebra 0.35.0, 64, x=64: 13698.5 ns [13641.6, 13771.5] (0.95 confidence); current phase, packaged commit and crate archive SHA-256 unavailable</title></circle>
+<path d="M 55 542 H 72" fill="none"/>
+<text x="80" y="547" stroke="none">nalgebra 0.35.0 — current phase, dependency version only</text>
+<text x="80" y="564" stroke="none">8 selected; 0 unavailable rows</text>
+</g>
+<g stroke="#527a28" fill="#527a28" stroke-dasharray="4 2" data-series="solve/faer">
+<path d="M 80.000000 254.203391 V 253.730844 M 76.000000 254.203391 H 84.000000 M 76.000000 253.730844 H 84.000000" stroke-dasharray="none"/>
+<circle cx="80.000000" cy="253.871821" r="6" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>faer 0.24.4, 2, x=2: 136.55 ns [135.426, 137.03] (0.95 confidence); current phase, packaged commit and crate archive SHA-256 unavailable</title></circle>
+<path d="M 80.000000 253.871821 L 93.225806 248.616697" fill="none"/>
+<path d="M 93.225806 248.754663 V 248.441978 M 89.225806 248.754663 H 97.225806 M 89.225806 248.441978 H 97.225806" stroke-dasharray="none"/>
+<circle cx="93.225806" cy="248.616697" r="6" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>faer 0.24.4, 3, x=3: 155.657 ns [155.123, 156.337] (0.95 confidence); current phase, packaged commit and crate archive SHA-256 unavailable</title></circle>
+<path d="M 93.225806 248.616697 L 106.451613 242.319537" fill="none"/>
+<path d="M 106.451613 242.435503 V 242.111507 M 102.451613 242.435503 H 110.451613 M 102.451613 242.111507 H 110.451613" stroke-dasharray="none"/>
+<circle cx="106.451613" cy="242.319537" r="6" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>faer 0.24.4, 4, x=4: 182.107 ns [181.581, 183.053] (0.95 confidence); current phase, packaged commit and crate archive SHA-256 unavailable</title></circle>
+<path d="M 106.451613 242.319537 L 119.677419 229.840868" fill="none"/>
+<path d="M 119.677419 229.912420 V 229.744607 M 115.677419 229.912420 H 123.677419 M 115.677419 229.744607 H 123.677419" stroke-dasharray="none"/>
+<circle cx="119.677419" cy="229.840868" r="6" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>faer 0.24.4, 5, x=5: 248.535 ns [248.092, 249.132] (0.95 confidence); current phase, packaged commit and crate archive SHA-256 unavailable</title></circle>
+<path d="M 119.677419 229.840868 L 159.354839 216.968418" fill="none"/>
+<path d="M 159.354839 217.145302 V 216.769813 M 155.354839 217.145302 H 163.354839 M 155.354839 216.769813 H 163.354839" stroke-dasharray="none"/>
+<circle cx="159.354839" cy="216.968418" r="6" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>faer 0.24.4, 8, x=8: 342.54 ns [341.034, 344.24] (0.95 confidence); current phase, packaged commit and crate archive SHA-256 unavailable</title></circle>
+<path d="M 159.354839 216.968418 L 265.161290 178.111817" fill="none"/>
+<path d="M 265.161290 178.157479 V 178.019327 M 261.161290 178.157479 H 269.161290 M 261.161290 178.019327 H 269.161290" stroke-dasharray="none"/>
+<circle cx="265.161290" cy="178.111817" r="6" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>faer 0.24.4, 16, x=16: 902.137 ns [901.111, 904.218] (0.95 confidence); current phase, packaged commit and crate archive SHA-256 unavailable</title></circle>
+<path d="M 265.161290 178.111817 L 476.774194 129.517714" fill="none"/>
+<path d="M 476.774194 129.559520 V 129.459376 M 472.774194 129.559520 H 480.774194 M 472.774194 129.459376 H 480.774194" stroke-dasharray="none"/>
+<circle cx="476.774194" cy="129.517714" r="6" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>faer 0.24.4, 32, x=32: 3028.49 ns [3025.33, 3032.89] (0.95 confidence); current phase, packaged commit and crate archive SHA-256 unavailable</title></circle>
+<path d="M 476.774194 129.517714 L 900.000000 71.413737" fill="none"/>
+<path d="M 900.000000 71.476378 V 71.347997 M 896.000000 71.476378 H 904.000000 M 896.000000 71.347997 H 904.000000" stroke-dasharray="none"/>
+<circle cx="900.000000" cy="71.413737" r="6" fill="none" stroke-width="1.5" stroke-dasharray="none"><title>faer 0.24.4, 64, x=64: 12885.7 ns [12865.6, 12906.8] (0.95 confidence); current phase, packaged commit and crate archive SHA-256 unavailable</title></circle>
+<path d="M 55 584 H 72" fill="none"/>
+<text x="80" y="589" stroke="none">faer 0.24.4 — current phase, dependency version only</text>
+<text x="80" y="606" stroke="none">8 selected; 0 unavailable rows</text>
+</g>
+<text x="80" y="628">Statistic: median; recorded marginal timing intervals; no significance test.</text>
+<text x="80" y="645" font-size="11">Run: 47ba78802936e372e3153f53926b8828855196d39a02400fd9a81ace5dd9a4e5</text>
+</g>
+</svg>

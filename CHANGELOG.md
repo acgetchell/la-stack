@@ -5,6 +5,91 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-27
+
+### ⚠️ Breaking Changes
+
+- The direct determinant APIs no longer return Ok(None) for D=5. They return a finite result or a typed overflow error. The size cutoff moves to D=6.
+  Matrix::det() can differ from the previous LU evaluation in the low bits at D=5.
+
+### Merged Pull Requests
+
+- Add correctly rounded compile-time linear solves through D=5 [#388](https://github.com/acgetchell/la-stack/pull/388)
+- Support 5×5 direct determinants and expose slice norm factors [#384](https://github.com/acgetchell/la-stack/pull/384)
+- Bump actions-rust-lang/setup-rust-toolchain [#381](https://github.com/acgetchell/la-stack/pull/381)
+- Adopt RRT 0.3.8 and optimize exact arithmetic on Rust 1.101 [#380](https://github.com/acgetchell/la-stack/pull/380)
+
+### Added
+
+- [**breaking**] Support 5×5 direct determinants and expose slice norm factors [#384](https://github.com/acgetchell/la-stack/pull/384)
+  [`7896e56`](https://github.com/acgetchell/la-stack/commit/7896e56eab5f56dc6ce7f534f4ab2e92a7b8b2d7)
+  Closes [#375](https://github.com/acgetchell/la-stack/issues/375), [#377](https://github.com/acgetchell/la-stack/issues/377),
+  [#379](https://github.com/acgetchell/la-stack/issues/379), [#383](https://github.com/acgetchell/la-stack/issues/383).
+
+#### feat!: support 5×5 direct determinants and expose slice norm factors
+
+- Extend const determinant evaluation and certified sign filtering through D=5. Replay uncertain direct results exactly and keep pivoted LU as the runtime
+  fallback.
+- Speed up dense 3×3 determinants and share determinant products with LU and LDLT.
+- Expose scale and scaled norm for borrowed coordinates without forming the full length.
+- Document v0.6.x migration and release recovery, and track direct 5×5 benchmarks.
+
+---
+
+- Add correctly rounded compile-time linear solves through D=5 [#388](https://github.com/acgetchell/la-stack/pull/388)
+  [`c2e8f6d`](https://github.com/acgetchell/la-stack/commit/c2e8f6d5879824a9c0458b3fb1ec4b777722375d)
+  Closes [#382](https://github.com/acgetchell/la-stack/issues/382).
+
+  - Add Matrix::solve_direct with exact determinant ratios and one rounding per component, including typed singularity and overflow errors.
+  - Add Matrix::solve for runtime systems and retain pivoted LU at every measured dimension.
+  - Document the 5×5 const example, timing study and release benchmark selection. Preserve the v0.6.0 peer diagnostic.
+  - Verify numerical boundaries, zero allocations, release compatibility and benchmark history.
+
+  Validation passed with just review, just security, just ci and just check.
+
+### Dependencies
+
+- Bump actions-rust-lang/setup-rust-toolchain [#381](https://github.com/acgetchell/la-stack/pull/381)
+  [`4218fd5`](https://github.com/acgetchell/la-stack/commit/4218fd51a7ba708431a001ea09db6e509f97a0d9)
+
+  Bumps the github-actions group with 1 update: [actions-rust-lang/setup-rust-toolchain](https://github.com/actions-rust-lang/setup-rust-toolchain).
+
+  Updates `actions-rust-lang/setup-rust-toolchain` from 2.0.1 to 2.0.2
+
+  - [Release notes](https://github.com/actions-rust-lang/setup-rust-toolchain/releases)
+  - [Changelog](https://github.com/actions-rust-lang/setup-rust-toolchain/blob/main/CHANGELOG.md)
+  - [Commits](https://github.com/actions-rust-lang/setup-rust-toolchain/compare/a188e68d0fd2bd36ad51dccb2b07ba6e75105f30...3f76200202540b8520e0c156f4476e06c333d410)
+
+### Performance
+
+- Adopt RRT 0.3.8 and optimize exact arithmetic on Rust 1.101 [#380](https://github.com/acgetchell/la-stack/pull/380)
+  [`85a890d`](https://github.com/acgetchell/la-stack/commit/85a890d264d83e7a9bd9fe675bde28cbd52b7d3e)
+
+#### perf: adopt RRT 0.3.8 and optimize exact arithmetic on Rust 1.101
+
+- Align Rust and development tooling with research-repo-tools 0.3.8.
+
+- Keep current-release measurements separate from paired diagnostics.
+
+- Share exact reduction and verified integer solves across input domains.
+
+- Organize exact and rational modules by responsibility.
+
+- Preserve library coverage under path trimming and extend boundary tests.
+
+  Validation passed with just review, just security, just ci, just check,
+  just test-slow and just coverage-ci.
+
+#### docs: clarify exact solver dispatch and the Bareiss fallback
+
+- Distinguish triangular substitution and two-equation solves from the general integer solver.
+
+- Describe verified modular reconstruction for wide coefficients and Bareiss elimination for the fallback.
+
+- Align the binary64 decomposition reference with the shared solver.
+
+  Validation passed with just review, just security, just ci and just check.
+
 ## [0.6.0] - 2026-12-13
 
 ### ⚠️ Breaking Changes
@@ -297,4 +382,5 @@ Older releases are archived by minor series:
 - [0.2.x](docs/archives/changelog/0.2.md)
 - [0.1.x](docs/archives/changelog/0.1.md)
 
+[0.6.1]: https://github.com/acgetchell/la-stack/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/acgetchell/la-stack/compare/v0.5.4...v0.6.0
