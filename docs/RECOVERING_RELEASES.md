@@ -5,6 +5,10 @@ Use the same step number as in [Releasing](RELEASING.md). Restore the original c
 Keep the checkpoint, evidence, tag and draft. Run `just release-status` to locate the commit’s records.
 Check GitHub and crates.io before repeating an uncertain write.
 
+Use the workflow links in step 2 to find the original run by event, tag or branch, and commit.
+If a recovery command needs a run ID, use the number after `/actions/runs/` in that run's URL.
+An attempt number identifies a retry within the same run. Stop if the original run is ambiguous.
+
 The default acquisition is in `../release-handoffs/acgetchell/la-stack/$TAG/acquisition/`.
 For a custom location, restore the original absolute path in `RRT_RELEASE_ACQUISITION`.
 
@@ -134,11 +138,28 @@ After a correction or interruption, rerun `just test-slow`. Once it passes, [acq
 
 [Return to 1.3](RELEASING.md#13-acquire-and-back-up-benchmarks)
 
+#### Prepare for a new acquisition
+
+Check which candidate produced the files in `target/bench-reports/public/` and the external acquisition directory.
+If the inputs still match, [resume the run or recover the completed measurements](#resume-benchmarks-or-report-promotion).
+If you cannot identify the run, leave the files in place until you can verify their origin.
+
+For a different release or changed inputs, preserve the previous acquisition and verify its
+[backup](RELEASING.md#13-acquire-and-back-up-benchmarks), including the raw samples and checkpoint.
+If `target/bench-reports/public/` exists, move it intact to separate storage outside the checkout.
+If the acquisition directory already exists, set `RRT_RELEASE_ACQUISITION` to an absolute path outside the checkout that does not yet exist.
+Changing that path alone leaves the old scratch files in place. [Start the new run](RELEASING.md#110-acquire-release-benchmarks).
+
 <a id="recover-the-benchmark-acquisition"></a>
 
 #### Resume benchmarks or report promotion
 
-If measurement stopped with the original checkpoint intact, resume it from the same checkout.
+If measurement stopped, check the original acquisition directory before resuming.
+For a legacy acquisition containing only preparation and a checkpoint reference, preserve both and verify them against the original checkout.
+Set `RRT_RELEASE_ACQUISITION` to a fresh, unused absolute path outside the checkout. Keep that path for later steps.
+For an ordinary interrupted run, keep the original acquisition path.
+
+Resume from the same checkout with the original checkpoint intact.
 
 ```bash
 just performance-resume
@@ -151,11 +172,9 @@ If measurement finished, check which records survived before repeating any work.
 - **Raw payload and envelope ready.** Run `just performance-capture --promote` to retain both and finish the report. Omit `--promote` to capture only.
 - **Missing scratch files.** Restore the original `run.json`, `evidence.json` and `preparation.json` to the payload, manifest and preparation paths
   in `tooling/performance-release.toml`. Compare existing files before restoring.
-- **Legacy acquisition with only preparation and a checkpoint reference.** Preserve both and verify them against the original checkout.
-  Set `RRT_RELEASE_ACQUISITION` to a fresh absolute directory before resuming that checkpoint. Keep that path for later steps.
 
 Retain the original run, envelope, policy, publication receipt and both SHA-256 assertions.
-Changed workload or source inputs require a [new acquisition](BENCHMARKING.md#release-acquisition-policy).
+Changed workload or source inputs require a [new acquisition](#prepare-for-a-new-acquisition).
 
 #### Resume the README update
 
@@ -233,8 +252,8 @@ Require `just review`, `just security` and `just ci` to pass before [pushing](RE
 - **Only declared generated outputs changed.** [Regenerate them](#resume-benchmarks-or-report-promotion) from the original checkout and records.
   Review and commit the corrections, then [repeat preflight](RELEASING.md#113-verify-the-benchmark-evidence).
 - **Source, harness or another measured input changed.** Preserve the original checkout and acquisition.
-  [Restart preparation](RELEASING.md#step-1-prepare-the-release-pr) with the corrections and a fresh external `RRT_RELEASE_ACQUISITION`.
-  Acquire new evidence for the corrected inputs.
+  [Restart preparation](RELEASING.md#step-1-prepare-the-release-pr) with the corrections.
+  At step 1.3, [prepare fresh scratch storage and a new acquisition directory](#prepare-for-a-new-acquisition).
 
 #### Recover the release commit checks
 
@@ -318,12 +337,8 @@ Keep the redacted history and working-tree reports with the SHA.
 
 #### Recover signed CI evidence
 
-Set `MERGE_SHA` to the full merge commit SHA shown on the release PR. Inspect the original main-push run and its exact attempt.
-
-```bash
-gh run list --workflow ci.yml --event push --branch main --commit "$MERGE_SHA" \
-  --json databaseId,attempt,status,conclusion,url
-```
+In [CI](https://github.com/acgetchell/la-stack/actions/workflows/ci.yml), open the push to `main` for the merge commit shown on the release PR.
+Inspect the original run and its exact attempt.
 
 Restore missing local receipts with `just release-dependency-builds`. Let any pending run finish.
 Only a complete push-to-`main` attempt qualifies. GitHub retains the signed Cargo artifact for 30 days.
@@ -377,23 +392,20 @@ Hold for reconciliation if the lookup fails or the identities differ.
 
 #### Recover draft preparation
 
-Set `MERGE_SHA` to the full reviewed merge SHA. Locate the original tag-push run by its workflow, tag and commit.
-
-```bash
-gh run list --workflow prepare-release.yml --event push --branch "$TAG" --commit "$MERGE_SHA" \
-  --json databaseId,attempt,status,conclusion,url
-```
+In [Prepare GitHub release](https://github.com/acgetchell/la-stack/actions/workflows/prepare-release.yml),
+open attempt 1 of the original tag push for the reviewed merge commit. Use its run ID for `WRITER_RUN_ID` if writer recovery is needed.
 
 The `prepare` job retries downloads of the same authenticated artifact on attempt one.
 If setup fails before the writer starts, keep the tag, run ID, runtime and handoff artifact IDs, digests and logs.
 Check attempt one and the repository audit history for any writer or draft. Hold creation for manual reconciliation.
 
 For a failed writer, preserve its original handoff, journal and target. After an uncertain write,
-[identify the existing draft][draft-recovery] by its exact release ID.
+[identify the existing draft][draft-recovery] by its exact release ID. Use that ID for `ORIGINAL_RELEASE_ID`.
 
 - If the original tag-push attempt succeeded and its receipt verifies, [stage the assets](RELEASING.md#28-stage-the-crate-and-benchmark-archive).
 - If the original writer lost the creation response, independently confirm the original draft ID and retain the original successful verification,
-  handoff and writer journal. Run `just release-stage --recover-draft "$WRITER_RUN_ID" "$ORIGINAL_RELEASE_ID"`, then `just release-benchmarks "$TAG"`.
+  handoff and writer journal. Run `just release-stage --recover-draft "$WRITER_RUN_ID" "$ORIGINAL_RELEASE_ID"`,
+  then [verify the staged benchmarks](RELEASING.md#29-verify-the-staged-benchmarks).
   After benchmark verification, pass the same `--recover-draft` arguments to `release-review` and `release-publish`.
   Hold staging if the original provider records or draft identity cannot be verified.
 
@@ -415,25 +427,26 @@ Once the inventory matches, [verify the staged benchmarks](RELEASING.md#29-verif
 
 #### Recover the benchmark dispatch
 
-For an interrupted benchmark dispatch, reopen the original run with `just release-benchmarks "$TAG"`.
-If the response was lost, identify the original attempt-one run and set `BENCHMARK_RUN_ID` to its ID.
-Use `just release-benchmarks "$TAG" --recover-run "$BENCHMARK_RUN_ID"` to match its retained input record to the local journal.
+Use `just release-status` to locate the commit directory. Check it for the request journal `benchmark-dispatch.json`
+and receipt `benchmark-dispatch.run.json`. **If both are missing, `just release-benchmarks "$TAG"` can start a second run.**
 
-If `fetch` or `confirm-draft` failed solely because GitHub read retries were exhausted, use the run ID from that receipt.
+- **Journal missing.** Stop and restore the original journal from backup. If unavailable, keep the draft unpublished
+  and reconcile the transfer with the original GitHub run. A backup made before tagging predates the dispatch.
+- **Journal and receipt present.** Open the saved run link or use `just release-benchmarks "$TAG"` to reopen it.
+- **Journal present, receipt missing.** Find the unique attempt-one run for the tag and commit in
+  [Release Benchmarks](https://github.com/acgetchell/la-stack/actions/workflows/release-benchmarks.yml).
+  If there is no unique match, stop. Otherwise set `BENCHMARK_RUN_ID` to its ID and run
+  `just release-benchmarks "$TAG" --recover-run "$BENCHMARK_RUN_ID"` to verify the original inputs and restore the receipt.
+
+If `fetch` or `confirm-draft` failed solely because GitHub read retries were exhausted, set `BENCHMARK_RUN_ID` to the run ID in the receipt.
 
 ```bash
 just release-benchmarks "$TAG" --resume-fetch "$BENCHMARK_RUN_ID"
 ```
 
 RRT checks the original transfer and every failed attempt before requesting a full rerun of the same workflow run.
-Set `BENCHMARK_ATTEMPT` to the attempt in RRT's confirmation or inspection URL. GitHub can still show the previous failed attempt under the same run ID.
-
-```bash
-gh run view "$BENCHMARK_RUN_ID" --attempt "$BENCHMARK_ATTEMPT" --json headBranch,headSha,attempt,status,conclusion,jobs
-```
-
-If the requested attempt is still pending or not yet visible, wait and repeat only the status query.
-Continue only when that attempt reports `completed` and `success`.
+Open the attempt in RRT's confirmation or inspection URL. GitHub can still show the previous failed attempt under the same run ID.
+Wait for `verify` and `confirm-draft` to succeed on the requested attempt.
 Avoid manual reruns and new dispatches. If proof is missing, the outcome is uncertain or another gate failed, keep the draft unpublished
 and reconcile the original run, transfer and receipt.
 After the original transfer verifies, [inspect the captured draft](RELEASING.md#210-inspect-the-draft).
@@ -477,7 +490,7 @@ gh api "repos/{owner}/{repo}/releases/$RELEASE_ID" \
 - If the original release is immutable and matches the reviewed inventory, inspect the
   [published-event verifier](RELEASING.md#213-verify-the-published-github-release).
   If attempt one failed or its receipt is missing, preserve the event run ID, logs, release ID, asset inventory and frozen
-  acceptance. For a setup failure or failed receipt upload, use the [original event recovery procedure](#recover-the-published-event-receipt).
+  acceptance. [Check the original event and receipt](#recover-the-published-event-receipt) before proceeding.
   After successful verification, [confirm the publisher registration](RELEASING.md#214-confirm-trusted-publishing) before dispatching.
   If a dispatch already exists,
   [inspect that dispatch](#recover-cratesio-publication) to resume from its current state.
@@ -485,7 +498,17 @@ gh api "repos/{owner}/{repo}/releases/$RELEASE_ID" \
 
 #### Recover the published-event receipt
 
-Inspect attempt one before reproducing the crate. The run must have completed with conclusion `failure` in one of two ways.
+Open [Verify published GitHub release](https://github.com/acgetchell/la-stack/actions/workflows/verify-release.yml)
+for the original tag, release ID and merge SHA.
+Wait for attempt 1 to finish. Do not rerun the workflow or republish the release.
+
+**Attempt 1 succeeded.** Check **Artifacts** on the run page for `published-release-<run-id>-1`.
+If GitHub is still updating, wait for the receipt to appear. Once exactly one run and one matching receipt are visible,
+[return to step 2.6](RELEASING.md#26-request-registry-publication) to confirm Trusted Publishing and request the upload.
+If either is missing or ambiguous, or RRT still cannot select them, hold the upload. Save the run links, release ID,
+logs and available artifact details with the handoff for maintainer review. A successful run is ineligible for `release-recover-event`.
+
+**Attempt 1 failed.** Reproduce the crate only if the run concluded with `failure` in one of two ways.
 
 - Setup failed before **Verify published release**. Both verification and **Retain published release receipt** were skipped and no receipt artifact exists.
 - **Verify published release** succeeded and only **Retain published release receipt** failed.
@@ -519,12 +542,8 @@ If the receipt, accepted native evidence or immutable asset identities differ, h
 #### Recover crates.io publication
 
 For missing publication or event evidence, [check the original GitHub release and receipt in step 2.5](RELEASING.md#25-review-and-publish-on-github).
-Look for an existing request for the reviewed tag and commit before dispatching again.
-
-```bash
-gh run list --workflow publish-crates.yml --event workflow_dispatch --branch "$TAG" --commit "$MERGE_SHA" \
-  --json databaseId,attempt,status,conclusion,url
-```
+In [Publish to crates.io](https://github.com/acgetchell/la-stack/actions/workflows/publish-crates.yml),
+look for an existing dispatch for the reviewed tag and commit before requesting another.
 
 Check the result against the local request journal. An empty list alone cannot rule out a pending dispatch.
 
@@ -560,11 +579,8 @@ Once registration and the environment match, [dispatch the workflow](RELEASING.m
 
 [Return to 2.7](RELEASING.md#27-approve-and-watch-the-upload)
 
-If the run ID is missing, [recover the original request](#recover-cratesio-publication). Otherwise inspect the latest attempt.
-
-```bash
-gh run view "$REGISTRY_RUN_ID" --json headBranch,headSha,attempt,status,conclusion,jobs
-```
+If the run link is missing, [recover the original request](#recover-cratesio-publication).
+Open the latest attempt of the original run on GitHub. Confirm the tag, merge commit and jobs before acting.
 
 - **Pending approval.** Run `just release-upload "$TAG"` to reopen the original deployment, then
   [approve the verified attempt](RELEASING.md#216-approve-the-cratesio-deployment).
@@ -572,9 +588,10 @@ gh run view "$REGISTRY_RUN_ID" --json headBranch,headSha,attempt,status,conclusi
 - **Uncertain upload.** Run `just release-registry "$TAG" --expect present`. If present,
   [verify the registry checksum](RELEASING.md#218-verify-the-registry-checksum).
   A match completes verification without a second upload. A mismatch requires reconciliation.
-- **Stopped publisher, confirmed absent.** Check the original run, then use `just release-registry "$TAG" --expect absent && gh run rerun "$REGISTRY_RUN_ID"`.
-  Rerun all jobs so verification and deployment approval belong to the same attempt.
-- **Verification failed and publishing was skipped on every attempt.** After restoring the prerequisites, run `just release-upload "$TAG" "$FAILED_RUN_ID"`.
+- **Stopped publisher.** Run `just release-registry "$TAG" --expect absent`. Only if it confirms absence, choose **Re-run all jobs** on the original run.
+  Verification and deployment approval must belong to the same attempt.
+- **Verification failed and publishing was skipped on every attempt.** Set `FAILED_RUN_ID` to the failed run's ID.
+  After restoring the prerequisites, run `just release-upload "$TAG" "$FAILED_RUN_ID"`.
   RRT checks registry absence and the complete run history before permitting a new dispatch.
 
 ### 2.8 Check the published package

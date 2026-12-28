@@ -71,17 +71,23 @@ Ordinary PR validation runs `just ci`. Release candidates also run `just test-sl
 The slow suite runs the dimension-parameterized exact-arithmetic and factorization properties with 256 cases per property.
 The two commands use complementary nextest filters. Fixed regressions in those binaries and short property checks in other suites still run on PRs.
 
-Select tests that exercise the changed behavior, then run the required final
-validation for the affected surfaces. Useful targeted commands include:
+After [setup](../../CONTRIBUTING.md#getting-started), use `just tools-run --` to select
+the managed Cargo and nextest binaries. Choose a unit test by substring or by its full name.
 
 ```bash
-cargo nextest run solve_2x2_basic
-cargo nextest run -- --exact lu::tests::solve_2x2_basic
-cargo nextest run --test proptest_matrix
+just tools-run -- cargo nextest run --locked --lib solve_2x2_basic
+just tools-run -- cargo nextest run --locked --lib -- --exact lu::tests::solve_2x2_basic
 ```
 
-Doctests run separately from nextest. README mirrors, guide examples, and
-feature-dependent doctests follow [Documentation guidance](docs.md).
+Run one integration-test crate with nextest or filter doctests with Cargo.
+
+```bash
+just tools-run -- cargo nextest run --locked --test proptest_matrix
+just tools-run -- cargo test --locked --doc solve_direct
+```
+
+Follow [Documentation guidance](docs.md) for README mirrors, guide examples and feature-dependent doctests.
+Finish with the [validation required for the affected surfaces](../../CONTRIBUTING.md#validation-workflow).
 
 ## Benchmark evidence
 

@@ -283,10 +283,11 @@ the input tests, and exercises the exact harness in Criterion test mode.
 Timing runs are opt-in. See [Benchmarking](docs/BENCHMARKING.md#ci-validation-and-manual-timings)
 for the coverage and dispatch commands.
 
-Start with the smallest test selection that exercises the changed behavior. Use
-`cargo nextest run <test-name>` for a focused runnable test, `cargo test --doc
-<filter>` for a focused doctest, or `cargo nextest run --test <crate>` for one
-integration-test crate.
+Start with the smallest test selection that exercises the changed behavior.
+Use `just tools-run --` to run Cargo and nextest with the versions installed by
+`just setup`. For example, `just tools-run -- cargo nextest run --locked --lib solve_2x2_basic`
+runs a focused unit test. See [Focused execution](docs/dev/testing.md#focused-execution)
+for exact names, integration tests and doctests.
 
 For final validation of a non-core change, compose each affected surface once:
 
