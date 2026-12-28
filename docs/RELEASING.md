@@ -3,9 +3,9 @@
 Use [Step 1](#step-1-prepare-the-release-pr) to prepare one release PR.
 Start [Step 2](#step-2-publish-after-the-pr-is-merged) only after it merges into `main`.
 
-Run commands from the repository root in Bash or zsh. Run one block at a time and check its result before continuing.
-If a command fails or you lose the response, use the matching step in [Recovering an unfinished release](RECOVERING_RELEASES.md)
-before repeating a write.
+Run each command from the repository root in Bash or zsh. Follow the workflow links below to watch GitHub Actions.
+Use the tag and commit to identify the run. Different workflows can share a title.
+If a command fails or its response is lost, use the matching [recovery step](RECOVERING_RELEASES.md) before repeating a write.
 
 Run `just update` in a separate maintenance PR and merge it **before release preparation**.
 Keep the reviewed dependencies, lockfiles and pinned `uv` through crates.io verification.
@@ -36,7 +36,6 @@ Replace `vX.Y.Z` with the intended stable tag. Keep `TAG` set through publicatio
 
 ```bash
 TAG=vX.Y.Z
-export GH_PAGER=cat
 git --no-pager status --short --branch --untracked-files=all
 gh auth status
 ```
@@ -130,18 +129,22 @@ just test-slow
 <a id="110-acquire-release-benchmarks"></a>
 
 Finalize the source, tests, dependencies and benchmark harness. Stop other builds and benchmarks on the measurement host.
-For a new acquisition, run the release suites once and promote the report.
+Record the absolute acquisition path. The default is `../release-handoffs/acgetchell/la-stack/$TAG/acquisition/`.
+If you set `RRT_RELEASE_ACQUISITION`, restore that same absolute path in each new shell.
+
+**For a new run**, the acquisition directory must not exist and `target/bench-reports/public/` must have no
+previous `run.json`, `evidence.json` or `checkpoint/`. If any exist, [identify the prior run](RECOVERING_RELEASES.md#prepare-for-a-new-acquisition)
+before continuing. For an interrupted run, [resume from the original checkpoint](RECOVERING_RELEASES.md#resume-benchmarks-or-report-promotion).
+
+Run the release suites once and promote the report.
 
 ```bash
 just performance-release
 ```
 
-If interrupted, [resume from the original checkpoint](RECOVERING_RELEASES.md#resume-benchmarks-or-report-promotion).
-Record the absolute acquisition path. The default is `../release-handoffs/acgetchell/la-stack/$TAG/acquisition/`.
-If you set `RRT_RELEASE_ACQUISITION`, restore that same absolute path in each new shell.
-
-Back up the acquisition directory, checkpoint (`target/bench-reports/public/checkpoint` by default), raw samples and
-independent acquisition and publication digests outside the checkout. Verify the backup before continuing.
+**Before cleaning `target/` or continuing**, copy the acquisition directory, raw samples, independent acquisition and publication digests
+and the original checkpoint to separate storage outside the checkout. The default checkpoint is `target/bench-reports/public/checkpoint`.
+Verify the copies and record the backup location and result in the release tracker. The Criterion archive alone cannot restore the checkpoint.
 
 Check [the promoted report](performance.md) against the [acquisition policy](BENCHMARKING.md#release-acquisition-policy).
 Match the source identity, host, compiler, workload inventory, timings and confidence intervals to the retained records.
@@ -160,8 +163,6 @@ If the preview matches, apply it and inspect the generated files.
 
 ```bash
 just performance-readme
-git --no-pager diff -- README.md
-git --no-pager status --short --untracked-files=all -- docs/assets/bench docs/performance-runs
 ```
 
 [Recover step 1.3](RECOVERING_RELEASES.md#13-acquire-and-back-up-benchmarks).
@@ -170,28 +171,12 @@ git --no-pager status --short --untracked-files=all -- docs/assets/bench docs/pe
 
 <a id="112-stage-and-commit-the-candidate"></a>
 
-List every changed path. Inspect both diffs and open each untracked file separately.
-
-```bash
-git --no-pager status --short --untracked-files=all
-git --no-pager diff
-git --no-pager diff --cached
-```
-
-Stage only paths you reviewed. This example assumes all changes in these six files belong to the release.
-
-```bash
-git add -- Cargo.toml Cargo.lock CITATION.cff CHANGELOG.md README.md docs/performance.md
-```
-
-Repeat `git add --` with the exact paths of the remaining reviewed changes, including new and deleted changelog archives,
-benchmark indexes, run records, CSV and SVG files. [Reconcile unexpected changes](RECOVERING_RELEASES.md#correct-the-candidate-after-acquisition)
-before committing.
+Review the staged, unstaged and untracked files in your Git client. Stage only the changes you intend to release.
+Include the metadata, changelog and any rotated archives, README, benchmark report, run records, indexes, CSV and SVG files.
+[Reconcile unexpected changes](RECOVERING_RELEASES.md#correct-the-candidate-after-acquisition) before committing.
 
 ```bash
 git --no-pager diff --cached --check
-git --no-pager diff --cached
-git --no-pager status --short --untracked-files=all
 ```
 
 <a id="118-commit-the-candidate"></a>
@@ -254,7 +239,7 @@ just ci
 
 <a id="118-push-the-release-branch"></a>
 
-After all three gates pass, push the reviewed commit.
+Push the reviewed commit after all three local gates pass.
 
 ```bash
 git push -u origin "release/$TAG"
@@ -262,7 +247,7 @@ git push -u origin "release/$TAG"
 
 <a id="119-open-the-release-pr"></a>
 
-Include the tracker link, preflight result, local gate results and evidence for each scientific criterion in the PR description.
+Open a PR from `release/$TAG` into `main`. Include the tracker link, preflight and local gate results, and evidence for each scientific criterion.
 Keep the tracker open through publication.
 
 ```bash
@@ -271,36 +256,12 @@ gh pr create --base main --head "release/$TAG" --title "chore(release): release 
 
 <a id="120-merge-the-release-pr"></a>
 
-Set `PR_NUMBER` to the number at the end of the returned URL. Verify the base is `main` and `headRefOid` matches the reviewed commit.
+**On the PR**, confirm the head matches the reviewed commit. Watch the checks on GitHub and enable auto-merge when ready.
+Review CodeRabbit feedback, patch coverage and security findings. Resolve outstanding threads.
+A changed head needs fresh local gates and reviews.
 
-```bash
-git --no-pager rev-parse HEAD
-gh pr view "$PR_NUMBER" --json baseRefName,headRefOid,state,reviewDecision
-```
-
-For a ready PR, enable auto-merge on GitHub while required checks are pending. Watch the reviewed head.
-
-```bash
-gh pr checks "$PR_NUMBER" --watch
-```
-
-Wait for all required checks, separate security results and reviews to pass on that head.
-Confirm CodeRabbit completed its review, inspect patch coverage and resolve outstanding threads.
-A changed head needs fresh gates and reviews.
-
-Once GitHub merges the reviewed PR, confirm the result by number, even if GitHub deleted the branch.
-
-```bash
-gh pr view "$PR_NUMBER" --json state,baseRefName,headRefOid,mergeCommit
-```
-
-Require `MERGED` into `main` with the reviewed `headRefOid`. Save the PR number and both full SHAs in the tracker.
-Use the PR head for branch cleanup and the merge commit for every release operation.
-
-```bash
-MERGED_PR_HEAD=$(gh pr view "$PR_NUMBER" --json headRefOid --jq '.headRefOid')
-MERGE_SHA=$(gh pr view "$PR_NUMBER" --json mergeCommit --jq '.mergeCommit.oid')
-```
+After the PR merges into `main`, record the PR link, final reviewed head SHA and full merge SHA in the tracker.
+Use the merge SHA for every release step. Keep the PR head SHA for branch cleanup.
 
 [Recover step 1.6](RECOVERING_RELEASES.md#16-open-and-merge-the-release-pr).
 
@@ -312,7 +273,8 @@ MERGE_SHA=$(gh pr view "$PR_NUMBER" --json mergeCommit --jq '.mergeCommit.oid')
 
 <a id="21-check-out-the-release-commit"></a>
 
-From a clean checkout, synchronize `main`. If already detached at the verified merge commit, skip the first line.
+The merge starts [**CI**][ci] on `main`. While it runs, switch to the clean release commit.
+Skip the switch and pull if already detached at that commit.
 
 ```bash
 git switch main && git pull --ff-only origin main
@@ -320,72 +282,46 @@ git --no-pager rev-parse HEAD
 git --no-pager status --short --untracked-files=all
 ```
 
-Require an empty status and `HEAD` equal to `MERGE_SHA` from [step 1.6](#16-open-and-merge-the-release-pr).
+Require an empty status and the exact merge SHA from [step 1.6](#16-open-and-merge-the-release-pr).
 If `main` advanced, [check out the release commit](RECOVERING_RELEASES.md#check-out-the-release-commit).
 
 <a id="22-wait-for-ci-on-the-merge-commit"></a>
 
-Find the **CI** run triggered by the push to `main`. Only that event can supply the signed release evidence.
-
-```bash
-gh run list --workflow ci.yml --event push --branch main --commit "$MERGE_SHA" \
-  --json workflowName,databaseId,attempt,status,conclusion,url
-```
-
-Set `CI_RUN_ID` to the matching `databaseId` and `CI_ATTEMPT` to its `attempt`.
-
-```bash
-gh run view "$CI_RUN_ID" --attempt "$CI_ATTEMPT" --json headSha,attempt,status,conclusion,jobs
-gh run list --event push --branch main --commit "$MERGE_SHA" --json workflowName,status,conclusion,url
-```
-
-Wait for one successful CI attempt covering Linux, macOS, Windows, `release-package` and `release-evidence`.
-Check the [required jobs and signer](../tooling/release-evidence.toml) and inspect the OSV, CodeQL, Clippy SARIF,
-repository-rule SARIF and workflow security results for the same SHA. Stop on a missing signature or mixed attempts.
-
-Run Gitleaks locally on that clean merge commit.
+Run Gitleaks locally on that commit. Save the redacted JSON and SARIF reports for history and the working tree
+from `target/security/` with the full merge SHA.
 
 ```bash
 just security-secrets
 ```
 
-Save the redacted history and working-tree JSON and SARIF reports from `target/security/` with the full merge SHA.
-If the scan fails or stops, [recover the scan](RECOVERING_RELEASES.md#recover-the-merge-commit-scan).
+**Wait for the push to `main` in [CI][ci].** The PR run cannot supply signed release evidence.
+Require the Linux, macOS and Windows builds, `release-package` and `release-evidence` to pass in one attempt.
+Check the [required jobs and signer](../tooling/release-evidence.toml). Review the results for the same commit in Audit dependencies,
+Clippy Security Analysis, Codecov, CodeQL, Repository Rule SARIF and zizmor.
 
 <a id="23-accept-the-signed-evidence"></a>
 <a id="23-accept-the-release-evidence"></a>
 <a id="reusable-ci-evidence"></a>
 
-Accept evidence only after hosted CI and local Gitleaks pass on the same SHA.
-Tagging and publication reuse this [signed evidence](dev/release-flow-integration.md#release-handoffs).
+Once both local and hosted checks pass, accept the [signed evidence](dev/release-flow-integration.md#release-handoffs).
 
 ```bash
 just release-evidence
 ```
 
-Match the accepted commit, CI run, attempt and signer to your records. Verify the crate SHA-256 in the signed `validation.json`
-and confirm that the candidate acceptance identifies the original [benchmark acquisition](#13-acquire-and-back-up-benchmarks).
+Verify the accepted commit, CI attempt, signer and signed crate checksum. Confirm that the candidate uses the
+[original benchmark acquisition](#13-acquire-and-back-up-benchmarks). Stop if any evidence is missing or inconsistent.
 
 <a id="24-back-up-the-accepted-evidence"></a>
 
-Locate the commit directory and compare it with the default path below.
+Find the saved handoff directory for this commit.
 
 ```bash
 just release-status
-HANDOFF="$(cd .. && pwd -P)/release-handoffs/acgetchell/la-stack/$TAG/$MERGE_SHA"
-printf '%s\n' "$HANDOFF"
 ```
 
-Require `HANDOFF` to match the directory printed by `just release-status`.
-[Back up the whole directory](RECOVERING_RELEASES.md#preserve-the-original-signed-evidence) independently.
-Preserve the top-level `policy.json` and `acceptance.json` and the complete `evidence/` directory.
-
-```bash
-jq '.artifact | {id, digest}' "$HANDOFF/evidence/selection.json"
-shasum -a 256 "$HANDOFF"/evidence/*.zip
-```
-
-Match the ZIP filename to the artifact ID and the SHA-256 to `artifact.digest`. Verify the backup before tagging.
+[Copy and verify the complete handoff](RECOVERING_RELEASES.md#preserve-the-original-signed-evidence) before tagging.
+Include the top-level policy and acceptance, the signed ZIP and its selection and acceptance records.
 
 [Recover step 2.1](RECOVERING_RELEASES.md#21-check-ci-and-run-gitleaks).
 
@@ -393,13 +329,13 @@ Match the ZIP filename to the artifact ID and the SHA-256 to `artifact.digest`. 
 
 <a id="25-create-the-annotated-tag"></a>
 
-Use the top-level candidate acceptance. The separate `evidence/acceptance.json` records the native CI backup.
+RRT uses the checked-out commit and rechecks the saved CI and benchmark evidence before creating the local annotated tag.
 
 ```bash
-just tag "$TAG" --commit "$MERGE_SHA" --acceptance "$HANDOFF/acceptance.json"
+just tag "$TAG"
 ```
 
-Inspect the annotation and the commit the tag points to.
+Inspect the annotation and confirm the tag points to the exact merge SHA from step 1.6.
 
 ```bash
 git --no-pager show --no-patch "refs/tags/$TAG"
@@ -408,7 +344,7 @@ git --no-pager rev-parse "refs/tags/$TAG^{}"
 
 <a id="26-push-the-annotated-tag"></a>
 
-If the annotation matches the release and the peeled SHA equals `MERGE_SHA`, push only that tag.
+Push only the verified tag. This starts [**Prepare GitHub release**][prepare].
 
 ```bash
 git push origin "refs/tags/$TAG"
@@ -420,55 +356,33 @@ git push origin "refs/tags/$TAG"
 
 <a id="27-wait-for-draft-preparation"></a>
 
-Find **Prepare GitHub release** for the original tag push. Set `WRITER_RUN_ID` to the matching `databaseId`.
+**Wait for [Prepare GitHub release][prepare]** on the tag you just pushed. Check the merge SHA.
+Both `verify` and `prepare` must pass on attempt 1. Keep the run link. Step 2.4 retrieves and verifies the original draft receipt.
 
-```bash
-gh run list --workflow prepare-release.yml --event push --branch "$TAG" --commit "$MERGE_SHA" \
-  --json databaseId,attempt,status,conclusion,url
-```
-
-Inspect attempt one.
-
-```bash
-gh run view "$WRITER_RUN_ID" --attempt 1 --json headBranch,headSha,attempt,status,conclusion,jobs
-```
-
-Wait for `verify` and `prepare` to succeed on attempt 1. Match the tag and merge SHA, then retain the original draft receipt and run ID.
-While pending, recheck the same run. If missing, ambiguous or failed, [reconcile the original draft](RECOVERING_RELEASES.md#recover-draft-preparation)
-before staging. Never push the tag again to trigger another run.
-
-[Recover step 2.3](RECOVERING_RELEASES.md#23-verify-the-original-draft).
+If the run is missing, ambiguous or failed, [recover the draft](RECOVERING_RELEASES.md#recover-draft-preparation).
+Never push the tag again to trigger another run.
 
 ### 2.4 Stage and verify the assets
 
 <a id="28-stage-the-crate-and-benchmark-archive"></a>
 
-Attach the signed crate, Criterion archive, policy and acceptance to the verified draft.
+Stage the signed crate, Criterion archive, policy and acceptance on the verified draft. Save the draft link and keep the transfer record.
 
 ```bash
 just release-stage
 ```
 
-Keep the draft URL and the complete transfer record in the original handoff.
-
 <a id="29-verify-the-staged-benchmarks"></a>
 
-After staging succeeds, dispatch **Release Benchmarks** once.
+Start [**Release Benchmarks**][benchmarks] once. This checks the staged archive without measuring again.
+If you already requested a run, [recover the dispatch](RECOVERING_RELEASES.md#recover-the-benchmark-dispatch) instead.
 
 ```bash
 just release-benchmarks "$TAG"
 ```
 
-Set `BENCHMARK_RUN_ID` from the returned URL. Set `BENCHMARK_ATTEMPT` to 1 for a new run or to the attempt confirmed during
-[benchmark recovery](RECOVERING_RELEASES.md#recover-the-benchmark-dispatch).
-
-```bash
-gh run watch "$BENCHMARK_RUN_ID" --exit-status
-gh run view "$BENCHMARK_RUN_ID" --attempt "$BENCHMARK_ATTEMPT" --json headBranch,headSha,attempt,status,conclusion,jobs
-```
-
-Wait until `verify` and `confirm-draft` both succeed on the same attempt for this tag, commit and transfer.
-Save the run ID and attempt. While pending, watch that run without dispatching again.
+**Open the run link printed by the command.** Wait for `runtime`, `fetch`, `verify` and `confirm-draft` to pass on the same attempt
+for this tag, commit and transfer. Keep the run link, attempt and dispatch records with the handoff.
 
 [Recover step 2.4](RECOVERING_RELEASES.md#24-stage-and-verify-the-assets).
 
@@ -476,28 +390,28 @@ Save the run ID and attempt. While pending, watch that run without dispatching a
 
 <a id="210-inspect-the-draft"></a>
 
+Inspect the draft against the changelog and staged inventory.
+
 ```bash
 just release-inspect "$TAG"
 ```
 
-Open the draft URL. Check the release ID, tag, commit, title and notes against the reviewed release and changelog.
-Compare each asset's ID, size and SHA-256 with the staged transfer. Check the crate against the signed selection and the benchmark archive
-against the retained acquisition, policy and acceptance.
+Open the draft link. Confirm the release ID, tag, commit, title and notes. Every asset must match its staged ID, size and SHA-256.
+Resolve any discrepancy before recording approval.
 
 <a id="211-record-the-draft-review"></a>
 
 Once all writers finish, keep exclusive control of the draft and assets through publication verification.
-Record the review only when the inventory matches.
+Record your review. RRT checks the files against the signed crate and benchmark evidence and records the verified attempt.
 
 ```bash
 just release-review "$TAG"
 ```
 
-Confirm the release ID, asset IDs, sizes, digests and benchmark verification attempt match your records.
-
 <a id="212-publish-the-github-release"></a>
 
 **This makes the GitHub release public and immutable.** Publish the reviewed draft from the same session.
+Publication starts [**Verify published GitHub release**][verify].
 
 ```bash
 just release-publish "$TAG"
@@ -505,22 +419,12 @@ just release-publish "$TAG"
 
 <a id="213-verify-the-published-github-release"></a>
 
-Find **Verify published GitHub release** for the original `release.published` event.
+**Wait for [Verify published GitHub release][verify].** Open the run titled `Verify published release <tag> (release <id>)`
+for this release. The GitHub release can already be public while the `published-release` job is still running.
+Continue only after that job succeeds on attempt 1 and saves its receipt.
 
-```bash
-gh run list --workflow verify-release.yml --event release --branch "$TAG" --commit "$MERGE_SHA" \
-  --json databaseId,attempt,status,conclusion,url
-```
-
-Set `PUBLISHED_EVENT_RUN` to the matching `databaseId`.
-
-```bash
-gh run view "$PUBLISHED_EVENT_RUN" --attempt 1 --json headBranch,headSha,attempt,status,conclusion,jobs
-```
-
-Wait for `published-release` to succeed on attempt 1. Keep the verified receipt for this release ID, tag and commit.
-If the original receipt is missing, [recover the published event](RECOVERING_RELEASES.md#recover-the-published-event-receipt)
-before requesting a crates.io upload.
+If verification fails or the receipt is missing, [recover the original event](RECOVERING_RELEASES.md#recover-the-published-event-receipt).
+Do not publish again.
 
 [Recover step 2.5](RECOVERING_RELEASES.md#25-review-and-publish-on-github).
 
@@ -533,19 +437,16 @@ before requesting a crates.io upload.
 
 <a id="215-dispatch-the-cratesio-workflow"></a>
 
+Request [**Publish to crates.io**][publish]. RRT checks the immutable release and the original publication receipt before dispatch.
+
 ```bash
 just release-upload "$TAG"
 ```
 
-If the command verified an existing publication, go to [step 2.8](#28-check-the-published-package).
-Otherwise set `REGISTRY_RUN_ID` from the returned **Publish to crates.io** URL, including for an existing pending deployment.
-
-```bash
-gh run view "$REGISTRY_RUN_ID" --json workflowName,event,headBranch,headSha,attempt,status,conclusion,jobs
-```
-
-Match `workflow_dispatch`, workflow, tag, merge SHA, reviewed transfer and published-event receipt.
-Save the attempt as `REGISTRY_ATTEMPT`. Wait for `verify` to succeed on that attempt before approving deployment.
+- **Already published.** If the command verifies an existing package, go to [step 2.8](#28-check-the-published-package).
+- **New or pending deployment.** Open the returned run link for `Publish <tag> to crates.io`. Continue to [step 2.7](#27-approve-and-watch-the-upload).
+- **Waiting for the published event.** If [verification](#213-verify-the-published-github-release) is running, retry once it succeeds.
+  If it already succeeded, [check the original receipt](RECOVERING_RELEASES.md#recover-the-published-event-receipt) before retrying.
 
 [Recover step 2.6](RECOVERING_RELEASES.md#26-request-registry-publication).
 
@@ -553,27 +454,16 @@ Save the attempt as `REGISTRY_ATTEMPT`. Wait for `verify` to succeed on that att
 
 <a id="216-approve-the-cratesio-deployment"></a>
 
-Immediately before approval, recheck the run and its pending environments.
+**In [Publish to crates.io][publish]**, use the run from step 2.6. Check the tag, merge SHA and attempt.
+Wait for `verify` to pass and `publish` to request approval for `crates-io`.
 
-```bash
-gh run view "$REGISTRY_RUN_ID" --json headBranch,headSha,attempt,status,conclusion,jobs
-gh api "repos/{owner}/{repo}/actions/runs/$REGISTRY_RUN_ID/pending_deployments" --jq '.[].environment.name'
-```
-
-Require the selected attempt, the reviewed commit, a successful `verify` job and a pending `crates-io` deployment.
-On that run, choose **Review deployments**, select **crates-io**, then choose **Approve and deploy** once.
-If already approved or publishing, watch the existing run. Stop if the attempt, commit or environment differs.
+Choose **Review deployments**, select **crates-io**, then **Approve and deploy** once.
+If already approved, follow the existing run. Stop if the attempt, commit or environment differs.
 
 <a id="217-wait-for-the-crate-upload"></a>
 
-```bash
-gh run watch "$REGISTRY_RUN_ID" --exit-status
-gh run view "$REGISTRY_RUN_ID" --attempt "$REGISTRY_ATTEMPT" --json headSha,attempt,status,conclusion,jobs
-```
-
-Wait until `verify` and `publish` both succeed on the same attempt. Confirm that `publish` reproduced and uploaded the reviewed crate.
-Retain the run ID and attempt with the handoff.
-After a failure or uncertain upload, check registry visibility before any retry.
+Wait for `publish` to succeed on the same attempt as `verify`. Record the run link and attempt with the handoff.
+If the outcome is uncertain, [check registry visibility](RECOVERING_RELEASES.md#27-approve-and-watch-the-upload) before any retry.
 
 [Recover step 2.7](RECOVERING_RELEASES.md#27-approve-and-watch-the-upload).
 
@@ -581,16 +471,15 @@ After a failure or uncertain upload, check registry visibility before any retry.
 
 <a id="218-verify-the-registry-checksum"></a>
 
+Verify the immutable GitHub inventory and the crates.io checksum against the signed crate.
+
 ```bash
 just release-verify "$TAG"
 ```
 
-Confirm the immutable GitHub release ID and assets match the review. The crates.io checksum must match the signed crate asset.
-
 <a id="219-test-the-published-crate"></a>
 
-From the release checkout, create a fresh consumer outside the repository. Resolve the exact published version from crates.io
-and build with default features first.
+Use a fresh consumer outside the repository. From the release checkout, build against the exact published version with default features.
 
 ```bash
 dependency="la-stack@=${TAG#v}"
@@ -600,7 +489,7 @@ consumer=$(mktemp -d) &&
   just tools-run --tool cargo -- cargo check --locked --manifest-path "$consumer/consumer/Cargo.toml"
 ```
 
-After the default build passes, enable `exact` for the same crate version.
+Enable `exact` on the same version and build again.
 
 ```bash
 just tools-run --tool cargo -- cargo add --manifest-path "$consumer/consumer/Cargo.toml" "$dependency" --features exact &&
@@ -613,38 +502,21 @@ just tools-run --tool cargo -- cargo add --manifest-path "$consumer/consumer/Car
 
 <a id="220-verify-zenodo-and-close-the-tracker"></a>
 
-Check the immutable release URL and asset digests. Follow the concept DOI in `CITATION.cff` to the version-specific Zenodo record.
+Open the [GitHub release](https://github.com/acgetchell/la-stack/releases) and follow the concept DOI in [CITATION.cff](../CITATION.cff)
+to the version-specific Zenodo record. Check the version, date, authors, ORCIDs and license.
 
-```bash
-gh release view "$TAG" --json url,tagName,isImmutable,assets --jq '{url, tagName, isImmutable, assets: [.assets[] | {name, digest}]}'
-cat CITATION.cff
-```
+Record the version-specific DOI, immutable release URL, verified asset filenames and digests from step 2.5,
+publication run link and attempt, and both consumer results in the [release tracker][release-issues].
+Close the tracker only when all acceptance criteria pass.
 
-Check the version, date, authors, ORCIDs and license. Record the version-specific DOI, immutable release URL, verified filenames and digests,
-publishing run and attempt, and both consumer results in the tracker. Close it only when all acceptance criteria pass.
-
-**Optional branch cleanup.** Switch to `main` and compare both branch tips with `MERGED_PR_HEAD` from step 1.6.
-
-```bash
-git switch main
-git --no-pager branch -v --no-abbrev
-git --no-pager ls-remote --heads origin "refs/heads/release/$TAG"
-```
-
-Skip absent branches. Preserve any changed tip for review. Delete the local branch only if its tip matches.
-
-```bash
-git branch -d "release/$TAG"
-```
-
-If Git refuses, leave the branch for review. If GitHub retained a matching remote branch, the following lease permits deletion
-only while its tip still equals the reviewed PR head.
-
-```bash
-release_ref="refs/heads/release/${TAG:?}"
-git push --force-with-lease="$release_ref:${MERGED_PR_HEAD:?}" origin ":$release_ref"
-```
+**Optional cleanup.** Switch to `main`. Delete a release branch only if its tip still matches the reviewed PR head from step 1.6.
+Skip branches GitHub already deleted and preserve any branch with new commits.
 
 [Recover step 2.9](RECOVERING_RELEASES.md#29-complete-the-release).
 
+[ci]: https://github.com/acgetchell/la-stack/actions/workflows/ci.yml
+[prepare]: https://github.com/acgetchell/la-stack/actions/workflows/prepare-release.yml
+[benchmarks]: https://github.com/acgetchell/la-stack/actions/workflows/release-benchmarks.yml
+[verify]: https://github.com/acgetchell/la-stack/actions/workflows/verify-release.yml
+[publish]: https://github.com/acgetchell/la-stack/actions/workflows/publish-crates.yml
 [release-issues]: https://github.com/acgetchell/la-stack/issues?q=is%3Aissue+label%3Arelease

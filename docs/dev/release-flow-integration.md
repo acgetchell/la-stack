@@ -64,10 +64,12 @@ of a measured speedup.
 
 ## Release handoffs
 
-RRT retains the original benchmark acquisition in the tag's external handoff.
-Acquisition and final acceptance use the same default directory. Set
-`RRT_RELEASE_ACQUISITION` to the original absolute path in each shell when using another location.
-Final acceptance binds the frozen evidence to the reviewed candidate.
+Under `../release-handoffs/acgetchell/la-stack/$TAG/`, RRT keeps two sets of records.
+
+- `acquisition/` holds the original benchmark measurements. Final acceptance reads these inputs.
+  A custom `RRT_RELEASE_ACQUISITION` changes only this location. Restore its original absolute path in each shell.
+- `<merge-sha>/` holds the reviewed commit's `acceptance.json`, `policy.json`, signed evidence and dispatch records.
+  Run `just release-status` from the release commit to locate this directory.
 
 Tag-triggered preparation uses RRT's draft planner before passing its inert
 `handoff.json` through an authenticated artifact to the shared isolated writer.
